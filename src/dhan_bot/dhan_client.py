@@ -1,5 +1,7 @@
 """DhanHQ v2 API client and public NSE intraday candle feed."""
 
+import asyncio
+import time
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -190,61 +192,119 @@ class DhanHQClient:
 
 
 class PublicNSEFeed:
-    """Fetches public NSE intraday candles as a zero-key scanner feed."""
+    """Fetches public NSE & Crypto intraday candles with caching and cloud fallbacks."""
 
     def __init__(self, http: httpx.AsyncClient | None = None) -> None:
         self._owns_http = http is None
         self._http = http or httpx.AsyncClient(
             timeout=10.0,
-            headers={"User-Agent": "Mozilla/5.0"},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36",
+                "Accept": "application/json,text/plain,*/*",
+            },
         )
+        self._sem = asyncio.Semaphore(4)
+        self._cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
 
     async def close(self) -> None:
         if self._owns_http:
             await self._http.aclose()
 
-    async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
-        rng = _YAHOO_RANGE_MAP.get(timeframe, "5d")
-        url = (
-            f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_symbol}"
-            f"?interval={timeframe}&range={rng}"
-        )
+    async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
+        base = yahoo_symbol.split("-", 1)[0].upper()
+        pair = f"{base}USDT"
+        url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit=150"
         resp = await self._http.get(url)
         if resp.status_code >= 400:
-            raise DhanAPIError(f"Public NSE feed error ({resp.status_code}) for {yahoo_symbol}")
-
-        payload = resp.json()
-        result_list = payload.get("chart", {}).get("result") or []
-        if not result_list:
-            raise DhanAPIError(f"No candle data returned for {yahoo_symbol}")
-
-        chart = result_list[0]
-        timestamps = chart.get("timestamp") or []
-        quote = (chart.get("indicators", {}).get("quote") or [{}])[0]
-        opens = quote.get("open") or []
-        highs = quote.get("high") or []
-        lows = quote.get("low") or []
-        closes = quote.get("close") or []
-        volumes = quote.get("volume") or []
-
-        candles: list[Candle] = []
-        for i in range(len(timestamps)):
-            if (
-                i >= len(opens)
-                or opens[i] is None
-                or highs[i] is None
-                or lows[i] is None
-                or closes[i] is None
-            ):
-                continue
-            candles.append(
-                Candle(
-                    ts=int(timestamps[i]),
-                    open=float(opens[i]),
-                    high=float(highs[i]),
-                    low=float(lows[i]),
-                    close=float(closes[i]),
-                    volume=float(volumes[i] or 0.0) if i < len(volumes) else 0.0,
-                )
+            raise DhanAPIError(f"Binance data feed error ({resp.status_code}) for {pair}")
+        rows = resp.json()
+        if not isinstance(rows, list) or not rows:
+            raise DhanAPIError(f"Empty Binance klines for {pair}")
+        return [
+            Candle(
+                ts=int(int(r[0]) / 1000),
+                open=float(r[1]),
+                high=float(r[2]),
+                low=float(r[3]),
+                close=float(r[4]),
+                volume=float(r[5]),
             )
-        return candles
+            for r in rows
+        ]
+
+    async def _fetch_yahoo_chart(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
+        rng = _YAHOO_RANGE_MAP.get(timeframe, "5d")
+        last_err: Exception | None = None
+        for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+            url = f"https://{host}/v8/finance/chart/{yahoo_symbol}?interval={timeframe}&range={rng}"
+            try:
+                resp = await self._http.get(url)
+                if resp.status_code >= 400:
+                    last_err = DhanAPIError(f"Yahoo feed error ({resp.status_code}) for {yahoo_symbol}")
+                    continue
+                payload = resp.json()
+                result_list = payload.get("chart", {}).get("result") or []
+                if not result_list:
+                    last_err = DhanAPIError(f"No candle data returned for {yahoo_symbol}")
+                    continue
+
+                chart = result_list[0]
+                timestamps = chart.get("timestamp") or []
+                quote = (chart.get("indicators", {}).get("quote") or [{}])[0]
+                opens = quote.get("open") or []
+                highs = quote.get("high") or []
+                lows = quote.get("low") or []
+                closes = quote.get("close") or []
+                volumes = quote.get("volume") or []
+
+                candles: list[Candle] = []
+                for i in range(len(timestamps)):
+                    if (
+                        i >= len(opens)
+                        or opens[i] is None
+                        or highs[i] is None
+                        or lows[i] is None
+                        or closes[i] is None
+                    ):
+                        continue
+                    candles.append(
+                        Candle(
+                            ts=int(timestamps[i]),
+                            open=float(opens[i]),
+                            high=float(highs[i]),
+                            low=float(lows[i]),
+                            close=float(closes[i]),
+                            volume=float(volumes[i] or 0.0) if i < len(volumes) else 0.0,
+                        )
+                    )
+                if candles:
+                    return candles
+            except Exception as exc:
+                last_err = exc
+        if last_err:
+            raise DhanAPIError(str(last_err))
+        raise DhanAPIError(f"Failed to fetch candles for {yahoo_symbol}")
+
+    async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
+        ckey = (yahoo_symbol, timeframe)
+        now = time.time()
+        cached = self._cache.get(ckey)
+        if cached and (now - cached[0]) < 15.0:
+            return cached[1]
+
+        async with self._sem:
+            cached = self._cache.get(ckey)
+            if cached and (time.time() - cached[0]) < 15.0:
+                return cached[1]
+
+            if yahoo_symbol.endswith("-USD"):
+                try:
+                    candles = await self._fetch_binance_crypto(yahoo_symbol, timeframe)
+                    self._cache[ckey] = (time.time(), candles)
+                    return candles
+                except Exception:
+                    pass
+
+            candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
+            self._cache[ckey] = (time.time(), candles)
+            return candles

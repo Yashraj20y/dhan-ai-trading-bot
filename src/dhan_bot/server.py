@@ -195,14 +195,26 @@ def create_app(
         cached = htf_cache.get(ckey)
         if cached and (now - cached[0]) < 45.0:
             return cached[1]
-        try:
-            htf_candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=htf)
-            if len(htf_candles) >= 53:
-                bias = get_htf_bias(htf_candles[:-1])
-                htf_cache[ckey] = (now, bias)
-                return bias
-        except Exception:
-            return None
+        htf_candles: list = []
+        if cfg.has_dhan_credentials and item.dhan_security_id:
+            try:
+                htf_candles = await dhan.fetch_intraday_candles(
+                    item.dhan_security_id,
+                    item.dhan_segment,
+                    item.dhan_instrument,
+                    timeframe=htf,
+                )
+            except Exception:
+                htf_candles = []
+        if len(htf_candles) < 53:
+            try:
+                htf_candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=htf)
+            except Exception:
+                return None
+        if len(htf_candles) >= 53:
+            bias = get_htf_bias(htf_candles[:-1])
+            htf_cache[ckey] = (now, bias)
+            return bias
         return None
 
     async def _run_background_loop() -> None:
@@ -248,8 +260,9 @@ def create_app(
     app.state.store = store
     app.state.watchlist = watchlist
     app.state.last_background_scan_ts = None
+    app.state.last_scan_errors = []
 
-    async def _scan_item(item: WatchlistItem, timeframe: str) -> ScanSignal | None:
+    async def _scan_item(item: WatchlistItem, timeframe: str, errors: list[str]) -> ScanSignal | None:
         # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
         # and use candles[-1].close for live LTP + Unrealized PnL tracking.
         if cfg.has_dhan_credentials and item.dhan_security_id:
@@ -261,6 +274,7 @@ def create_app(
                     timeframe=timeframe,
                 )
                 if len(candles) >= 53:
+                    htf_bias = await _fetch_htf_bias(item, timeframe)
                     sig = analyze_symbol(
                         item.symbol,
                         item.display_name,
@@ -269,11 +283,12 @@ def create_app(
                         source="dhan",
                         dhan_security_id=item.dhan_security_id,
                         dhan_segment=item.dhan_segment,
+                        htf_bias=htf_bias,
                     )
                     sig.price = round(candles[-1].close, 2)
                     return _apply_signal_lock(item, timeframe, sig)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("Dhan chart error for %s: %s", item.symbol, exc)
 
         try:
             candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=timeframe)
@@ -291,7 +306,10 @@ def create_app(
                 )
                 sig.price = round(candles[-1].close, 2)
                 return _apply_signal_lock(item, timeframe, sig)
-        except Exception:
+            errors.append(f"{item.symbol}: insufficient bars ({len(candles)})")
+        except Exception as exc:
+            logger.warning("Scan failed for %s: %s", item.symbol, exc)
+            errors.append(f"{item.symbol}: {exc}")
             return None
         return None
 
@@ -311,12 +329,14 @@ def create_app(
         }
 
     async def run_scan_cycle(timeframe: str) -> list[ScanSignal]:
-        results = await asyncio.gather(*[_scan_item(item, timeframe) for item in watchlist])
+        errors: list[str] = []
+        results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in watchlist])
         signals = [sig for sig in results if sig is not None]
         price_map = {s.symbol: s.price for s in signals}
         store.evaluate_auto_exits(price_map)
         signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
         app.state.last_background_scan_ts = time.time()
+        app.state.last_scan_errors = errors
         return signals
 
     app.state.run_scan_cycle = run_scan_cycle
@@ -345,6 +365,7 @@ def create_app(
             "dhan_client_id": cfg.dhan_client_id if cfg.has_dhan_credentials else None,
             "dhan_balance": dhan_balance,
             "background_scanner": cfg.enable_background_scanner,
+            "scan_errors": app.state.last_scan_errors,
             "signals": [s.model_dump() for s in signals],
         }
 

@@ -103,12 +103,17 @@ def compute_atr(candles: Sequence[Candle], period: int = 14) -> float:
     return atr
 
 
-def compute_macd(closes: Sequence[float]) -> tuple[float, float, float]:
-    """Return latest (macd_line, signal_line, histogram) for standard (12, 26, 9)."""
-    ema12 = compute_ema(closes, 12)
-    ema26 = compute_ema(closes, 26)
-    macd_series = [ema12[i] - ema26[i] for i in range(25, len(closes))]
-    sig_series = compute_ema(macd_series, 9)
+def compute_macd(
+    closes: Sequence[float],
+    fast: int = 12,
+    slow: int = 26,
+    signal: int = 9,
+) -> tuple[float, float, float]:
+    """Return latest (macd_line, signal_line, histogram) for configurable EMA periods."""
+    ema_fast = compute_ema(closes, fast)
+    ema_slow = compute_ema(closes, slow)
+    macd_series = [ema_fast[i] - ema_slow[i] for i in range(slow - 1, len(closes))]
+    sig_series = compute_ema(macd_series, signal)
     macd_now = macd_series[-1]
     sig_now = sig_series[-1]
     return macd_now, sig_now, macd_now - sig_now
@@ -274,18 +279,25 @@ def analyze_symbol(
     dhan_segment: str = "NSE_EQ",
     htf_bias: Literal["BULL", "BEAR", "NEUTRAL"] | None = None,
 ) -> ScanSignal:
-    """Evaluate 4-indicator confluence (EMA 9/21/50 + MACD + RSI + ADX >= 22) + optional HTF bias."""
+    """Evaluate indicator confluence tuned per timeframe (fast 1m scalp vs 5m/15m/1h swing)."""
     if len(candles) < 52:
         raise ValueError(f"Need at least 52 candles to scan {symbol}, got {len(candles)}")
 
+    is_scalp = timeframe == "1m"
+    fast_p, slow_p, macro_p = (5, 13, 50) if is_scalp else (9, 21, 50)
+    rsi_p, atr_p, adx_p = (9, 10, 10) if is_scalp else (14, 14, 14)
+    macd_cfg = (6, 13, 5) if is_scalp else (12, 26, 9)
+    adx_min = 18.0 if is_scalp else 20.0
+    adx_trend_min = 20.0 if is_scalp else 22.0
+
     closes = [c.close for c in candles]
-    ema_fast = compute_ema(closes, 9)
-    ema_slow = compute_ema(closes, 21)
-    ema_macro = compute_ema(closes, 50)
-    rsi_series = compute_rsi(closes, 14)
-    atr = max(compute_atr(candles, 14), closes[-1] * 0.001)
-    _, _, macd_hist = compute_macd(closes)
-    adx = compute_adx(candles, 14)
+    ema_fast = compute_ema(closes, fast_p)
+    ema_slow = compute_ema(closes, slow_p)
+    ema_macro = compute_ema(closes, macro_p)
+    rsi_series = compute_rsi(closes, rsi_p)
+    atr = max(compute_atr(candles, atr_p), closes[-1] * (0.0006 if is_scalp else 0.001))
+    _, _, macd_hist = compute_macd(closes, *macd_cfg)
+    adx = compute_adx(candles, adx_p)
 
     price = closes[-1]
     prev_price = closes[-2]
@@ -294,10 +306,15 @@ def analyze_symbol(
     fast_prev, slow_prev = ema_fast[-2], ema_slow[-2]
     rsi = rsi_series[-1]
 
+    vols = [c.volume for c in candles[-21:-1] if c.volume > 0]
+    avg_vol = (sum(vols) / len(vols)) if vols else 0.0
+    volume_ratio = round((candles[-1].volume / avg_vol), 2) if avg_vol > 0 else 1.0
+    vwap = round(compute_vwap(candles[-30:]), 2)
+
     bullish_cross = fast_prev <= slow_prev and fast_now > slow_now
     bearish_cross = fast_prev >= slow_prev and fast_now < slow_now
 
-    # Score bullish & bearish confluence across Trend (EMA50), Structure (EMA9/21), Momentum (MACD), RSI, and ADX
+    # Score bullish & bearish confluence across Trend (EMA50), Structure (EMA fast/slow), Momentum (MACD), RSI
     bull_score = sum([
         price > macro_now,
         fast_now > slow_now,
@@ -314,16 +331,21 @@ def analyze_symbol(
     ])
 
     ema_gap = abs(fast_now - slow_now)
-    meaningful_cross = ema_gap >= atr * 0.10
+    meaningful_cross = ema_gap >= atr * (0.06 if is_scalp else 0.10)
     cur_bar, prev_bar = candles[-1], candles[-2]
+    scalp_vol_ok = (not is_scalp) or (avg_vol == 0.0) or (volume_ratio >= 0.80)
+    scalp_bull_ok = (not is_scalp) or (cur_bar.close > cur_bar.open and price >= vwap * 0.9995 and scalp_vol_ok)
+    scalp_bear_ok = (not is_scalp) or (cur_bar.close < cur_bar.open and price <= vwap * 1.0005 and scalp_vol_ok)
+
     bull_pullback = (
         price > macro_now
         and fast_now > slow_now
         and prev_bar.low <= ema_fast[-2] * 1.001
         and cur_bar.close > cur_bar.open
         and cur_bar.close > fast_now
-        and 42.0 <= rsi <= 64.0
+        and 42.0 <= rsi <= (66.0 if is_scalp else 64.0)
         and htf_bias != "BEAR"
+        and scalp_bull_ok
     )
     bear_pullback = (
         price < macro_now
@@ -331,57 +353,82 @@ def analyze_symbol(
         and prev_bar.high >= ema_fast[-2] * 0.999
         and cur_bar.close < cur_bar.open
         and cur_bar.close < fast_now
-        and 36.0 <= rsi <= 58.0
+        and (34.0 if is_scalp else 36.0) <= rsi <= 58.0
         and htf_bias != "BULL"
+        and scalp_bear_ok
     )
 
-    if adx < 20.0:
+    # Anti-chasing guard: avoid entering when price is already far extended away from fast EMA
+    not_overextended = abs(price - fast_now) <= atr * (2.2 if is_scalp else 1.8)
+
+    if adx < adx_min:
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
-        reason = f"Weak / Choppy Trend (ADX {adx:.1f} < 20, RSI {rsi:.1f})"
+        reason = f"Weak / Choppy Trend (ADX {adx:.1f} < {adx_min:.0f}, RSI {rsi:.1f})"
     elif (
         bullish_cross
         and meaningful_cross
         and price > macro_now
         and macd_hist > 0
-        and 42.0 <= rsi <= 65.0
+        and 42.0 <= rsi <= 66.0
         and htf_bias != "BEAR"
+        and scalp_bull_ok
+        and not_overextended
     ):
         action = "BUY"
-        confidence = min(96, int(82 + min(adx - 20, 14)))
-        reason = f"Strong BUY: EMA9/21 Cross + Above EMA50 + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
+        confidence = min(96, int(82 + min(adx - adx_min, 14)))
+        reason = (
+            f"Strong BUY: EMA{fast_p}/{slow_p} Cross + Above EMA{macro_p} + MACD+ "
+            f"(ADX {adx:.1f}, RSI {rsi:.1f})"
+        )
     elif (
         bearish_cross
         and meaningful_cross
         and price < macro_now
         and macd_hist < 0
-        and 35.0 <= rsi <= 58.0
+        and 34.0 <= rsi <= 58.0
         and htf_bias != "BULL"
+        and scalp_bear_ok
+        and not_overextended
     ):
         action = "SELL"
-        confidence = min(96, int(82 + min(adx - 20, 14)))
-        reason = f"Strong SELL: EMA9/21 Cross + Below EMA50 + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bull_pullback and macd_hist > 0 and adx >= 20.0:
+        confidence = min(96, int(82 + min(adx - adx_min, 14)))
+        reason = (
+            f"Strong SELL: EMA{fast_p}/{slow_p} Cross + Below EMA{macro_p} + MACD- "
+            f"(ADX {adx:.1f}, RSI {rsi:.1f})"
+        )
+    elif bull_pullback and macd_hist > 0 and adx >= adx_min:
         action = "BUY"
-        confidence = min(91, int(78 + min(adx - 20, 12)))
-        reason = f"Pullback BUY Bounce off EMA9 + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bear_pullback and macd_hist < 0 and adx >= 20.0:
+        confidence = min(91, int(78 + min(adx - adx_min, 12)))
+        reason = f"Pullback BUY Bounce off EMA{fast_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif bear_pullback and macd_hist < 0 and adx >= adx_min:
         action = "SELL"
-        confidence = min(91, int(78 + min(adx - 20, 12)))
-        reason = f"Pullback SELL Rejection at EMA9 + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bull_score == 5 and 46.0 <= rsi <= 66.0 and adx >= 22.0 and htf_bias != "BEAR":
+        confidence = min(91, int(78 + min(adx - adx_min, 12)))
+        reason = f"Pullback SELL Rejection at EMA{fast_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif bull_score == 5 and 46.0 <= rsi <= (68.0 if is_scalp else 66.0) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
         action = "BUY"
-        confidence = min(86, int(74 + (adx - 20) * 0.5))
-        reason = f"Confirmed BUY Trend: EMA9>21>50 + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bear_score == 5 and 34.0 <= rsi <= 54.0 and adx >= 22.0 and htf_bias != "BULL":
+        confidence = min(86, int(74 + (adx - adx_min) * 0.5))
+        reason = f"Confirmed BUY Trend: EMA{fast_p}>{slow_p}>{macro_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif bear_score == 5 and (32.0 if is_scalp else 34.0) <= rsi <= 54.0 and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
         action = "SELL"
-        confidence = min(86, int(74 + (adx - 20) * 0.5))
-        reason = f"Confirmed SELL Trend: EMA9<21<50 + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+        confidence = min(86, int(74 + (adx - adx_min) * 0.5))
+        reason = f"Confirmed SELL Trend: EMA{fast_p}<{slow_p}<{macro_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
     else:
         action = "WAIT"
         confidence = 45
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
+
+    # Use wider wick-safe SL buffer on 24/7 crypto pairs, tighter swing/TP on 1m scalp
+    is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
+    swing_bars = 5 if is_scalp else 10
+    if is_crypto:
+        min_risk_pct = 0.0025 if is_scalp else 0.004
+        max_atr_mult = 2.0 if is_scalp else 2.8
+    else:
+        min_risk_pct = 0.0008 if is_scalp else 0.001
+        max_atr_mult = 1.6 if is_scalp else 2.2
+    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 2.0, 3.0)
 
     if action == "WAIT":
         entry_price = None
@@ -391,41 +438,36 @@ def analyze_symbol(
         target_3 = None
     elif action == "SELL":
         entry_price = round(price, 2)
-        recent_high = max(c.high for c in candles[-10:])
-        raw_risk = max(recent_high - price, atr * 1.2)
-        risk = min(max(raw_risk, price * 0.001), atr * 2.2)
+        recent_high = max(c.high for c in candles[-swing_bars:])
+        raw_risk = max(recent_high - price, atr * (1.0 if is_scalp else 1.2))
+        risk = min(max(raw_risk, price * min_risk_pct), atr * max_atr_mult)
         stop_loss = round(price + risk, 2)
-        target_1 = round(price - risk * 1.0, 2)
-        target_2 = round(price - risk * 2.0, 2)
-        target_3 = round(price - risk * 3.0, 2)
+        target_1 = round(price - risk * tp_mults[0], 2)
+        target_2 = round(price - risk * tp_mults[1], 2)
+        target_3 = round(price - risk * tp_mults[2], 2)
     else:
         entry_price = round(price, 2)
-        recent_low = min(c.low for c in candles[-10:])
-        raw_risk = max(price - recent_low, atr * 1.2)
-        risk = min(max(raw_risk, price * 0.001), atr * 2.2)
+        recent_low = min(c.low for c in candles[-swing_bars:])
+        raw_risk = max(price - recent_low, atr * (1.0 if is_scalp else 1.2))
+        risk = min(max(raw_risk, price * min_risk_pct), atr * max_atr_mult)
         stop_loss = round(price - risk, 2)
-        target_1 = round(price + risk * 1.0, 2)
-        target_2 = round(price + risk * 2.0, 2)
-        target_3 = round(price + risk * 3.0, 2)
+        target_1 = round(price + risk * tp_mults[0], 2)
+        target_2 = round(price + risk * tp_mults[1], 2)
+        target_3 = round(price + risk * tp_mults[2], 2)
 
     lookback = candles[-30:]
     support_level = round(min(c.low for c in lookback), 2)
     resistance_level = round(max(c.high for c in lookback), 2)
     candle_pattern = detect_candle_pattern(candles)
-
-    vols = [c.volume for c in candles[-21:-1] if c.volume > 0]
-    avg_vol = (sum(vols) / len(vols)) if vols else 0.0
-    volume_ratio = round((candles[-1].volume / avg_vol), 2) if avg_vol > 0 else 1.0
-    vwap = round(compute_vwap(candles[-30:]), 2)
     hist_win_rate, hist_trades = compute_historical_winrate(candles, lookback=140)
 
-    # Slight confidence boost when price agrees with VWAP institutional anchor
+    # Slight confidence boost when price agrees with VWAP institutional anchor (and volume surge on 1m)
     if action == "BUY" and price >= vwap:
-        confidence = min(98, confidence + 3)
+        confidence = min(98, confidence + 3 + (2 if is_scalp and volume_ratio >= 1.25 else 0))
     elif action == "SELL" and price <= vwap:
-        confidence = min(98, confidence + 3)
+        confidence = min(98, confidence + 3 + (2 if is_scalp and volume_ratio >= 1.25 else 0))
 
-    if adx < 20.0:
+    if adx < adx_min:
         market_regime = "Choppy / Range-Bound"
     elif price > macro_now and fast_now > slow_now:
         market_regime = "Strong Uptrend"
@@ -435,10 +477,11 @@ def analyze_symbol(
         market_regime = "Transition / Pullback"
 
     vwap_side = "Above VWAP (Bullish)" if price >= vwap else "Below VWAP (Bearish)"
+    mode_tag = "1m Scalp" if is_scalp else f"{timeframe} Intraday"
     ai_factors = [
-        f"Trend Structure: EMA9 ({fast_now:.2f}) vs EMA21 ({slow_now:.2f}) vs EMA50 ({macro_now:.2f})",
-        f"Momentum: MACD Histogram {'Positive (+)' if macd_hist > 0 else 'Negative (-)'} | RSI {rsi:.1f}",
-        f"Trend Strength: ADX {adx:.1f} ({'Trending >= 20' if adx >= 20 else 'Weak < 20'})",
+        f"Mode ({mode_tag}): EMA{fast_p} ({fast_now:.2f}) vs EMA{slow_p} ({slow_now:.2f}) vs EMA{macro_p} ({macro_now:.2f})",
+        f"Momentum: MACD({macd_cfg[0]},{macd_cfg[1]},{macd_cfg[2]}) {'Positive (+)' if macd_hist > 0 else 'Negative (-)'} | RSI({rsi_p}) {rsi:.1f}",
+        f"Trend Strength: ADX({adx_p}) {adx:.1f} ({'Trending >= ' + str(int(adx_min)) if adx >= adx_min else 'Weak < ' + str(int(adx_min))})",
         f"VWAP Anchor: {vwap:.2f} ({vwap_side})",
         f"Price Action: {candle_pattern} | Volume {volume_ratio:.2f}x avg",
         f"Key Zones: Support {support_level:.2f} | Resistance {resistance_level:.2f}",

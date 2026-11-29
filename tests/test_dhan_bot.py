@@ -241,3 +241,40 @@ async def test_dashboard_pin_and_background_scan_cycle(tmp_path: Path) -> None:
     assert app.state.last_background_scan_ts is not None
     assert app.state.store.state.open_positions == []
     assert len(app.state.store.state.closed_trades) == 1
+
+
+def test_1m_scalp_mode_gives_quicker_targets_and_filters_counter_candle() -> None:
+    prices = _uptrend_with_pullbacks(62)
+    # Build bullish final candle with healthy volume so 1m scalp triggers cleanly
+    bull_candles = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=p - 0.15,
+            high=p + 0.35,
+            low=p - 0.35,
+            close=p,
+            volume=1500.0 if i == len(prices) - 1 else 1000.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    scalp_1m = analyze_symbol("RELIANCE", "Reliance", "1m", bull_candles, source="nse_public")
+    swing_5m = analyze_symbol("RELIANCE", "Reliance", "5m", bull_candles, source="nse_public")
+
+    assert scalp_1m.action == "BUY"
+    assert swing_5m.action == "BUY"
+    assert any("1m Scalp" in f for f in scalp_1m.ai_factors)
+    # 1m scalp TP1/TP3 must be tighter/quicker to hit than 5m swing targets
+    assert (scalp_1m.target_1 - scalp_1m.price) < (swing_5m.target_1 - swing_5m.price)
+    assert (scalp_1m.target_3 - scalp_1m.price) < (swing_5m.target_3 - swing_5m.price)
+
+    # If the latest 1m bar is a red rejection candle on weak volume, 1m scalp blocks the BUY
+    weak_red_last = Candle(
+        ts=bull_candles[-1].ts,
+        open=bull_candles[-1].close + 0.3,
+        high=bull_candles[-1].high,
+        low=bull_candles[-1].low,
+        close=bull_candles[-1].close,
+        volume=200.0,
+    )
+    blocked = analyze_symbol("RELIANCE", "Reliance", "1m", bull_candles[:-1] + [weak_red_last], source="nse_public")
+    assert blocked.action == "WAIT"

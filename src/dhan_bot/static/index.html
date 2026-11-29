@@ -121,7 +121,7 @@
     </div>
     <div class="controls">
       <select id="timeframe">
-        <option value="1m">1m</option>
+        <option value="1m">1m (Fast Scalp)</option>
         <option value="5m">5m</option>
         <option value="15m" selected>15m (Recommended)</option>
         <option value="1h">1h</option>
@@ -330,7 +330,11 @@ async function scanMarket(manual = false) {
     renderStatus(data);
     await refreshPortfolio();
     document.getElementById("lastUpdated").textContent = "Last scan: " + new Date().toLocaleTimeString();
-    if (manual) notify(`Market scan updated (${latestSignals.length} symbols).`);
+    if (data.scan_errors && data.scan_errors.length && !latestSignals.length) {
+      notify("Feed error: " + data.scan_errors[0]);
+    } else if (manual) {
+      notify(`Market scan updated (${latestSignals.length} symbols).`);
+    }
   } catch (err) {
     notify("Scan error: " + err.message);
   } finally {
@@ -659,20 +663,34 @@ async function addWatchlistSymbol() {
   await scanMarket();
 }
 
-document.getElementById("signalFilter").addEventListener("change", renderSignals);
-document.getElementById("marketFilter").addEventListener("change", renderSignals);
-document.getElementById("timeframe").addEventListener("change", scanMarket);
-document.getElementById("autoRefresh").addEventListener("change", (e) => {
-  if (e.target.checked) {
-    timerId = setInterval(scanMarket, 30000);
-  } else if (timerId) {
+const tfEl = document.getElementById("timeframe");
+const savedTf = localStorage.getItem("dhan_tf");
+if (savedTf && [...tfEl.options].some((o) => o.value === savedTf)) {
+  tfEl.value = savedTf;
+}
+
+function restartAutoTimer() {
+  if (timerId) {
     clearInterval(timerId);
     timerId = null;
   }
+  if (document.getElementById("autoRefresh").checked) {
+    const ms = tfEl.value === "1m" ? 15000 : 30000;
+    timerId = setInterval(scanMarket, ms);
+  }
+}
+
+document.getElementById("signalFilter").addEventListener("change", renderSignals);
+document.getElementById("marketFilter").addEventListener("change", renderSignals);
+tfEl.addEventListener("change", () => {
+  localStorage.setItem("dhan_tf", tfEl.value);
+  restartAutoTimer();
+  scanMarket();
 });
+document.getElementById("autoRefresh").addEventListener("change", restartAutoTimer);
 
 scanMarket();
-timerId = setInterval(scanMarket, 30000);
+restartAutoTimer();
 </script>
 </body>
 </html>
