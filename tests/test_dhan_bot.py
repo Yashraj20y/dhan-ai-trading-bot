@@ -108,7 +108,7 @@ def test_paper_store_auto_exit_on_target_3(tmp_path: Path) -> None:
     pos = store.open_position("SBIN", "BUY", 10, 800.0, 790.0, 815.0, 825.0, 835.0)
     assert len(store.state.open_positions) == 1
 
-    closed = store.evaluate_auto_exits({"SBIN": 836.0})
+    closed, _ = store.evaluate_auto_exits({"SBIN": 836.0})
     assert len(closed) == 1
     assert closed[0].id == pos.id
     assert closed[0].pnl_inr == 360.0
@@ -120,15 +120,19 @@ def test_paper_store_auto_trailing_sl_protects_profit_if_t3_not_hit(tmp_path: Pa
     store.open_position("BTC-USD", "BUY", 1, 59000.0, 58800.0, 59200.0, 59400.0, 59600.0)
 
     # Touch T1 -> SL trails to Entry (59000)
-    assert store.evaluate_auto_exits({"BTC-USD": 59210.0}) == []
+    closed1, ev1 = store.evaluate_auto_exits({"BTC-USD": 59210.0})
+    assert closed1 == []
+    assert len(ev1) == 1
     assert store.state.open_positions[0].stop_loss == 59000.0
 
     # Touch T2 -> SL trails to T1 (59200)
-    assert store.evaluate_auto_exits({"BTC-USD": 59420.0}) == []
+    closed2, ev2 = store.evaluate_auto_exits({"BTC-USD": 59420.0})
+    assert closed2 == []
+    assert len(ev2) == 1
     assert store.state.open_positions[0].stop_loss == 59200.0
 
     # Price reverses before T3 -> closes at Trailing SL in +200 profit instead of loss!
-    closed = store.evaluate_auto_exits({"BTC-USD": 59190.0})
+    closed, _ = store.evaluate_auto_exits({"BTC-USD": 59190.0})
     assert len(closed) == 1
     assert closed[0].pnl_inr == 190.0
     assert "Trailing SL Hit" in closed[0].reason
@@ -278,3 +282,54 @@ def test_1m_scalp_mode_gives_quicker_targets_and_filters_counter_candle() -> Non
     )
     blocked = analyze_symbol("RELIANCE", "Reliance", "1m", bull_candles[:-1] + [weak_red_last], source="nse_public")
     assert blocked.action == "WAIT"
+
+
+class _FakeTelegram:
+    def __init__(self) -> None:
+        self.messages: list[str] = []
+
+    @property
+    def is_configured(self) -> bool:
+        return True
+
+    async def send_message(self, text: str) -> bool:
+        self.messages.append(text)
+        return True
+
+    async def close(self) -> None:
+        return None
+
+
+@pytest.mark.asyncio
+async def test_telegram_alerts_on_new_signal_and_reversal_warning(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(_candles(bull_prices))
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    # First scan fires BUY signal alert once per symbol
+    await app.state.run_scan_cycle("15m")
+    assert any("BUY SIGNAL:" in m for m in fake_tg.messages)
+    count_after_first = len(fake_tg.messages)
+
+    # Second scan with same BUY signal does NOT duplicate-spam
+    await app.state.run_scan_cycle("15m")
+    assert len(fake_tg.messages) == count_after_first
+
+    # Open a BUY trade on BTC-USD, then flip feed to bearish -> fires REVERSAL ALERT!
+    app.state.store.open_position("BTC-USD", "BUY", 1, 108.0, 105.0, 111.0, 114.0, 117.0)
+    app.state.htf_cache.clear()
+    fake_feed.candles = _candles(_downtrend_with_pullbacks(63))
+    await app.state.run_scan_cycle("15m")
+    assert any("REVERSAL ALERT: BTC-USD" in m for m in fake_tg.messages)

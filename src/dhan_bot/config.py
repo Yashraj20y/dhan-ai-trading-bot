@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     server_host: str = "0.0.0.0"
     server_port: int = Field(default=8080, ge=1, le=65535)
     dashboard_pin: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
     enable_background_scanner: bool = True
     background_scan_sec: int = Field(default=45, ge=10)
     scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "15m"

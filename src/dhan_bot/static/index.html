@@ -138,6 +138,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
+      <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
       <label class="muted"><input type="checkbox" id="autoRefresh" checked /> Auto 30s</label>
@@ -152,6 +153,22 @@
     <div class="controls">
       <input id="pinInput" type="password" placeholder="Enter Dashboard PIN" />
       <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
+    </div>
+  </div>
+
+  <div id="tgBox" class="dhan-box">
+    <div class="panel-head">
+      <h2>Connect Telegram Bot Alerts (BUY / SELL / Reversal / SL / Target)</h2>
+      <button class="btn-ghost" onclick="toggleTgBox()">Close</button>
+    </div>
+    <p class="muted" style="margin:4px 0 8px;">
+      1) Open <strong>@BotFather</strong> in Telegram &rarr; <code>/newbot</code> &rarr; copy Bot Token.
+      2) Open <strong>@userinfobot</strong> &rarr; copy your Chat ID, and send <code>/start</code> to your new bot.
+    </p>
+    <div class="form-grid">
+      <input id="tgToken" type="password" placeholder="Telegram Bot Token (e.g. 123456:ABC...)" />
+      <input id="tgChatId" placeholder="Telegram Chat ID (e.g. 987654321)" />
+      <button class="btn-primary" onclick="saveTgSettings()">Save &amp; Send Test Alert</button>
     </div>
   </div>
 
@@ -282,6 +299,10 @@ function toggleDhanBox() {
   document.getElementById("dhanBox").classList.toggle("open");
 }
 
+function toggleTgBox() {
+  document.getElementById("tgBox").classList.toggle("open");
+}
+
 function fmt(n) {
   return Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
@@ -348,9 +369,10 @@ async function scanMarket(manual = false) {
 
 function renderStatus(data) {
   const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
+  const tgBadge = data.telegram_configured ? " | Telegram ON" : "";
   const dhanText = data.dhan_connected
-    ? `Dhan API Connected (${data.dhan_client_id})${bg}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}`;
+    ? `Dhan API Connected (${data.dhan_client_id})${bg}${tgBadge}`
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${tgBadge}`;
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
@@ -628,6 +650,21 @@ async function closePos(id, price) {
   if (!res.ok) return notify("Close failed: " + (body.detail || res.statusText));
   notify(`Closed ${body.symbol} (${body.pnl_inr >= 0 ? "+" : ""}Rs ${fmt(body.pnl_inr)})`);
   await refreshPortfolio();
+}
+
+async function saveTgSettings() {
+  const token = document.getElementById("tgToken").value.trim();
+  const chatId = document.getElementById("tgChatId").value.trim();
+  const res = await apiFetch("/api/telegram/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ telegram_bot_token: token, telegram_chat_id: chatId })
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("Telegram error: " + (body.detail || res.statusText));
+  notify(body.message);
+  toggleTgBox();
+  await scanMarket();
 }
 
 async function saveDhanSettings() {

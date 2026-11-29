@@ -136,9 +136,13 @@ class PaperStore:
         self.audit("paper_trade_closed", closed.model_dump())
         return closed
 
-    def evaluate_auto_exits(self, price_map: dict[str, float]) -> list[ClosedTrade]:
-        """Auto-trail SL on T1/T2 and close paper positions when SL or Target 3 hits."""
+    def evaluate_auto_exits(self, price_map: dict[str, float]) -> tuple[list[ClosedTrade], list[str]]:
+        """Auto-trail SL on T1/T2 and close paper positions when SL or Target 3 hits.
+
+        Returns (closed_trades, milestone_messages).
+        """
         closed: list[ClosedTrade] = []
+        events: list[str] = []
         trailed = False
         for pos in list(self.state.open_positions):
             price = price_map.get(pos.symbol)
@@ -154,10 +158,12 @@ class PaperStore:
                     pos.stop_loss = pos.target_1
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T2->T1"})
+                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> SL trailed to T1 ({pos.stop_loss})")
                 elif price >= pos.target_1 and pos.stop_loss < pos.entry_price:
                     pos.stop_loss = pos.entry_price
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T1->Entry"})
+                    events.append(f"✅ <b>{pos.symbol} Target 1 Hit!</b> SL moved to Breakeven ({pos.stop_loss})")
             else:
                 if price <= pos.target_3:
                     closed.append(self.close_position(pos.id, price, "Target 3 Hit"))
@@ -168,10 +174,11 @@ class PaperStore:
                     pos.stop_loss = pos.target_1
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T2->T1"})
+                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> SL trailed to T1 ({pos.stop_loss})")
                 elif price <= pos.target_1 and pos.stop_loss > pos.entry_price:
                     pos.stop_loss = pos.entry_price
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T1->Entry"})
         if trailed:
             self.save()
-        return closed
+        return closed, events

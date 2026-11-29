@@ -23,6 +23,7 @@ from dhan_bot.dhan_client import (
     PublicNSEFeed,
     WatchlistItem,
 )
+from dhan_bot.notifier import TelegramNotifier
 from dhan_bot.paper_store import PaperStore
 from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias
 
@@ -48,6 +49,13 @@ class DhanSettingsRequest(BaseModel):
     dhan_client_id: str
     dhan_access_token: str
     trading_mode: Literal["paper", "live"] = "paper"
+
+
+class TelegramSettingsRequest(BaseModel):
+    """Telegram bot token and chat ID configuration."""
+
+    telegram_bot_token: str
+    telegram_chat_id: str
 
 
 class WatchlistAddRequest(BaseModel):
@@ -78,16 +86,20 @@ def create_app(
     settings: Settings | None = None,
     dhan_client: DhanHQClient | None = None,
     public_feed: PublicNSEFeed | None = None,
+    notifier: TelegramNotifier | None = None,
     env_path: Path | None = None,
 ) -> FastAPI:
     """Build the FastAPI dashboard application."""
     cfg = settings or Settings()
     dhan = dhan_client or DhanHQClient(cfg)
     feed = public_feed or PublicNSEFeed()
+    tg = notifier or TelegramNotifier(cfg)
     store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
     watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
     resolved_env_path = env_path or Path(".env")
     locks_file = cfg.data_dir / "locked_signals.json"
+    notified_actions: dict[tuple[str, str], str] = {}
+    reversal_warnings: set[tuple[str, str]] = set()
 
     def _load_locks() -> dict[tuple[str, str], ScanSignal]:
         if not locks_file.exists():
@@ -112,6 +124,7 @@ def create_app(
 
     # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or opposite reversal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
+    pending_alerts: list[str] = []
 
     def _apply_signal_lock(item: WatchlistItem, timeframe: str, fresh: ScanSignal) -> ScanSignal:
         key = (item.symbol, timeframe)
@@ -120,6 +133,16 @@ def create_app(
 
         # If user has an open paper position for this symbol, keep scanner aligned with that active trade.
         if open_pos is not None:
+            if fresh.action in ("BUY", "SELL") and fresh.action != open_pos.side:
+                rkey = (open_pos.id, fresh.action)
+                if rkey not in reversal_warnings:
+                    reversal_warnings.add(rkey)
+                    pending_alerts.append(
+                        f"⚠️ <b>REVERSAL ALERT: {item.symbol} ({timeframe})</b>\n"
+                        f"Your open trade is <b>{open_pos.side}</b> @ {open_pos.entry_price}, "
+                        f"but market flipped to <b>{fresh.action}</b> ({fresh.confidence}%) at {fresh.price}.\n"
+                        f"Consider exiting or tightening SL ({open_pos.stop_loss})!"
+                    )
             if active is None or active.action != open_pos.side:
                 active = fresh.model_copy(
                     update={
@@ -243,6 +266,7 @@ def create_app(
                     pass
             await dhan.close()
             await feed.close()
+            await tg.close()
 
     def _require_pin(
         x_dashboard_pin: str | None = Header(default=None),
@@ -261,6 +285,7 @@ def create_app(
     app.state.watchlist = watchlist
     app.state.last_background_scan_ts = None
     app.state.last_scan_errors = []
+    app.state.htf_cache = htf_cache
 
     async def _scan_item(item: WatchlistItem, timeframe: str, errors: list[str]) -> ScanSignal | None:
         # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
@@ -323,6 +348,7 @@ def create_app(
             "status": "ok",
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
+            "telegram_configured": tg.is_configured,
             "pin_required": bool(cfg.dashboard_pin.strip()),
             "background_scanner": cfg.enable_background_scanner,
             "last_background_scan_ts": app.state.last_background_scan_ts,
@@ -333,7 +359,41 @@ def create_app(
         results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in watchlist])
         signals = [sig for sig in results if sig is not None]
         price_map = {s.symbol: s.price for s in signals}
-        store.evaluate_auto_exits(price_map)
+        closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
+
+        # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
+        alerts_to_send = list(pending_alerts)
+        pending_alerts.clear()
+        if tg.is_configured:
+            for msg in alerts_to_send:
+                await tg.send_message(msg)
+            for msg in milestone_events:
+                await tg.send_message(msg)
+            for ct in closed_trades:
+                emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
+                await tg.send_message(
+                    f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
+                    f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
+                    f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
+                )
+            for s in signals:
+                skey = (s.symbol, timeframe)
+                if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
+                    notified_actions[skey] = s.action
+                    is_crypto = s.dhan_segment == "CRYPTO" or s.symbol.endswith("-USD")
+                    pfx = "$" if is_crypto else "Rs "
+                    icon = "🟢" if s.action == "BUY" else "🔴"
+                    await tg.send_message(
+                        f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>\n"
+                        f"Conf: <b>{s.confidence}%</b> | Regime: {s.market_regime}\n"
+                        f"Entry: <b>{pfx}{s.entry_price}</b> | LTP: {pfx}{s.price}\n"
+                        f"SL: {pfx}{s.stop_loss}\n"
+                        f"T1: {pfx}{s.target_1} | T2: {pfx}{s.target_2} | T3: {pfx}{s.target_3}\n"
+                        f"<i>{s.reason}</i>"
+                    )
+                elif s.action == "WAIT":
+                    notified_actions[skey] = "WAIT"
+
         signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
         app.state.last_background_scan_ts = time.time()
         app.state.last_scan_errors = errors
@@ -364,6 +424,7 @@ def create_app(
             "dhan_connected": dhan_connected,
             "dhan_client_id": cfg.dhan_client_id if cfg.has_dhan_credentials else None,
             "dhan_balance": dhan_balance,
+            "telegram_configured": tg.is_configured,
             "background_scanner": cfg.enable_background_scanner,
             "scan_errors": app.state.last_scan_errors,
             "signals": [s.model_dump() for s in signals],
@@ -451,6 +512,30 @@ def create_app(
                 raise HTTPException(status_code=400, detail=f"Saved to .env, but Dhan verify failed: {exc}") from exc
 
         return {"connected": False, "message": "Settings saved (Paper mode)."}
+
+    @app.post("/api/telegram/settings", dependencies=[Depends(_require_pin)])
+    async def update_telegram_settings(req: TelegramSettingsRequest) -> dict[str, object]:
+        cfg.telegram_bot_token = req.telegram_bot_token.strip()
+        cfg.telegram_chat_id = req.telegram_chat_id.strip()
+        _persist_env(
+            resolved_env_path,
+            {
+                "TELEGRAM_BOT_TOKEN": cfg.telegram_bot_token,
+                "TELEGRAM_CHAT_ID": cfg.telegram_chat_id,
+            },
+        )
+        if tg.is_configured:
+            sent = await tg.send_message(
+                "🤖 <b>Dhan AI Trading Bot Connected!</b>\n"
+                "You will now receive live BUY/SELL signals, Reversal alerts, and SL/Target updates here."
+            )
+            if not sent:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Saved to .env, but Telegram test message failed. Verify Bot Token, Chat ID, and click /start on your bot.",
+                )
+            return {"connected": True, "message": "Telegram connected! Test alert sent to your phone."}
+        return {"connected": False, "message": "Telegram alerts disabled."}
 
     @app.post("/api/signals/reset", dependencies=[Depends(_require_pin)])
     async def reset_locked_signals() -> dict[str, object]:
