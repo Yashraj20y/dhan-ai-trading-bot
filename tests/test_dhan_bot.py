@@ -1,0 +1,243 @@
+"""Unit and integration tests for Dhan Market Scanner & Chrome Dashboard."""
+
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
+
+from dhan_bot.config import Settings
+from dhan_bot.paper_store import PaperStore
+from dhan_bot.scanner import Candle, analyze_symbol
+from dhan_bot.server import create_app
+
+
+def _candles(prices: list[float]) -> list[Candle]:
+    return [
+        Candle(
+            ts=1_700_000_000 + i * 300,
+            open=p,
+            high=p * 1.006,
+            low=p * 0.994,
+            close=p,
+            volume=1000.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+
+
+class _FakeFeed:
+    def __init__(self, candles: list[Candle]) -> None:
+        self.candles = candles
+
+    async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
+        return self.candles
+
+    async def close(self) -> None:
+        return None
+
+
+class _FakeDhan:
+    async def get_fund_limit(self):
+        return {"availabelBalance": 50000.0}
+
+    async def fetch_intraday_candles(self, *args, **kwargs):
+        return []
+
+    async def close(self):
+        return None
+
+
+def test_live_mode_requires_opt_in_and_credentials() -> None:
+    with pytest.raises(ValidationError, match="ALLOW_LIVE_TRADING"):
+        Settings(trading_mode="live", allow_live_trading=False, dhan_client_id="1", dhan_access_token="t")
+
+    with pytest.raises(ValidationError, match="DHAN_CLIENT_ID"):
+        Settings(trading_mode="live", allow_live_trading=True, dhan_client_id="", dhan_access_token="")
+
+
+def _uptrend_with_pullbacks(n: int = 62) -> list[float]:
+    prices = [100.0]
+    for i in range(1, n):
+        # Net gradual climb with regular pullbacks -> RSI ~55-64, MACD+, ADX > 20
+        step = -0.38 if i % 2 == 0 else (0.60 if i < n - 12 else 0.72)
+        prices.append(round(prices[-1] + step, 2))
+    return prices
+
+
+def _downtrend_with_pullbacks(n: int = 62) -> list[float]:
+    prices = [160.0]
+    for i in range(1, n):
+        step = 0.38 if i % 2 == 0 else (-0.60 if i < n - 12 else -0.72)
+        prices.append(round(prices[-1] + step, 2))
+    return prices
+
+
+def test_analyze_symbol_buy_and_sell_targets_ordering() -> None:
+    buy_sig = analyze_symbol(
+        "RELIANCE", "Reliance", "5m", _candles(_uptrend_with_pullbacks(62)), source="nse_public"
+    )
+    assert buy_sig.action == "BUY"
+    assert buy_sig.confidence >= 74
+    assert buy_sig.entry_price == buy_sig.price
+    assert buy_sig.stop_loss < buy_sig.price < buy_sig.target_1 < buy_sig.target_2 < buy_sig.target_3
+    assert buy_sig.support_level < buy_sig.resistance_level
+    assert buy_sig.vwap > 0
+    assert len(buy_sig.ai_factors) >= 6
+    assert len(buy_sig.chart_closes) == 40
+    assert len(buy_sig.chart_candles) == 40
+
+    sell_sig = analyze_symbol(
+        "TCS", "TCS", "5m", _candles(_downtrend_with_pullbacks(62)), source="nse_public"
+    )
+    assert sell_sig.action == "SELL"
+    assert sell_sig.confidence >= 74
+    assert sell_sig.stop_loss > sell_sig.price > sell_sig.target_1 > sell_sig.target_2 > sell_sig.target_3
+
+
+def test_analyze_symbol_filters_choppy_sideways_market() -> None:
+    choppy = [100.0 + (0.2 if i % 2 == 0 else -0.2) for i in range(60)]
+    sig = analyze_symbol("ITC", "ITC", "5m", _candles(choppy), source="nse_public")
+    assert sig.action == "WAIT"
+    assert sig.stop_loss is None
+    assert sig.target_1 is None
+
+
+def test_paper_store_auto_exit_on_target_3(tmp_path: Path) -> None:
+    store = PaperStore(tmp_path / "state.json", tmp_path / "trades.jsonl", initial_capital=100_000.0)
+    pos = store.open_position("SBIN", "BUY", 10, 800.0, 790.0, 815.0, 825.0, 835.0)
+    assert len(store.state.open_positions) == 1
+
+    closed = store.evaluate_auto_exits({"SBIN": 836.0})
+    assert len(closed) == 1
+    assert closed[0].id == pos.id
+    assert closed[0].pnl_inr == 360.0
+    assert store.state.capital_inr == 100_360.0
+
+
+def test_paper_store_auto_trailing_sl_protects_profit_if_t3_not_hit(tmp_path: Path) -> None:
+    store = PaperStore(tmp_path / "state.json", tmp_path / "trades.jsonl", initial_capital=100_000.0)
+    store.open_position("BTC-USD", "BUY", 1, 59000.0, 58800.0, 59200.0, 59400.0, 59600.0)
+
+    # Touch T1 -> SL trails to Entry (59000)
+    assert store.evaluate_auto_exits({"BTC-USD": 59210.0}) == []
+    assert store.state.open_positions[0].stop_loss == 59000.0
+
+    # Touch T2 -> SL trails to T1 (59200)
+    assert store.evaluate_auto_exits({"BTC-USD": 59420.0}) == []
+    assert store.state.open_positions[0].stop_loss == 59200.0
+
+    # Price reverses before T3 -> closes at Trailing SL in +200 profit instead of loss!
+    closed = store.evaluate_auto_exits({"BTC-USD": 59190.0})
+    assert len(closed) == 1
+    assert closed[0].pnl_inr == 190.0
+    assert "Trailing SL Hit" in closed[0].reason
+
+
+def test_dashboard_endpoints_scan_trade_and_settings(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(_candles(bull_prices))
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    with TestClient(app) as client:
+        html = client.get("/")
+        assert html.status_code == 200
+        assert "Dhan Market Scanner" in html.text
+
+        scan = client.get("/api/scan?timeframe=5m")
+        assert scan.status_code == 200
+        signals = scan.json()["signals"]
+        assert len(signals) >= 5
+        first = signals[0]
+        assert first["stop_loss"] < first["price"] < first["target_1"] < first["target_2"] < first["target_3"]
+
+        # Switch feed to choppy candles while price remains between SL and Target 3 -> signal stays locked
+        choppy_hold = [100.0 + (0.15 if i % 2 == 0 else -0.15) for i in range(62)] + [first["price"]]
+        fake_feed.candles = _candles(choppy_hold)
+        scan2 = client.get("/api/scan?timeframe=5m")
+        locked_match = next(s for s in scan2.json()["signals"] if s["symbol"] == first["symbol"])
+        assert locked_match["action"] == "BUY"
+        assert locked_match["entry_price"] == first["entry_price"]
+        assert locked_match["stop_loss"] == first["stop_loss"]
+        assert locked_match["target_3"] == first["target_3"]
+
+        # Resetting locks lets the choppy feed return WAIT
+        reset_res = client.post("/api/signals/reset")
+        assert reset_res.status_code == 200
+        scan3 = client.get("/api/scan?timeframe=5m")
+        unlocked_match = next(s for s in scan3.json()["signals"] if s["symbol"] == first["symbol"])
+        assert unlocked_match["action"] == "WAIT"
+
+        trade = client.post(
+            "/api/trade",
+            json={
+                "symbol": first["symbol"],
+                "side": "BUY",
+                "quantity": 2,
+                "entry_price": first["price"],
+                "stop_loss": first["stop_loss"],
+                "target_1": first["target_1"],
+                "target_2": first["target_2"],
+                "target_3": first["target_3"],
+            },
+        )
+        assert trade.status_code == 200
+        pos_id = trade.json()["position"]["id"]
+
+        closed = client.post(f"/api/close/{pos_id}?exit_price={first['target_1']}")
+        assert closed.status_code == 200
+        assert closed.json()["pnl_inr"] > 0
+
+        dhan_res = client.post(
+            "/api/dhan/settings",
+            json={"dhan_client_id": "10001", "dhan_access_token": "jwt-demo", "trading_mode": "paper"},
+        )
+        assert dhan_res.status_code == 200
+        assert dhan_res.json()["connected"] is True
+        assert (tmp_path / ".env").exists()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_pin_and_background_scan_cycle(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        dashboard_pin="9876",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(_candles(bull_prices))
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    with TestClient(app) as client:
+        h = client.get("/health")
+        assert h.status_code == 200
+        assert h.json()["pin_required"] is True
+
+        assert client.get("/api/scan?timeframe=15m").status_code == 401
+        assert client.get("/api/portfolio").status_code == 401
+
+        ok = client.get("/api/scan?timeframe=15m", headers={"X-Dashboard-Pin": "9876"})
+        assert ok.status_code == 200
+
+    # Open a paper trade and verify background scan cycle triggers T1 trail + T3 exit without HTTP client
+    app.state.store.open_position("BTC-USD", "BUY", 1, 100.0, 95.0, 103.0, 105.0, 107.0)
+    await app.state.run_scan_cycle("15m")
+    assert app.state.last_background_scan_ts is not None
+    assert app.state.store.state.open_positions == []
+    assert len(app.state.store.state.closed_trades) == 1

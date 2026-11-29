@@ -1,0 +1,476 @@
+"""FastAPI backend for the Dhan Market Scanner & Chrome Trading Dashboard."""
+
+import asyncio
+import hmac
+import json
+import logging
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Literal
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+logger = logging.getLogger("dhan_bot.server")
+
+from dhan_bot.config import Settings
+from dhan_bot.dhan_client import (
+    DEFAULT_WATCHLIST,
+    DhanAPIError,
+    DhanHQClient,
+    PublicNSEFeed,
+    WatchlistItem,
+)
+from dhan_bot.paper_store import PaperStore
+from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias
+
+STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
+
+
+class TradeRequest(BaseModel):
+    """Order placement request from the Chrome dashboard."""
+
+    symbol: str
+    side: Literal["BUY", "SELL"]
+    quantity: int = Field(ge=1)
+    entry_price: float = Field(gt=0)
+    stop_loss: float = Field(gt=0)
+    target_1: float = Field(gt=0)
+    target_2: float = Field(gt=0)
+    target_3: float = Field(gt=0)
+
+
+class DhanSettingsRequest(BaseModel):
+    """Dhan credentials and mode update payload."""
+
+    dhan_client_id: str
+    dhan_access_token: str
+    trading_mode: Literal["paper", "live"] = "paper"
+
+
+class WatchlistAddRequest(BaseModel):
+    """Add a custom NSE ticker (and optional Dhan securityId) to scan."""
+
+    symbol: str
+    dhan_security_id: str | None = None
+
+
+def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
+    lines: list[str] = []
+    seen: set[str] = set()
+    if env_path.exists():
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            key = raw.split("=", 1)[0].strip() if "=" in raw and not raw.strip().startswith("#") else None
+            if key and key in updates:
+                lines.append(f"{key}={updates[key]}")
+                seen.add(key)
+            else:
+                lines.append(raw)
+    for k, v in updates.items():
+        if k not in seen:
+            lines.append(f"{k}={v}")
+    env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def create_app(
+    settings: Settings | None = None,
+    dhan_client: DhanHQClient | None = None,
+    public_feed: PublicNSEFeed | None = None,
+    env_path: Path | None = None,
+) -> FastAPI:
+    """Build the FastAPI dashboard application."""
+    cfg = settings or Settings()
+    dhan = dhan_client or DhanHQClient(cfg)
+    feed = public_feed or PublicNSEFeed()
+    store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
+    watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
+    resolved_env_path = env_path or Path(".env")
+    locks_file = cfg.data_dir / "locked_signals.json"
+
+    def _load_locks() -> dict[tuple[str, str], ScanSignal]:
+        if not locks_file.exists():
+            return {}
+        try:
+            raw = json.loads(locks_file.read_text(encoding="utf-8"))
+            return {
+                (item["symbol"], item["timeframe"]): ScanSignal.model_validate(item)
+                for item in raw
+            }
+        except Exception:
+            return {}
+
+    def _save_locks(locks: dict[tuple[str, str], ScanSignal]) -> None:
+        locks_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = locks_file.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps([sig.model_dump() for sig in locks.values()], indent=2),
+            encoding="utf-8",
+        )
+        tmp.replace(locks_file)
+
+    # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or opposite reversal.
+    locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
+
+    def _apply_signal_lock(item: WatchlistItem, timeframe: str, fresh: ScanSignal) -> ScanSignal:
+        key = (item.symbol, timeframe)
+        active = locked_signals.get(key)
+        open_pos = next((p for p in store.state.open_positions if p.symbol == item.symbol), None)
+
+        # If user has an open paper position for this symbol, keep scanner aligned with that active trade.
+        if open_pos is not None:
+            if active is None or active.action != open_pos.side:
+                active = fresh.model_copy(
+                    update={
+                        "action": open_pos.side,
+                        "confidence": 75,
+                        "entry_price": open_pos.entry_price,
+                        "stop_loss": open_pos.stop_loss,
+                        "target_1": open_pos.target_1,
+                        "target_2": open_pos.target_2,
+                        "target_3": open_pos.target_3,
+                        "reason": f"Active Open {open_pos.side} Position (Tracking until SL / Target 3)",
+                    }
+                )
+                locked_signals[key] = active
+                _save_locks(locked_signals)
+
+        if active is not None:
+            ltp = fresh.price
+            sl_hit = (active.action == "BUY" and active.stop_loss is not None and ltp <= active.stop_loss) or (
+                active.action == "SELL" and active.stop_loss is not None and ltp >= active.stop_loss
+            )
+            t3_hit = (active.action == "BUY" and active.target_3 is not None and ltp >= active.target_3) or (
+                active.action == "SELL" and active.target_3 is not None and ltp <= active.target_3
+            )
+            # Do not flip an open user trade to opposite signal until SL/Target 3 hits or user closes it.
+            reversed_sig = (
+                open_pos is None
+                and fresh.action in ("BUY", "SELL")
+                and fresh.action != active.action
+            )
+
+            if sl_hit or t3_hit or reversed_sig:
+                locked_signals.pop(key, None)
+                _save_locks(locked_signals)
+            else:
+                updated = active.model_copy(
+                    update={
+                        "price": fresh.price,
+                        "change_pct": fresh.change_pct,
+                        "rsi": fresh.rsi,
+                        "adx": fresh.adx,
+                        "vwap": fresh.vwap,
+                        "volume_ratio": fresh.volume_ratio,
+                        "candle_pattern": fresh.candle_pattern,
+                        "hist_win_rate": fresh.hist_win_rate,
+                        "hist_trades": fresh.hist_trades,
+                        "ema_fast": fresh.ema_fast,
+                        "ema_slow": fresh.ema_slow,
+                        "chart_closes": fresh.chart_closes,
+                        "chart_candles": fresh.chart_candles,
+                        "chart_ema_fast": fresh.chart_ema_fast,
+                        "chart_ema_slow": fresh.chart_ema_slow,
+                    }
+                )
+                locked_signals[key] = updated
+                _save_locks(locked_signals)
+                return updated
+
+        if fresh.action in ("BUY", "SELL"):
+            locked_signals[key] = fresh
+            _save_locks(locked_signals)
+        return fresh
+
+    htf_cache: dict[tuple[str, str], tuple[float, Literal["BULL", "BEAR", "NEUTRAL"]]] = {}
+
+    async def _fetch_htf_bias(item: WatchlistItem, timeframe: str) -> Literal["BULL", "BEAR", "NEUTRAL"] | None:
+        htf_map = {"1m": "5m", "5m": "15m", "15m": "1h"}
+        htf = htf_map.get(timeframe)
+        if not htf:
+            return None
+        ckey = (item.symbol, htf)
+        now = time.time()
+        cached = htf_cache.get(ckey)
+        if cached and (now - cached[0]) < 45.0:
+            return cached[1]
+        try:
+            htf_candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=htf)
+            if len(htf_candles) >= 53:
+                bias = get_htf_bias(htf_candles[:-1])
+                htf_cache[ckey] = (now, bias)
+                return bias
+        except Exception:
+            return None
+        return None
+
+    async def _run_background_loop() -> None:
+        while True:
+            try:
+                await app.state.run_scan_cycle(cfg.scan_timeframe)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Background scan error: %s", exc)
+            await asyncio.sleep(cfg.background_scan_sec)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI):
+        bg_task: asyncio.Task[None] | None = None
+        if cfg.enable_background_scanner:
+            bg_task = asyncio.create_task(_run_background_loop())
+        try:
+            yield
+        finally:
+            if bg_task is not None:
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except asyncio.CancelledError:
+                    pass
+            await dhan.close()
+            await feed.close()
+
+    def _require_pin(
+        x_dashboard_pin: str | None = Header(default=None),
+        pin: str | None = Query(default=None),
+    ) -> None:
+        expected = cfg.dashboard_pin.strip()
+        if not expected:
+            return
+        provided = (x_dashboard_pin or pin or "").strip()
+        if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=401, detail="Invalid or missing DASHBOARD_PIN.")
+
+    app = FastAPI(title="Dhan Market Scanner & Trading Dashboard", version="0.1.0", lifespan=lifespan)
+    app.state.settings = cfg
+    app.state.store = store
+    app.state.watchlist = watchlist
+    app.state.last_background_scan_ts = None
+
+    async def _scan_item(item: WatchlistItem, timeframe: str) -> ScanSignal | None:
+        # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
+        # and use candles[-1].close for live LTP + Unrealized PnL tracking.
+        if cfg.has_dhan_credentials and item.dhan_security_id:
+            try:
+                candles = await dhan.fetch_intraday_candles(
+                    item.dhan_security_id,
+                    item.dhan_segment,
+                    item.dhan_instrument,
+                    timeframe=timeframe,
+                )
+                if len(candles) >= 53:
+                    sig = analyze_symbol(
+                        item.symbol,
+                        item.display_name,
+                        timeframe,
+                        candles[:-1],
+                        source="dhan",
+                        dhan_security_id=item.dhan_security_id,
+                        dhan_segment=item.dhan_segment,
+                    )
+                    sig.price = round(candles[-1].close, 2)
+                    return _apply_signal_lock(item, timeframe, sig)
+            except Exception:
+                pass
+
+        try:
+            candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=timeframe)
+            if len(candles) >= 53:
+                htf_bias = await _fetch_htf_bias(item, timeframe)
+                sig = analyze_symbol(
+                    item.symbol,
+                    item.display_name,
+                    timeframe,
+                    candles[:-1],
+                    source="nse_public",
+                    dhan_security_id=item.dhan_security_id,
+                    dhan_segment=item.dhan_segment,
+                    htf_bias=htf_bias,
+                )
+                sig.price = round(candles[-1].close, 2)
+                return _apply_signal_lock(item, timeframe, sig)
+        except Exception:
+            return None
+        return None
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index() -> str:
+        return STATIC_INDEX.read_text(encoding="utf-8")
+
+    @app.get("/health")
+    async def health() -> dict[str, object]:
+        return {
+            "status": "ok",
+            "trading_mode": cfg.trading_mode,
+            "dhan_configured": cfg.has_dhan_credentials,
+            "pin_required": bool(cfg.dashboard_pin.strip()),
+            "background_scanner": cfg.enable_background_scanner,
+            "last_background_scan_ts": app.state.last_background_scan_ts,
+        }
+
+    async def run_scan_cycle(timeframe: str) -> list[ScanSignal]:
+        results = await asyncio.gather(*[_scan_item(item, timeframe) for item in watchlist])
+        signals = [sig for sig in results if sig is not None]
+        price_map = {s.symbol: s.price for s in signals}
+        store.evaluate_auto_exits(price_map)
+        signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
+        app.state.last_background_scan_ts = time.time()
+        return signals
+
+    app.state.run_scan_cycle = run_scan_cycle
+
+    @app.get("/api/scan", dependencies=[Depends(_require_pin)])
+    async def scan_market(
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
+    ) -> dict[str, object]:
+        signals = await run_scan_cycle(timeframe)
+
+        dhan_connected = False
+        dhan_balance: float | None = None
+        if cfg.has_dhan_credentials:
+            try:
+                fund = await dhan.get_fundlimit() if hasattr(dhan, "get_fundlimit") else await dhan.get_fund_limit()
+                dhan_connected = True
+                bal = fund.get("availabelBalance") or fund.get("availableBalance")
+                if bal is not None:
+                    dhan_balance = float(bal)
+            except Exception:
+                dhan_connected = False
+
+        return {
+            "trading_mode": cfg.trading_mode,
+            "dhan_connected": dhan_connected,
+            "dhan_client_id": cfg.dhan_client_id if cfg.has_dhan_credentials else None,
+            "dhan_balance": dhan_balance,
+            "background_scanner": cfg.enable_background_scanner,
+            "signals": [s.model_dump() for s in signals],
+        }
+
+    @app.get("/api/portfolio", dependencies=[Depends(_require_pin)])
+    async def get_portfolio() -> dict[str, object]:
+        return store.state.model_dump()
+
+    @app.post("/api/trade", dependencies=[Depends(_require_pin)])
+    async def place_trade(req: TradeRequest) -> dict[str, object]:
+        symbol = req.symbol.strip().upper()
+        if cfg.trading_mode == "live":
+            if not cfg.allow_live_trading:
+                raise HTTPException(status_code=403, detail="ALLOW_LIVE_TRADING is false.")
+            item = next((w for w in watchlist if w.symbol == symbol), None)
+            if item is None or not item.dhan_security_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Dhan security_id is required to place live orders for {symbol}.",
+                )
+            try:
+                resp = await dhan.place_order(
+                    security_id=item.dhan_security_id,
+                    exchange_segment=item.dhan_segment,
+                    transaction_type=req.side,
+                    quantity=req.quantity,
+                )
+                store.audit("dhan_live_order", {"symbol": symbol, "side": req.side, "resp": resp})
+                return {"mode": "live", "message": f"Dhan live {req.side} {req.quantity} {symbol} submitted!", "order": resp}
+            except DhanAPIError as exc:
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        pos = store.open_position(
+            symbol=symbol,
+            side=req.side,
+            quantity=req.quantity,
+            entry_price=req.entry_price,
+            stop_loss=req.stop_loss,
+            target_1=req.target_1,
+            target_2=req.target_2,
+            target_3=req.target_3,
+        )
+        return {
+            "mode": "paper",
+            "message": f"Paper {req.side} {req.quantity} {symbol} @ Rs {pos.entry_price} (SL: {pos.stop_loss}, T1/T2/T3: {pos.target_1}/{pos.target_2}/{pos.target_3})",
+            "position": pos.model_dump(),
+        }
+
+    @app.post("/api/close/{position_id}", dependencies=[Depends(_require_pin)])
+    async def close_trade(position_id: str, exit_price: float = Query(..., gt=0.0)) -> dict[str, object]:
+        try:
+            closed = store.close_position(position_id, exit_price, "Manual Dashboard Close")
+            return closed.model_dump()
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/dhan/settings", dependencies=[Depends(_require_pin)])
+    async def update_dhan_settings(req: DhanSettingsRequest) -> dict[str, object]:
+        cfg.dhan_client_id = req.dhan_client_id.strip()
+        cfg.dhan_access_token = req.dhan_access_token.strip()
+        if req.trading_mode == "live":
+            cfg.allow_live_trading = True
+        cfg.trading_mode = req.trading_mode
+
+        _persist_env(
+            resolved_env_path,
+            {
+                "DHAN_CLIENT_ID": cfg.dhan_client_id,
+                "DHAN_ACCESS_TOKEN": cfg.dhan_access_token,
+                "TRADING_MODE": cfg.trading_mode,
+                "ALLOW_LIVE_TRADING": "true" if cfg.allow_live_trading else "false",
+            },
+        )
+
+        if cfg.has_dhan_credentials:
+            try:
+                fund = await dhan.get_fund_limit()
+                bal = fund.get("availabelBalance") or fund.get("availableBalance")
+                return {
+                    "connected": True,
+                    "message": f"Dhan API connected! Available balance: Rs {bal}",
+                }
+            except DhanAPIError as exc:
+                raise HTTPException(status_code=400, detail=f"Saved to .env, but Dhan verify failed: {exc}") from exc
+
+        return {"connected": False, "message": "Settings saved (Paper mode)."}
+
+    @app.post("/api/signals/reset", dependencies=[Depends(_require_pin)])
+    async def reset_locked_signals() -> dict[str, object]:
+        count = len(locked_signals)
+        locked_signals.clear()
+        _save_locks(locked_signals)
+        return {"cleared": count}
+
+    @app.post("/api/watchlist/add", dependencies=[Depends(_require_pin)])
+    async def add_watchlist(req: WatchlistAddRequest) -> dict[str, object]:
+        raw = req.symbol.strip().upper().replace(".NS", "")
+        crypto_aliases = {"BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX"}
+        if raw in crypto_aliases:
+            sym = f"{raw}-USD"
+            yahoo_sym = sym
+            seg, inst = "CRYPTO", "CRYPTO"
+        elif raw.endswith("-USD") or raw.endswith("-INR"):
+            sym = raw
+            yahoo_sym = raw
+            seg, inst = "CRYPTO", "CRYPTO"
+        else:
+            sym = raw
+            yahoo_sym = f"{raw}.NS"
+            seg, inst = "NSE_EQ", "EQUITY"
+
+        existing = next((w for w in watchlist if w.symbol == sym), None)
+        if existing:
+            if req.dhan_security_id:
+                existing.dhan_security_id = req.dhan_security_id.strip()
+            return {"added": False, "updated": True, "symbol": sym}
+
+        watchlist.append(
+            WatchlistItem(
+                symbol=sym,
+                display_name=sym,
+                yahoo_symbol=yahoo_sym,
+                dhan_security_id=req.dhan_security_id.strip() if req.dhan_security_id else None,
+                dhan_segment=seg,
+                dhan_instrument=inst,
+            )
+        )
+        return {"added": True, "symbol": sym}
+
+    return app

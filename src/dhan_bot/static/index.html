@@ -1,0 +1,678 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+  <meta name="theme-color" content="#0b1020" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Dhan Market Scanner &amp; Trading Dashboard</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --card: #12192f;
+      --card-2: #18223f;
+      --border: #27345a;
+      --text: #e6ecff;
+      --muted: #93a3c8;
+      --green: #16c784;
+      --green-bg: rgba(22, 199, 132, 0.14);
+      --red: #ea3943;
+      --red-bg: rgba(234, 57, 67, 0.15);
+      --amber: #f5b942;
+      --amber-bg: rgba(245, 185, 66, 0.14);
+      --blue: #4c8dff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap { max-width: 1320px; margin: 0 auto; padding: 20px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px;
+      margin-bottom: 18px;
+    }
+    .brand h1 { margin: 0; font-size: 20px; letter-spacing: -0.2px; }
+    .brand small { color: var(--muted); font-size: 12px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    select, input, button {
+      background: var(--card-2); color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 13px;
+    }
+    button { cursor: pointer; font-weight: 600; transition: 0.15s ease; }
+    button:hover { border-color: var(--blue); }
+    .btn-primary { background: var(--blue); border-color: var(--blue); color: #fff; }
+    .btn-buy { background: var(--green); border-color: var(--green); color: #041a10; padding: 6px 10px; }
+    .btn-sell { background: var(--red); border-color: var(--red); color: #fff; padding: 6px 10px; }
+    .btn-ghost { background: transparent; }
+    .kpis {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px; margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px;
+    }
+    .kpi .label { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+    .kpi .val { font-size: 22px; font-weight: 700; }
+    .panel {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 16px;
+      margin-bottom: 18px; overflow-x: auto;
+    }
+    .panel-head {
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .panel-head h2 { margin: 0; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    .badge {
+      display: inline-block; padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 11px;
+    }
+    .badge-BUY { background: var(--green-bg); color: var(--green); }
+    .badge-SELL { background: var(--red-bg); color: var(--red); }
+    .badge-WAIT { background: var(--amber-bg); color: var(--amber); }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+    .muted { color: var(--muted); font-size: 12px; }
+    .reason { max-width: 260px; white-space: normal; color: var(--muted); font-size: 12px; }
+    .dhan-box {
+      display: none; background: var(--card-2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 16px; margin-bottom: 18px;
+    }
+    .dhan-box.open { display: block; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-top: 10px; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; background: var(--card-2); border: 1px solid var(--blue);
+      padding: 12px 16px; border-radius: 10px; display: none; max-width: 420px; z-index: 99;
+    }
+    .ai-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: stretch; }
+    @media (max-width: 920px) { .ai-grid { grid-template-columns: 1fr; } }
+    @media (max-width: 640px) {
+      .wrap { padding: 10px; }
+      .topbar { padding: 12px; }
+      .kpis { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+      .ai-metrics { grid-template-columns: repeat(2, 1fr); }
+      .controls { gap: 6px; }
+      select, input, button { padding: 7px 9px; font-size: 12px; }
+    }
+    .ai-card { background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .ai-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
+    .ai-stat { background: rgba(11,16,32,0.65); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .ai-stat .k { font-size: 11px; color: var(--muted); }
+    .ai-stat .v { font-size: 14px; font-weight: 700; }
+    .ai-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
+    .ai-list li { margin-bottom: 4px; }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover { background: rgba(76,141,255,0.08); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="brand">
+      <h1>Dhan Market Scanner &amp; Trading Bot</h1>
+      <small id="connStatus">Checking connection...</small>
+    </div>
+    <div class="controls">
+      <select id="timeframe">
+        <option value="1m">1m</option>
+        <option value="5m">5m</option>
+        <option value="15m" selected>15m (Recommended)</option>
+        <option value="1h">1h</option>
+      </select>
+      <select id="signalFilter">
+        <option value="ALL">All Signals</option>
+        <option value="BUY">BUY Only</option>
+        <option value="SELL">SELL Only</option>
+      </select>
+      <select id="marketFilter">
+        <option value="ALL">All Markets</option>
+        <option value="CRYPTO">Crypto (24/7)</option>
+        <option value="NSE">NSE Stocks &amp; Index</option>
+      </select>
+      <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
+      <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
+      <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
+      <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
+      <label class="muted"><input type="checkbox" id="autoRefresh" checked /> Auto 30s</label>
+    </div>
+  </div>
+
+  <div id="pinBox" class="dhan-box">
+    <div class="panel-head">
+      <h2>Dashboard PIN Required</h2>
+    </div>
+    <p class="muted" style="margin:4px 0 8px;">Enter your <code>DASHBOARD_PIN</code> to unlock scanner and trading controls.</p>
+    <div class="controls">
+      <input id="pinInput" type="password" placeholder="Enter Dashboard PIN" />
+      <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
+    </div>
+  </div>
+
+  <div id="dhanBox" class="dhan-box">
+    <div class="panel-head">
+      <h2>Connect Your DhanHQ API Key (Optional for Paper, Required for Live)</h2>
+      <button class="btn-ghost" onclick="toggleDhanBox()">Close</button>
+    </div>
+    <p class="muted" style="margin:4px 0 8px;">
+      Get your Client ID &amp; Access Token from <strong>web.dhan.co &rarr; Profile &rarr; Access DhanHQ APIs</strong>. Saved locally to <code>.env</code> on your PC only.
+    </p>
+    <div class="form-grid">
+      <input id="dhanClientId" placeholder="Dhan Client ID (e.g. 1000000001)" />
+      <input id="dhanToken" type="password" placeholder="Dhan Access Token (JWT)" />
+      <select id="tradingMode">
+        <option value="paper">Paper Mode (Safe Virtual Rs 1,00,000)</option>
+        <option value="live">Live Mode (Real Dhan Orders)</option>
+      </select>
+      <button class="btn-primary" onclick="saveDhanSettings()">Save &amp; Verify Dhan</button>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="label">Mode &amp; Data Feed</div><div class="val" id="kpiMode">PAPER</div></div>
+    <div class="kpi"><div class="label">Capital / Dhan Balance</div><div class="val" id="kpiBalance">Rs 100,000</div></div>
+    <div class="kpi"><div class="label">Paper Realized PnL</div><div class="val" id="kpiPnl">Rs 0.00</div></div>
+    <div class="kpi"><div class="label">BUY / SELL Signals</div><div class="val" id="kpiCounts">0 / 0</div></div>
+  </div>
+
+  <div class="panel" id="deepAiPanel">
+    <div class="panel-head">
+      <h2>Deep AI Chart &amp; Trade Setup Analyzer <span class="muted" id="aiSubtitle">(Click any row below to inspect)</span></h2>
+      <span class="muted" id="aiPatternBadge"></span>
+    </div>
+    <div class="ai-grid">
+      <div class="ai-card">
+        <div class="panel-head" style="margin-bottom:6px;">
+          <strong id="aiChartTitle">Loading Deep AI Chart...</strong>
+          <span class="muted" id="aiHoverOhlc">Candles: OHLC | Blue: EMA9 | Amber: EMA21 | Dashed: SL / T1-T3</span>
+        </div>
+        <svg id="aiSvg" viewBox="0 0 640 220" style="width:100%;height:220px;display:block;background:#090e1c;border-radius:8px;border:1px solid var(--border);"></svg>
+      </div>
+      <div class="ai-card" id="aiDetails">
+        <div class="muted">Scanning market for Deep AI trade breakdown...</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Live Market Scanner (Signals &amp; T1/T2/T3 Locked Per Closed Candle)</h2>
+      <div class="controls">
+        <input id="customSymbol" placeholder="Add NSE symbol (e.g. TATAMOTORS)" />
+        <input id="customSecId" placeholder="Dhan Security ID (optional)" style="width:180px" />
+        <button onclick="addWatchlistSymbol()">+ Add Symbol</button>
+      </div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Symbol</th>
+          <th>LTP</th>
+          <th>Signal</th>
+          <th>Conf.</th>
+          <th>Entry</th>
+          <th>Stop-Loss</th>
+          <th>Target 1</th>
+          <th>Target 2</th>
+          <th>Target 3</th>
+          <th>RSI / EMA</th>
+          <th>Reason</th>
+          <th>Trade</th>
+        </tr>
+      </thead>
+      <tbody id="scanBody">
+        <tr><td colspan="12" class="muted">Scanning NSE market...</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2>Open Paper Positions</h2>
+      <span class="muted" id="lastUpdated"></span>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Live LTP</th>
+          <th>Unrealized PnL</th><th>SL</th><th>T1</th><th>T2</th><th>T3</th><th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="openBody">
+        <tr><td colspan="11" class="muted">No open positions yet. Click BUY or SELL in the scanner above.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head"><h2>Recent Closed Trades</h2></div>
+    <table>
+      <thead>
+        <tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Reason</th></tr>
+      </thead>
+      <tbody id="closedBody">
+        <tr><td colspan="7" class="muted">No closed trades yet.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let latestSignals = [];
+let timerId = null;
+let isScanning = false;
+let selectedSymbol = "BTC-USD";
+
+function notify(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  setTimeout(() => { el.style.display = "none"; }, 4500);
+}
+
+function toggleDhanBox() {
+  document.getElementById("dhanBox").classList.toggle("open");
+}
+
+function fmt(n) {
+  return Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function apiFetch(url, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  const savedPin = localStorage.getItem("dhan_pin") || "";
+  if (savedPin) headers["X-Dashboard-Pin"] = savedPin;
+  const res = await fetch(url, Object.assign({}, opts, { headers }));
+  if (res.status === 401) {
+    document.getElementById("pinBox").classList.add("open");
+    throw new Error("Dashboard PIN required. Enter PIN above.");
+  }
+  document.getElementById("pinBox").classList.remove("open");
+  return res;
+}
+
+function savePinAndRetry() {
+  const val = document.getElementById("pinInput").value.trim();
+  if (!val) return;
+  localStorage.setItem("dhan_pin", val);
+  scanMarket(true);
+}
+
+async function resetSignalLocks() {
+  await apiFetch("/api/signals/reset", { method: "POST" });
+  notify("Signal locks cleared. Running fresh scan...");
+  await scanMarket(true);
+}
+
+async function scanMarket(manual = false) {
+  if (isScanning) return;
+  isScanning = true;
+  const btn = document.getElementById("scanBtn");
+  const tf = document.getElementById("timeframe").value;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Scanning...";
+  }
+  try {
+    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}`);
+    const data = await res.json();
+    latestSignals = data.signals || [];
+    renderSignals();
+    renderDeepAI();
+    renderStatus(data);
+    await refreshPortfolio();
+    document.getElementById("lastUpdated").textContent = "Last scan: " + new Date().toLocaleTimeString();
+    if (manual) notify(`Market scan updated (${latestSignals.length} symbols).`);
+  } catch (err) {
+    notify("Scan error: " + err.message);
+  } finally {
+    isScanning = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Scan Market Now";
+    }
+  }
+}
+
+function renderStatus(data) {
+  const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
+  const dhanText = data.dhan_connected
+    ? `Dhan API Connected (${data.dhan_client_id})${bg}`
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}`;
+  document.getElementById("connStatus").textContent = dhanText;
+  document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
+  if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
+    document.getElementById("kpiBalance").textContent = "Rs " + fmt(data.dhan_balance);
+  }
+  const buys = latestSignals.filter(s => s.action === "BUY").length;
+  const sells = latestSignals.filter(s => s.action === "SELL").length;
+  document.getElementById("kpiCounts").textContent = `${buys} BUY / ${sells} SELL`;
+}
+
+function ccy(sym) {
+  return (sym && (sym.endsWith("-USD") || sym.endsWith("USDT"))) ? "$" : "Rs ";
+}
+
+function selectSymbol(sym) {
+  selectedSymbol = sym;
+  renderDeepAI();
+  document.getElementById("deepAiPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+
+function renderDeepAI() {
+  if (!latestSignals.length) return;
+  const s = latestSignals.find(x => x.symbol === selectedSymbol) || latestSignals[0];
+  selectedSymbol = s.symbol;
+  const pfx = ccy(s.symbol);
+
+  document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
+  document.getElementById("aiPatternBadge").textContent = `Pattern: ${s.candle_pattern} | Vol: ${s.volume_ratio}x | ADX: ${s.adx}`;
+
+  const candles = s.chart_candles && s.chart_candles.length
+    ? s.chart_candles
+    : (s.chart_closes || [s.price]).map(v => ({ o: v, h: v, l: v, c: v }));
+  const ema9 = s.chart_ema_fast || [];
+  const ema21 = s.chart_ema_slow || [];
+  const allVals = candles.flatMap(k => [k.h, k.l]).concat(ema9, ema21);
+  if (s.stop_loss) allVals.push(s.stop_loss);
+  if (s.target_1) allVals.push(s.target_1);
+  if (s.target_3) allVals.push(s.target_3);
+
+  const minV = Math.min(...allVals);
+  const maxV = Math.max(...allVals);
+  const pad = Math.max((maxV - minV) * 0.08, s.price * 0.001);
+  const lo = minV - pad, hi = maxV + pad;
+  const W = 640, H = 220, ML = 14, MR = 86, MT = 14, MB = 14;
+  const PW = W - ML - MR, PH = H - MT - MB;
+  const n = candles.length;
+  const stepW = PW / Math.max(n, 1);
+  const bodyW = Math.max(3, Math.min(10, stepW * 0.62));
+  const xAt = (i, count = n) => ML + (count <= 1 ? PW / 2 : ((i + 0.5) / count) * PW);
+  const yAt = (v) => MT + PH - ((v - lo) / (hi - lo || 1)) * PH;
+  const pathOf = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+
+  let levelsSvg = "";
+  const drawLevel = (val, label, color) => {
+    if (val === null || val === undefined) return;
+    const y = yAt(val).toFixed(1);
+    levelsSvg += `<line x1="${ML}" y1="${y}" x2="${W - MR}" y2="${y}" stroke="${color}" stroke-width="1" stroke-dasharray="4 4" />`;
+    levelsSvg += `<text x="${W - MR + 5}" y="${Number(y) + 3}" fill="${color}" font-size="10" font-weight="600">${label} ${fmt(val)}</text>`;
+  };
+  drawLevel(s.stop_loss, "SL", "#ea3943");
+  drawLevel(s.entry_price, "EN", "#93a3c8");
+  drawLevel(s.target_1, "T1", "#16c784");
+  drawLevel(s.target_2, "T2", "#16c784");
+  drawLevel(s.target_3, "T3", "#2ef2a4");
+
+  const candlesSvg = candles.map((k, i) => {
+    const cx = xAt(i, n);
+    const bull = k.c >= k.o;
+    const col = bull ? "#16c784" : "#ea3943";
+    const yH = yAt(k.h), yL = yAt(k.l);
+    const yTop = yAt(Math.max(k.o, k.c));
+    const yBot = yAt(Math.min(k.o, k.c));
+    const bh = Math.max(1.8, yBot - yTop);
+    return `
+      <line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1.2" />
+      <rect x="${(cx - bodyW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" rx="1" />
+    `;
+  }).join("");
+
+  const svg = document.getElementById("aiSvg");
+  svg.innerHTML = `
+    ${levelsSvg}
+    ${candlesSvg}
+    ${ema21.length ? `<path d="${pathOf(ema21)}" fill="none" stroke="#f5b942" stroke-width="1.4" opacity="0.9" />` : ""}
+    ${ema9.length ? `<path d="${pathOf(ema9)}" fill="none" stroke="#4c8dff" stroke-width="1.5" />` : ""}
+    <line id="aiCrossX" x1="0" y1="${MT}" x2="0" y2="${H - MB}" stroke="#93a3c8" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
+  `;
+
+  svg.onmousemove = (ev) => {
+    const rect = svg.getBoundingClientRect();
+    const sx = ((ev.clientX - rect.left) / rect.width) * W;
+    const idx = Math.max(0, Math.min(n - 1, Math.floor(((sx - ML) / PW) * n)));
+    const k = candles[idx];
+    const cx = xAt(idx, n);
+    const cross = document.getElementById("aiCrossX");
+    if (cross) {
+      cross.setAttribute("x1", cx.toFixed(1));
+      cross.setAttribute("x2", cx.toFixed(1));
+      cross.setAttribute("visibility", "visible");
+    }
+    const hoverEl = document.getElementById("aiHoverOhlc");
+    if (hoverEl && k) {
+      hoverEl.textContent = `O: ${pfx}${fmt(k.o)} | H: ${pfx}${fmt(k.h)} | L: ${pfx}${fmt(k.l)} | C: ${pfx}${fmt(k.c)}`;
+    }
+  };
+  svg.onmouseleave = () => {
+    const cross = document.getElementById("aiCrossX");
+    if (cross) cross.setAttribute("visibility", "hidden");
+    const hoverEl = document.getElementById("aiHoverOhlc");
+    if (hoverEl) hoverEl.textContent = "Hover chart for OHLC | Blue: EMA9 | Amber: EMA21 | Dashed: SL / T1-T3";
+  };
+
+  const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss)}` : "&mdash;";
+  const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price)}` : "&mdash;";
+  const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1)}` : "&mdash;";
+  const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2)}` : "&mdash;";
+  const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3)}` : "&mdash;";
+  const wrTxt = s.hist_trades > 0 ? `${s.hist_win_rate}% (${s.hist_trades}t)` : "N/A";
+  const factorsHtml = (s.ai_factors || []).map(f => `<li>${f}</li>`).join("");
+  const actionBtn = s.action === "WAIT"
+    ? `<span class="muted">Waiting for high-confluence setup</span>`
+    : `<button class="${s.action === "SELL" ? "btn-sell" : "btn-buy"}" onclick="placeTrade('${s.symbol}','${s.action}')">Execute Paper ${s.action}</button>`;
+
+  document.getElementById("aiDetails").innerHTML = `
+    <div class="panel-head" style="margin-bottom:8px;">
+      <div><span class="badge badge-${s.action}">${s.action}</span> <strong style="margin-left:6px;">AI Score: ${s.confidence}%</strong> <span class="muted" style="margin-left:6px;">WinRate: ${wrTxt}</span></div>
+      ${actionBtn}
+    </div>
+    <div class="ai-metrics">
+      <div class="ai-stat"><div class="k">Entry Zone</div><div class="v">${enTxt}</div></div>
+      <div class="ai-stat"><div class="k">Stop-Loss</div><div class="v neg">${slTxt}</div></div>
+      <div class="ai-stat"><div class="k">VWAP Anchor</div><div class="v">${pfx}${fmt(s.vwap || s.price)}</div></div>
+      <div class="ai-stat"><div class="k">Target 1 (1:1)</div><div class="v pos">${t1Txt}</div></div>
+      <div class="ai-stat"><div class="k">Target 2 (1:2)</div><div class="v pos">${t2Txt}</div></div>
+      <div class="ai-stat"><div class="k">Target 3 (1:3)</div><div class="v pos">${t3Txt}</div></div>
+    </div>
+    <ul class="ai-list">${factorsHtml}</ul>
+  `;
+}
+
+function renderSignals() {
+  const filter = document.getElementById("signalFilter").value;
+  const mkt = document.getElementById("marketFilter").value;
+  const rows = latestSignals.filter(s => {
+    const sigOk = filter === "ALL" || s.action === filter;
+    const isCrypto = s.dhan_segment === "CRYPTO" || s.symbol.endsWith("-USD");
+    const mktOk = mkt === "ALL" || (mkt === "CRYPTO" && isCrypto) || (mkt === "NSE" && !isCrypto);
+    return sigOk && mktOk;
+  });
+  const body = document.getElementById("scanBody");
+  if (!rows.length) {
+    body.innerHTML = '<tr><td colspan="12" class="muted">No matching signals.</td></tr>';
+    return;
+  }
+  body.innerHTML = rows.map(s => {
+    const pfx = ccy(s.symbol);
+    const chgCls = s.change_pct >= 0 ? "pos" : "neg";
+    const isWait = s.action === "WAIT";
+    const entryTxt = s.entry_price !== null && s.entry_price !== undefined ? `${pfx}${fmt(s.entry_price)}` : "&mdash;";
+    const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss)}` : "&mdash;";
+    const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1)}` : "&mdash;";
+    const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2)}` : "&mdash;";
+    const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3)}` : "&mdash;";
+    const tradeBtn = isWait
+      ? `<span class="muted">Wait</span>`
+      : `<button class="${s.action === "SELL" ? "btn-sell" : "btn-buy"}" onclick="placeTrade('${s.symbol}','${s.action}')">${s.action}</button>`;
+    return `<tr class="clickable" onclick="selectSymbol('${s.symbol}')">
+      <td><strong>${s.symbol}</strong><div class="muted">${s.display_name} (${s.source})</div></td>
+      <td>${pfx}${fmt(s.price)} <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
+      <td><span class="badge badge-${s.action}">${s.action}</span></td>
+      <td>${s.confidence}%</td>
+      <td><strong>${entryTxt}</strong></td>
+      <td class="neg">${slTxt}</td>
+      <td class="pos">${t1Txt}</td>
+      <td class="pos">${t2Txt}</td>
+      <td class="pos">${t3Txt}</td>
+      <td class="muted">RSI ${s.rsi}<br>EMA ${s.ema_fast}/${s.ema_slow}</td>
+      <td class="reason">${s.reason}</td>
+      <td onclick="event.stopPropagation()">${tradeBtn}</td>
+    </tr>`;
+  }).join("");
+}
+
+async function refreshPortfolio() {
+  const res = await apiFetch("/api/portfolio");
+  const p = await res.json();
+  if (p.dhan_balance === null || p.dhan_balance === undefined) {
+    document.getElementById("kpiBalance").textContent = "Rs " + fmt(p.capital_inr);
+  }
+  const pnlEl = document.getElementById("kpiPnl");
+  pnlEl.textContent = (p.realized_pnl_inr >= 0 ? "+Rs " : "-Rs ") + fmt(Math.abs(p.realized_pnl_inr));
+  pnlEl.className = "val " + (p.realized_pnl_inr >= 0 ? "pos" : "neg");
+
+  const openBody = document.getElementById("openBody");
+  if (!p.open_positions.length) {
+    openBody.innerHTML = '<tr><td colspan="11" class="muted">No open positions yet. Click BUY or SELL in the scanner above.</td></tr>';
+  } else {
+    openBody.innerHTML = p.open_positions.map(pos => {
+      const sig = latestSignals.find(s => s.symbol === pos.symbol);
+      const ltp = sig ? sig.price : pos.entry_price;
+      const dir = pos.side === "BUY" ? 1 : -1;
+      const upnl = (ltp - pos.entry_price) * pos.quantity * dir;
+      const cls = upnl >= 0 ? "pos" : "neg";
+      const pfx = ccy(pos.symbol);
+      const t2Hit = pos.side === "BUY" ? ltp >= pos.target_2 : ltp <= pos.target_2;
+      const t1Hit = pos.side === "BUY" ? ltp >= pos.target_1 : ltp <= pos.target_1;
+      const milestone = t2Hit
+        ? `<div class="pos" style="font-size:11px;">T2 Hit! Trail SL &rarr; T1</div>`
+        : (t1Hit ? `<div class="pos" style="font-size:11px;">T1 Hit! Move SL &rarr; Entry</div>` : "");
+      return `<tr>
+        <td><strong>${pos.symbol}</strong>${milestone}</td>
+        <td><span class="badge badge-${pos.side}">${pos.side}</span></td>
+        <td>${pos.quantity}</td>
+        <td>${pfx}${fmt(pos.entry_price)}</td>
+        <td>${pfx}${fmt(ltp)}</td>
+        <td class="${cls}">${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}</td>
+        <td class="neg">${pfx}${fmt(pos.stop_loss)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_1)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_2)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_3)}</td>
+        <td><button onclick="closePos('${pos.id}', ${ltp})">Close</button></td>
+      </tr>`;
+    }).join("");
+  }
+
+  const closedBody = document.getElementById("closedBody");
+  if (!p.closed_trades.length) {
+    closedBody.innerHTML = '<tr><td colspan="7" class="muted">No closed trades yet.</td></tr>';
+  } else {
+    closedBody.innerHTML = p.closed_trades.map(t => {
+      const tpfx = ccy(t.symbol);
+      return `<tr>
+      <td><strong>${t.symbol}</strong></td>
+      <td><span class="badge badge-${t.side}">${t.side}</span></td>
+      <td>${t.quantity}</td>
+      <td>${tpfx}${fmt(t.entry_price)}</td>
+      <td>${tpfx}${fmt(t.exit_price)}</td>
+      <td class="${t.pnl_inr >= 0 ? "pos" : "neg"}">${t.pnl_inr >= 0 ? "+" : ""}${tpfx}${fmt(t.pnl_inr)}</td>
+      <td class="muted">${t.reason}</td>
+    </tr>`;
+    }).join("");
+  }
+}
+
+async function placeTrade(symbol, side) {
+  const sig = latestSignals.find(s => s.symbol === symbol);
+  if (!sig) return;
+  const qtyEl = document.getElementById("tradeQty");
+  const quantity = parseInt(qtyEl ? qtyEl.value : "1", 10);
+  if (!quantity || quantity < 1) return notify("Invalid quantity. Set Qty >= 1 in top bar.");
+
+  const res = await apiFetch("/api/trade", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      symbol,
+      side,
+      quantity,
+      entry_price: sig.price,
+      stop_loss: sig.stop_loss,
+      target_1: sig.target_1,
+      target_2: sig.target_2,
+      target_3: sig.target_3
+    })
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("Trade rejected: " + (body.detail || res.statusText));
+  notify(body.message);
+  await refreshPortfolio();
+}
+
+async function closePos(id, price) {
+  const res = await apiFetch(`/api/close/${id}?exit_price=${encodeURIComponent(price)}`, { method: "POST" });
+  const body = await res.json();
+  if (!res.ok) return notify("Close failed: " + (body.detail || res.statusText));
+  notify(`Closed ${body.symbol} (${body.pnl_inr >= 0 ? "+" : ""}Rs ${fmt(body.pnl_inr)})`);
+  await refreshPortfolio();
+}
+
+async function saveDhanSettings() {
+  const clientId = document.getElementById("dhanClientId").value.trim();
+  const token = document.getElementById("dhanToken").value.trim();
+  const mode = document.getElementById("tradingMode").value;
+  const res = await apiFetch("/api/dhan/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ dhan_client_id: clientId, dhan_access_token: token, trading_mode: mode })
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("Dhan error: " + (body.detail || res.statusText));
+  notify(body.message);
+  toggleDhanBox();
+  await scanMarket();
+}
+
+async function addWatchlistSymbol() {
+  const sym = document.getElementById("customSymbol").value.trim().toUpperCase();
+  const secId = document.getElementById("customSecId").value.trim();
+  if (!sym) return;
+  const res = await apiFetch("/api/watchlist/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ symbol: sym, dhan_security_id: secId || null })
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("Error: " + (body.detail || res.statusText));
+  document.getElementById("customSymbol").value = "";
+  document.getElementById("customSecId").value = "";
+  notify(`Added ${sym} to watchlist.`);
+  await scanMarket();
+}
+
+document.getElementById("signalFilter").addEventListener("change", renderSignals);
+document.getElementById("marketFilter").addEventListener("change", renderSignals);
+document.getElementById("timeframe").addEventListener("change", scanMarket);
+document.getElementById("autoRefresh").addEventListener("change", (e) => {
+  if (e.target.checked) {
+    timerId = setInterval(scanMarket, 30000);
+  } else if (timerId) {
+    clearInterval(timerId);
+    timerId = null;
+  }
+});
+
+scanMarket();
+timerId = setInterval(scanMarket, 30000);
+</script>
+</body>
+</html>

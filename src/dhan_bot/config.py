@@ -1,0 +1,59 @@
+"""Configuration and safety settings for the Dhan Market Scanner Dashboard."""
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Application settings loaded from `.env` and environment variables."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    dhan_client_id: str = ""
+    dhan_access_token: str = ""
+
+    trading_mode: Literal["paper", "live"] = "paper"
+    allow_live_trading: bool = False
+
+    server_host: str = "0.0.0.0"
+    server_port: int = Field(default=8080, ge=1, le=65535)
+    dashboard_pin: str = ""
+    enable_background_scanner: bool = True
+    background_scan_sec: int = Field(default=45, ge=10)
+    scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "15m"
+    default_qty: int = Field(default=1, ge=1)
+    paper_capital_inr: float = Field(default=100_000.0, gt=0.0)
+    data_dir: Path = Path("data")
+
+    @model_validator(mode="after")
+    def validate_live_safety(self) -> "Settings":
+        """Block live Dhan order execution unless explicitly enabled with credentials."""
+        if self.trading_mode == "live":
+            if not self.allow_live_trading:
+                raise ValueError(
+                    "TRADING_MODE=live requires ALLOW_LIVE_TRADING=true."
+                )
+            if not self.has_dhan_credentials:
+                raise ValueError(
+                    "DHAN_CLIENT_ID and DHAN_ACCESS_TOKEN are required for live trading."
+                )
+        return self
+
+    @property
+    def has_dhan_credentials(self) -> bool:
+        return bool(self.dhan_client_id.strip() and self.dhan_access_token.strip())
+
+    @property
+    def paper_state_file(self) -> Path:
+        return self.data_dir / "paper_state.json"
+
+    @property
+    def trades_log_file(self) -> Path:
+        return self.data_dir / "trades.jsonl"

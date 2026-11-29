@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: dhan-ai-trading-bot
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: TRADING_MODE
+        value: paper
+      - key: ALLOW_LIVE_TRADING
+        value: "false"
+      - key: ENABLE_BACKGROUND_SCANNER
+        value: "true"
+      - key: BACKGROUND_SCAN_SEC
+        value: "45"
+      - key: DASHBOARD_PIN
+        generateValue: true
