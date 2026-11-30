@@ -123,6 +123,16 @@ def create_app(
         )
         tmp.replace(locks_file)
 
+    def _pfx_for(sym: str, segment: str) -> str:
+        su = sym.upper()
+        if segment == "CRYPTO" or su.endswith("-USD") or su in ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD"):
+            return "$"
+        if su == "USDJPY":
+            return "¥"
+        if su in ("USDCAD", "USDCHF"):
+            return ""
+        return "Rs "
+
     # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or trend reversal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
@@ -617,15 +627,7 @@ def create_app(
                 for s in signals:
                     skey = (s.symbol, timeframe)
                     if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
-                        su = s.symbol.upper()
-                        if s.dhan_segment == "CRYPTO" or su.endswith("-USD") or su in ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD"):
-                            pfx = "$"
-                        elif su == "USDJPY":
-                            pfx = "¥"
-                        elif su in ("USDCAD", "USDCHF"):
-                            pfx = ""
-                        else:
-                            pfx = "Rs "
+                        pfx = _pfx_for(s.symbol, s.dhan_segment)
                         icon = "🟢" if s.action == "BUY" else "🔴"
                         prev_dir = last_trade_directions.get(skey) or symbol_last_dir.get(s.symbol)
                         if prev_dir in ("BUY", "SELL") and prev_dir != s.action:
@@ -645,7 +647,18 @@ def create_app(
                             last_trade_directions[skey] = s.action
                             symbol_last_dir[s.symbol] = s.action
                     elif s.action == "WAIT":
-                        notified_actions[skey] = "WAIT"
+                        prev_notified = notified_actions.get(skey)
+                        if prev_notified in ("BUY", "SELL"):
+                            pfx = _pfx_for(s.symbol, s.dhan_segment)
+                            sent = await tg.send_message(
+                                f"🔀 <b>CHANGE: {s.symbol} ({timeframe}) → WAIT</b>\n"
+                                f"Previous <b>{prev_notified}</b> shifted to <b>WAIT</b> at LTP {pfx}{s.price}.\n"
+                                f"<i>{s.reason}</i>"
+                            )
+                            if sent:
+                                notified_actions[skey] = "WAIT"
+                        else:
+                            notified_actions[skey] = "WAIT"
             elif len(pending_alerts) > 20:
                 del pending_alerts[:-20]
 
