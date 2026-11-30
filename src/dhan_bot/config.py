@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
     enable_background_scanner: bool = True
-    background_scan_sec: int = Field(default=45, ge=10)
+    background_scan_sec: int = Field(default=20, ge=10)
     scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "15m"
     default_qty: int = Field(default=1, ge=1)
     paper_capital_inr: float = Field(default=100_000.0, gt=0.0)
