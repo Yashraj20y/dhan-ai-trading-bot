@@ -517,12 +517,12 @@ async def test_trailing_sl_adjusts_on_locked_signal_and_change_signal_alert(tmp_
     trailed = await app.state.run_scan_cycle("15m")
     eth_trailed = next(s for s in trailed if s.symbol == "ETH-USD")
     assert eth_trailed.stop_loss == eth_first.entry_price
-    assert any("TRAILING SL ADJUSTED" in m for m in fake_tg.messages)
+    assert any("ADJUST THE TRAIL: ETH-USD" in m for m in fake_tg.messages)
 
-    # Full reversal to downtrend fires CHANGE SIGNAL (BUY -> SELL)
+    # Full reversal to downtrend fires REVERSAL: ETH-USD -> SELL
     app.state.htf_cache.clear()
     fake_feed.candles = _candles(_downtrend_with_pullbacks(63))
     flipped = await app.state.run_scan_cycle("15m")
     eth_flipped = next(s for s in flipped if s.symbol == "ETH-USD")
     assert eth_flipped.action == "SELL"
-    assert any("CHANGE SIGNAL (BUY" in m and "ETH-USD (15m)" in m for m in fake_tg.messages)
+    assert any("REVERSAL: ETH-USD → SELL (15m)" in m for m in fake_tg.messages)

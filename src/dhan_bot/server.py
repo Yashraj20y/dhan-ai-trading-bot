@@ -196,23 +196,24 @@ def create_app(
                 open_pos.side == "SELL" and lo <= open_pos.target_3
             )
             if _is_trend_broken(open_pos.side):
-                rev_label = fresh.action if fresh.action in ("BUY", "SELL") else (
-                    "BEARISH" if open_pos.side == "BUY" else "BULLISH"
-                )
-                rkey = (open_pos.id, rev_label)
-                if rkey not in reversal_warnings:
-                    reversal_warnings.add(rkey)
-                    action_hint = (
-                        f"Close <b>{open_pos.side}</b> &amp; review new <b>{fresh.action}</b> setup."
-                        if fresh.action in ("BUY", "SELL")
-                        else "Close position or tighten SL — wait for confirmation before opening opposite trade."
-                    )
-                    pending_alerts.append(
-                        f"⚠️ <b>EXIT THE TRADE — REVERSAL ALERT: {item.symbol} ({timeframe})</b>\n"
-                        f"Your open <b>{open_pos.side}</b> @ {open_pos.entry_price} is against trend "
-                        f"(<b>{rev_label}</b>, {fresh.market_regime}) at LTP {fresh.price}.\n"
-                        f"Action: {action_hint} (Current SL: {open_pos.stop_loss})"
-                    )
+                if fresh.action in ("BUY", "SELL"):
+                    rkey = (open_pos.id, fresh.action)
+                    if rkey not in reversal_warnings:
+                        reversal_warnings.add(rkey)
+                        pending_alerts.append(
+                            f"🔄 <b>REVERSAL ALERT: {item.symbol} → {fresh.action} ({timeframe})</b>\n"
+                            f"Open <b>{open_pos.side}</b> @ {open_pos.entry_price} reversed to <b>{fresh.action}</b> at LTP {fresh.price}.\n"
+                            f"Reverse {item.symbol} to <b>{fresh.action}</b> (SL: {open_pos.stop_loss})."
+                        )
+                else:
+                    rkey = (open_pos.id, "EXIT")
+                    if rkey not in reversal_warnings:
+                        reversal_warnings.add(rkey)
+                        pending_alerts.append(
+                            f"⚠️ <b>EXIT THE TRADE: {item.symbol} ({timeframe})</b>\n"
+                            f"Open <b>{open_pos.side}</b> @ {open_pos.entry_price} is against trend ({fresh.market_regime}) at LTP {fresh.price}.\n"
+                            f"Close <b>{open_pos.side}</b> now — wait for confirmation."
+                        )
             if open_sl_hit or open_t3_hit:
                 locked_signals.pop(key, None)
                 _save_locks(locked_signals)
@@ -342,44 +343,29 @@ def create_app(
             else:
                 new_sl = active.stop_loss
                 if open_pos is None and active.stop_loss is not None:
-                    if active.action == "BUY":
-                        if active.target_2 is not None and hi >= active.target_2 and active.target_1 is not None and active.stop_loss < active.target_1:
-                            new_sl = active.target_1
-                            tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T2")
-                            if tkey not in reversal_warnings:
-                                reversal_warnings.add(tkey)
-                                pending_alerts.append(
-                                    f"🎯 <b>TRAILING SL ADJUSTED (T2 Hit): {item.symbol} ({timeframe})</b>\n"
-                                    f"Move SL from {active.stop_loss} → <b>T1 ({new_sl})</b> — Profit Locked!"
-                                )
-                        elif active.target_1 is not None and hi >= active.target_1 and active.entry_price is not None and active.stop_loss < active.entry_price:
-                            new_sl = active.entry_price
-                            tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T1")
-                            if tkey not in reversal_warnings:
-                                reversal_warnings.add(tkey)
-                                pending_alerts.append(
-                                    f"✅ <b>TRAILING SL ADJUSTED (T1 Hit): {item.symbol} ({timeframe})</b>\n"
-                                    f"Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b> (Risk Free)!"
-                                )
-                    else:
-                        if active.target_2 is not None and lo <= active.target_2 and active.target_1 is not None and active.stop_loss > active.target_1:
-                            new_sl = active.target_1
-                            tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T2")
-                            if tkey not in reversal_warnings:
-                                reversal_warnings.add(tkey)
-                                pending_alerts.append(
-                                    f"🎯 <b>TRAILING SL ADJUSTED (T2 Hit): {item.symbol} ({timeframe})</b>\n"
-                                    f"Move SL from {active.stop_loss} → <b>T1 ({new_sl})</b> — Profit Locked!"
-                                )
-                        elif active.target_1 is not None and lo <= active.target_1 and active.entry_price is not None and active.stop_loss > active.entry_price:
-                            new_sl = active.entry_price
-                            tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T1")
-                            if tkey not in reversal_warnings:
-                                reversal_warnings.add(tkey)
-                                pending_alerts.append(
-                                    f"✅ <b>TRAILING SL ADJUSTED (T1 Hit): {item.symbol} ({timeframe})</b>\n"
-                                    f"Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b> (Risk Free)!"
-                                )
+                    is_buy = active.action == "BUY"
+                    hit_t2 = active.target_2 is not None and (hi >= active.target_2 if is_buy else lo <= active.target_2)
+                    hit_t1 = active.target_1 is not None and (hi >= active.target_1 if is_buy else lo <= active.target_1)
+                    can_trail_t2 = active.target_1 is not None and (active.stop_loss < active.target_1 if is_buy else active.stop_loss > active.target_1)
+                    can_trail_t1 = active.entry_price is not None and (active.stop_loss < active.entry_price if is_buy else active.stop_loss > active.entry_price)
+                    if hit_t2 and can_trail_t2:
+                        new_sl = active.target_1
+                        tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T2")
+                        if tkey not in reversal_warnings:
+                            reversal_warnings.add(tkey)
+                            pending_alerts.append(
+                                f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
+                                f"Target 2 Hit — Move SL from {active.stop_loss} → <b>T1 ({new_sl})</b>."
+                            )
+                    elif hit_t1 and can_trail_t1:
+                        new_sl = active.entry_price
+                        tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T1")
+                        if tkey not in reversal_warnings:
+                            reversal_warnings.add(tkey)
+                            pending_alerts.append(
+                                f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
+                                f"Target 1 Hit — Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b>."
+                            )
                 updated = active.model_copy(
                     update={
                         "stop_loss": new_sl,
@@ -643,7 +629,7 @@ def create_app(
                         icon = "🟢" if s.action == "BUY" else "🔴"
                         prev_dir = last_trade_directions.get(skey) or symbol_last_dir.get(s.symbol)
                         if prev_dir in ("BUY", "SELL") and prev_dir != s.action:
-                            header = f"🔄 <b>CHANGE SIGNAL ({prev_dir} → {s.action}) — {s.action} SIGNAL: {s.symbol} ({timeframe})</b>"
+                            header = f"🔄 <b>REVERSAL: {s.symbol} → {s.action} ({timeframe})</b>"
                         else:
                             header = f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>"
                         sent = await tg.send_message(
