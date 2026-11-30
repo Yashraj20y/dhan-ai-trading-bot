@@ -56,6 +56,7 @@ class TelegramSettingsRequest(BaseModel):
 
     telegram_bot_token: str
     telegram_chat_id: str
+    send_test: bool = True
 
 
 class WatchlistAddRequest(BaseModel):
@@ -525,6 +526,8 @@ def create_app(
             },
         )
         if tg.is_configured:
+            if not req.send_test:
+                return {"connected": True, "message": "Telegram settings synced."}
             sent = await tg.send_message(
                 "🤖 <b>Dhan AI Trading Bot Connected!</b>\n"
                 "You will now receive live BUY/SELL signals, Reversal alerts, and SL/Target updates here."

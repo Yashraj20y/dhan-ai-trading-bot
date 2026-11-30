@@ -287,6 +287,14 @@ let latestSignals = [];
 let timerId = null;
 let isScanning = false;
 let selectedSymbol = "BTC-USD";
+let tgSyncAttempted = false;
+
+(function restoreSavedInputs() {
+  const savedTok = localStorage.getItem("dhan_tg_token");
+  const savedChat = localStorage.getItem("dhan_tg_chat_id");
+  if (savedTok) document.getElementById("tgToken").value = savedTok;
+  if (savedChat) document.getElementById("tgChatId").value = savedChat;
+})();
 
 function notify(msg) {
   const el = document.getElementById("toast");
@@ -345,6 +353,26 @@ async function scanMarket(manual = false) {
   try {
     const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}`);
     const data = await res.json();
+
+    // Auto re-sync Telegram credentials from browser storage if Render container restarted
+    if (!data.telegram_configured && !tgSyncAttempted) {
+      const savedTok = localStorage.getItem("dhan_tg_token") || "";
+      const savedChat = localStorage.getItem("dhan_tg_chat_id") || "";
+      if (savedTok && savedChat) {
+        tgSyncAttempted = true;
+        apiFetch("/api/telegram/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ telegram_bot_token: savedTok, telegram_chat_id: savedChat, send_test: false })
+        }).then((r) => {
+          if (r.ok) {
+            data.telegram_configured = true;
+            renderStatus(data);
+          }
+        }).catch(() => {});
+      }
+    }
+
     latestSignals = data.signals || [];
     renderSignals();
     renderDeepAI();
@@ -655,6 +683,8 @@ async function closePos(id, price) {
 async function saveTgSettings() {
   const token = document.getElementById("tgToken").value.trim();
   const chatId = document.getElementById("tgChatId").value.trim();
+  localStorage.setItem("dhan_tg_token", token);
+  localStorage.setItem("dhan_tg_chat_id", chatId);
   const res = await apiFetch("/api/telegram/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -288,7 +288,7 @@ def analyze_symbol(
     rsi_p, atr_p, adx_p = (9, 10, 10) if is_scalp else (14, 14, 14)
     macd_cfg = (6, 13, 5) if is_scalp else (12, 26, 9)
     adx_min = 18.0 if is_scalp else 20.0
-    adx_trend_min = 20.0 if is_scalp else 22.0
+    adx_trend_min = 19.0 if is_scalp else 20.0
 
     closes = [c.close for c in candles]
     ema_fast = compute_ema(closes, fast_p)
@@ -358,8 +358,8 @@ def analyze_symbol(
         and scalp_bear_ok
     )
 
-    # Anti-chasing guard: avoid entering when price is already far extended away from fast EMA
-    not_overextended = abs(price - fast_now) <= atr * (2.2 if is_scalp else 1.8)
+    # Anti-chasing guard: avoid entering only when price is severely overextended from fast EMA
+    not_overextended = abs(price - fast_now) <= atr * (2.6 if is_scalp else 2.5)
 
     if adx < adx_min:
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
@@ -405,11 +405,11 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(91, int(78 + min(adx - adx_min, 12)))
         reason = f"Pullback SELL Rejection at EMA{fast_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bull_score == 5 and 46.0 <= rsi <= (68.0 if is_scalp else 66.0) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
+    elif bull_score == 5 and 42.0 <= rsi <= 68.0 and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
         action = "BUY"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed BUY Trend: EMA{fast_p}>{slow_p}>{macro_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bear_score == 5 and (32.0 if is_scalp else 34.0) <= rsi <= 54.0 and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
+    elif bear_score == 5 and 32.0 <= rsi <= 58.0 and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
         action = "SELL"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed SELL Trend: EMA{fast_p}<{slow_p}<{macro_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
