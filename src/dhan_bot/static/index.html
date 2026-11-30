@@ -906,7 +906,7 @@ function restartAutoTimer() {
     timerId = null;
   }
   if (document.getElementById("autoRefresh").checked) {
-    const ms = tfEl.value === "1m" ? 15000 : 30000;
+    const ms = tfEl.value === "1m" ? 10000 : 20000;
     timerId = setInterval(scanMarket, ms);
   }
 }

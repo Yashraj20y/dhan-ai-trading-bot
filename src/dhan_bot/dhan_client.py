@@ -294,12 +294,12 @@ class PublicNSEFeed:
         ckey = (yahoo_symbol, timeframe)
         now = time.time()
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 15.0:
+        if cached and (now - cached[0]) < 5.0:
             return cached[1]
 
         async with self._sem:
             cached = self._cache.get(ckey)
-            if cached and (time.time() - cached[0]) < 15.0:
+            if cached and (time.time() - cached[0]) < 5.0:
                 return cached[1]
 
             if yahoo_symbol.endswith("-USD"):

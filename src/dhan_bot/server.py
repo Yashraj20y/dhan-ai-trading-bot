@@ -133,11 +133,19 @@ def create_app(
             return ""
         return "Rs "
 
+    active_tf_file = cfg.data_dir / "active_timeframe.txt"
+
+    def _load_active_tf() -> str:
+        if active_tf_file.exists():
+            val = active_tf_file.read_text(encoding="utf-8").strip()
+            if val in ("1m", "5m", "15m", "1h"):
+                return val
+        return cfg.scan_timeframe
+
     # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or trend reversal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     last_trade_directions: dict[tuple[str, str], str] = {}
-    symbol_last_dir: dict[str, str] = {}
     pending_alerts: list[str] = []
     scan_lock = asyncio.Lock()
 
@@ -176,26 +184,8 @@ def create_app(
 
         def _is_trend_broken(side: str) -> bool:
             if side == "BUY":
-                return (
-                    fresh.action == "SELL"
-                    or fresh.market_regime == "Strong Downtrend"
-                    or (
-                        fresh.adx >= 20.0
-                        and fresh.price < fresh.ema_slow
-                        and fresh.ema_fast < fresh.ema_slow
-                        and fresh.price < fresh.vwap
-                    )
-                )
-            return (
-                fresh.action == "BUY"
-                or fresh.market_regime == "Strong Uptrend"
-                or (
-                    fresh.adx >= 20.0
-                    and fresh.price > fresh.ema_slow
-                    and fresh.ema_fast > fresh.ema_slow
-                    and fresh.price > fresh.vwap
-                )
-            )
+                return fresh.action == "SELL" or fresh.market_regime == "Strong Downtrend"
+            return fresh.action == "BUY" or fresh.market_regime == "Strong Uptrend"
 
         # If user has an open paper position for this symbol, check if it just hit SL/T3 or reversed.
         if open_pos is not None:
@@ -442,14 +432,14 @@ def create_app(
 
     async def _run_background_loop() -> None:
         while True:
-            for bg_tf in ("15m", "5m", "1m"):
-                try:
-                    await app.state.run_scan_cycle(bg_tf)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(cfg.background_scan_sec)
+            bg_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
+            try:
+                await app.state.run_scan_cycle(bg_tf)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Background scan (%s) error: %s", bg_tf, exc)
+            await asyncio.sleep(min(cfg.background_scan_sec, 10))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -487,6 +477,7 @@ def create_app(
     app.state.last_background_scan_ts = None
     app.state.last_scan_errors = []
     app.state.htf_cache = htf_cache
+    app.state.active_timeframe = _load_active_tf()
 
     def _finalize_scan(
         item: WatchlistItem,
@@ -506,6 +497,35 @@ def create_app(
             htf_bias=htf_bias,
         )
         live_bar = candles[-1]
+        prev_closed = candles[-2]
+        if sig.action == "WAIT" and len(candles) >= 53:
+            live_sig = analyze_symbol(
+                item.symbol,
+                item.display_name,
+                timeframe,
+                candles,
+                source=source,
+                dhan_security_id=item.dhan_security_id,
+                dhan_segment=item.dhan_segment,
+                htf_bias=htf_bias,
+            )
+            live_rng = max(live_bar.high - live_bar.low, 0.0)
+            live_body = abs(live_bar.close - live_bar.open)
+            min_body = max(live_rng * 0.45, live_bar.close * 0.0004)
+            if (
+                live_sig.action == "BUY"
+                and live_bar.close > live_bar.open
+                and live_bar.close > prev_closed.close
+                and live_body >= min_body
+                and (live_sig.stop_loss is None or live_bar.close > live_sig.stop_loss)
+            ) or (
+                live_sig.action == "SELL"
+                and live_bar.close < live_bar.open
+                and live_bar.close < prev_closed.close
+                and live_body >= min_body
+                and (live_sig.stop_loss is None or live_bar.close < live_sig.stop_loss)
+            ):
+                sig = live_sig.model_copy(update={"reason": f"Early Live Entry: {live_sig.reason}"})
         prec = 4 if (item.dhan_segment == "FX" and live_bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
         sig.price = round(live_bar.close, prec)
         # Do not emit a fresh BUY/SELL if the currently forming candle is already moving hard against it
@@ -584,6 +604,8 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
+            "build": "fast-entry-sync-v3",
+            "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
             "telegram_configured": tg.is_configured,
@@ -629,7 +651,7 @@ def create_app(
                     if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
                         pfx = _pfx_for(s.symbol, s.dhan_segment)
                         icon = "🟢" if s.action == "BUY" else "🔴"
-                        prev_dir = last_trade_directions.get(skey) or symbol_last_dir.get(s.symbol)
+                        prev_dir = last_trade_directions.get(skey)
                         if prev_dir in ("BUY", "SELL") and prev_dir != s.action:
                             header = f"🔄 <b>REVERSAL: {s.symbol} → {s.action} ({timeframe})</b>"
                         else:
@@ -645,7 +667,6 @@ def create_app(
                         if sent:
                             notified_actions[skey] = s.action
                             last_trade_directions[skey] = s.action
-                            symbol_last_dir[s.symbol] = s.action
                     elif s.action == "WAIT":
                         prev_notified = notified_actions.get(skey)
                         if prev_notified in ("BUY", "SELL"):
@@ -673,6 +694,9 @@ def create_app(
     async def scan_market(
         timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
     ) -> dict[str, object]:
+        app.state.active_timeframe = timeframe
+        active_tf_file.parent.mkdir(parents=True, exist_ok=True)
+        active_tf_file.write_text(timeframe, encoding="utf-8")
         signals = await run_scan_cycle(timeframe)
 
         dhan_connected = False
@@ -811,6 +835,10 @@ def create_app(
     async def reset_locked_signals() -> dict[str, object]:
         count = len(locked_signals)
         locked_signals.clear()
+        notified_actions.clear()
+        last_trade_directions.clear()
+        sl_cooldown.clear()
+        reversal_warnings.clear()
         _save_locks(locked_signals)
         return {"cleared": count}
 

@@ -526,3 +526,99 @@ async def test_trailing_sl_adjusts_on_locked_signal_and_change_signal_alert(tmp_
     eth_flipped = next(s for s in flipped if s.symbol == "ETH-USD")
     assert eth_flipped.action == "SELL"
     assert any("REVERSAL: ETH-USD → SELL (15m)" in m for m in fake_tg.messages)
+
+
+def test_quiet_atr_crypto_enforces_minimum_sl_floor() -> None:
+    # Simulate quiet-ATR SOL-USD 1m uptrend around 72.10 where raw ATR is tiny (<0.05)
+    prices = [round(71.50 + i * 0.01 - (0.02 if i % 3 == 0 else 0.0), 3) for i in range(62)]
+    candles = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=p - 0.01,
+            high=p + 0.015,
+            low=p - 0.012,
+            close=p,
+            volume=1500.0 if i == len(prices) - 1 else 1000.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    sig = analyze_symbol("SOL-USD", "Solana", "1m", candles, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action == "BUY"
+    assert sig.entry_price is not None and sig.stop_loss is not None
+    # Minimum 0.40% 1m crypto SL floor must hold even when ATR is tiny (never 0.09 micro-SL)
+    assert (sig.entry_price - sig.stop_loss) >= sig.entry_price * 0.0038
+
+
+@pytest.mark.asyncio
+async def test_timeframe_sync_and_no_cross_tf_reversal_leak(tmp_path) -> None:
+    from fastapi.testclient import TestClient
+
+    class _MemFeed:
+        def __init__(self, candles_by_tf):
+            self.candles_by_tf = candles_by_tf
+
+        async def fetch_candles(self, symbol: str, timeframe: str = "5m"):
+            return self.candles_by_tf[timeframe]
+
+        async def close(self):
+            return None
+
+    class _MemTg:
+        is_configured = True
+
+        def __init__(self):
+            self.messages: list[str] = []
+
+        async def send_message(self, text: str) -> bool:
+            self.messages.append(text)
+            return True
+
+        async def close(self):
+            return None
+
+    up_prices = [100.0 + i * 0.6 - (0.35 if i % 5 == 0 else 0.0) for i in range(64)]
+    down_prices = [200.0 - i * 0.6 + (0.35 if i % 5 == 0 else 0.0) for i in range(64)]
+    up_candles = [
+        Candle(ts=1_700_000_000 + i * 900, open=p - 0.15, high=p + 0.3, low=p - 0.3, close=p, volume=1500.0)
+        for i, p in enumerate(up_prices)
+    ]
+    down_candles = [
+        Candle(ts=1_700_000_000 + i * 60, open=p + 0.15, high=p + 0.3, low=p - 0.3, close=p, volume=1500.0)
+        for i, p in enumerate(down_prices)
+    ]
+    feed = _MemFeed({"15m": up_candles, "5m": down_candles, "1m": down_candles, "1h": up_candles})
+    tg = _MemTg()
+    cfg = Settings(
+        data_dir=tmp_path,
+        paper_state_file=tmp_path / "paper.json",
+        trades_log_file=tmp_path / "trades.csv",
+        enable_background_scanner=False,
+        telegram_bot_token="x",
+        telegram_chat_id="1",
+    )
+    app = create_app(settings=cfg, public_feed=feed, notifier=tg)
+    # 15m BUY must NOT contaminate 1m SELL into a fake REVERSAL alert
+    await app.state.run_scan_cycle("15m")
+    tg.messages.clear()
+    await app.state.run_scan_cycle("1m")
+    assert any("SELL SIGNAL:" in m and "(1m)" in m for m in tg.messages)
+    assert not any("REVERSAL:" in m for m in tg.messages)
+
+    with TestClient(app) as client:
+        res = client.get("/api/scan?timeframe=1m")
+        assert res.status_code == 200
+        assert app.state.active_timeframe == "1m"
+        assert client.get("/health").json()["active_timeframe"] == "1m"
+
+
+def test_early_fast_entry_catches_breakout_without_waiting_for_lagging_adx() -> None:
+    # Flat sideways range followed by a sharp fresh 2-bar breakout (ADX still rising from low base)
+    closes = [100.0 + (0.05 if i % 2 == 0 else -0.05) for i in range(60)] + [100.35, 100.95]
+    candles = []
+    for i, c in enumerate(closes):
+        o = c - (0.45 if i >= 60 else (0.02 if i % 2 == 0 else -0.02))
+        h = max(o, c) + 0.05
+        l = min(o, c) - 0.05
+        candles.append(Candle(ts=1_700_000_000 + i * 60, open=o, high=h, low=l, close=c, volume=2200.0 if i >= 60 else 900.0))
+    sig = analyze_symbol("SOL-USD", "Solana", "1m", candles, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action == "BUY"
