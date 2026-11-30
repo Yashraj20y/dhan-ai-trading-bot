@@ -202,13 +202,13 @@ def create_app(
                 return True
             return fresh.market_regime == "Strong Uptrend" and (entry_px is None or fresh.price >= entry_px)
 
-        # If user has an open paper position for this symbol, check if it just hit SL/T3 or reversed.
+        # If user has an open paper position for this symbol, align SL/T3 unlock with live LTP auto-exit so Telegram always notifies.
         if open_pos is not None:
-            open_sl_hit = (open_pos.side == "BUY" and lo <= open_pos.stop_loss) or (
-                open_pos.side == "SELL" and hi >= open_pos.stop_loss
+            open_sl_hit = (open_pos.side == "BUY" and fresh.price <= open_pos.stop_loss) or (
+                open_pos.side == "SELL" and fresh.price >= open_pos.stop_loss
             )
-            open_t3_hit = (open_pos.side == "BUY" and hi >= open_pos.target_3) or (
-                open_pos.side == "SELL" and lo <= open_pos.target_3
+            open_t3_hit = (open_pos.side == "BUY" and fresh.price >= open_pos.target_3) or (
+                open_pos.side == "SELL" and fresh.price <= open_pos.target_3
             )
             if _is_trend_broken(open_pos.side):
                 if fresh.action in ("BUY", "SELL"):
@@ -281,18 +281,36 @@ def create_app(
                 lock_bar_ts.pop(key, None)
                 _save_locks(locked_signals)
                 if sl_hit:
+                    is_profit_trail = active.entry_price is not None and (
+                        (active.action == "BUY" and active.stop_loss is not None and active.stop_loss >= active.entry_price)
+                        or (active.action == "SELL" and active.stop_loss is not None and active.stop_loss <= active.entry_price)
+                    )
                     notified_actions[key] = "WAIT"
                     cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
                     sl_cooldown[key] = (active.action, now_ts + cd_sec)
+                    if is_profit_trail:
+                        for lk in [k for k in locked_signals if k[0] == item.symbol]:
+                            locked_signals.pop(lk, None)
+                            lock_bar_ts.pop(lk, None)
+                            notified_actions[lk] = "WAIT"
+                            sl_cooldown[lk] = (active.action, now_ts + cd_sec)
+                        _save_locks(locked_signals)
                     if open_pos is None:
                         skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "SL")
                         if skey_warn not in reversal_warnings:
                             reversal_warnings.add(skey_warn)
-                            pending_alerts.append(
-                                f"🛑 <b>STOP-LOSS HIT: {item.symbol} ({timeframe})</b>\n"
-                                f"Signal <b>{active.action}</b> @ {active.entry_price} hit SL ({active.stop_loss}) "
-                                f"at LTP {fresh.price}. Wait before re-entry!"
-                            )
+                            if is_profit_trail:
+                                pending_alerts.append(
+                                    f"✅ <b>TRAILING SL HIT (PROFIT LOCKED): {item.symbol} ({timeframe})</b>\n"
+                                    f"Signal <b>{active.action}</b> @ {active.entry_price} closed at trailed SL ({active.stop_loss}) "
+                                    f"at LTP {fresh.price}. Dashboard reset to WAIT until fresh signal!"
+                                )
+                            else:
+                                pending_alerts.append(
+                                    f"🛑 <b>STOP-LOSS HIT: {item.symbol} ({timeframe})</b>\n"
+                                    f"Signal <b>{active.action}</b> @ {active.entry_price} hit SL ({active.stop_loss}) "
+                                    f"at LTP {fresh.price}. Wait before re-entry!"
+                                )
                     if fresh.action == active.action:
                         fresh = fresh.model_copy(
                             update={
@@ -303,7 +321,11 @@ def create_app(
                                 "target_1": None,
                                 "target_2": None,
                                 "target_3": None,
-                                "reason": f"Stop-Loss Hit ({active.stop_loss}) — cooling down before re-entry",
+                                "reason": (
+                                    f"Trailing SL Hit ({active.stop_loss}) — trade closed, waiting for new setup"
+                                    if is_profit_trail
+                                    else f"Stop-Loss Hit ({active.stop_loss}) — cooling down before re-entry"
+                                ),
                             }
                         )
                 elif trend_broken:
@@ -453,14 +475,16 @@ def create_app(
 
     async def _run_background_loop() -> None:
         while True:
-            bg_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
-            try:
-                await app.state.run_scan_cycle(bg_tf)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(min(cfg.background_scan_sec, 2))
+            active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
+            tfs = [active_tf] + [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
+            for bg_tf in tfs:
+                try:
+                    await app.state.run_scan_cycle(bg_tf)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Background scan (%s) error: %s", bg_tf, exc)
+            await asyncio.sleep(min(cfg.background_scan_sec, 3))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -560,14 +584,32 @@ def create_app(
         }
         updated_candles = list(sig.chart_candles)
         updated_closes = list(sig.chart_closes)
+        updated_ema_fast = list(sig.chart_ema_fast)
+        updated_ema_slow = list(sig.chart_ema_slow)
         if not updated_candles or updated_candles[-1].get("t", 0) < live_bar.ts:
-            updated_candles = (updated_candles + [live_chart_bar])[-120:]
-            updated_closes = (updated_closes + [live_chart_bar["c"]])[-120:]
+            updated_candles.append(live_chart_bar)
+            updated_closes.append(live_chart_bar["c"])
+            if updated_ema_fast:
+                updated_ema_fast.append(updated_ema_fast[-1])
+            if updated_ema_slow:
+                updated_ema_slow.append(updated_ema_slow[-1])
+            if len(updated_candles) > 120:
+                updated_candles = updated_candles[-120:]
+                updated_closes = updated_closes[-120:]
+                updated_ema_fast = updated_ema_fast[-120:]
+                updated_ema_slow = updated_ema_slow[-120:]
         else:
             updated_candles[-1] = live_chart_bar
             if updated_closes:
                 updated_closes[-1] = live_chart_bar["c"]
-        sig = sig.model_copy(update={"chart_candles": updated_candles, "chart_closes": updated_closes})
+        sig = sig.model_copy(
+            update={
+                "chart_candles": updated_candles,
+                "chart_closes": updated_closes,
+                "chart_ema_fast": updated_ema_fast,
+                "chart_ema_slow": updated_ema_slow,
+            }
+        )
         # Anchor fresh signal entry right at live spot price while preserving full stop-loss distance (no micro-SL/T1)
         if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None and sig.price != sig.entry_price:
             is_buy = sig.action == "BUY"
@@ -662,7 +704,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v4",
+            "build": "live-chart-sync-v5",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -684,9 +726,11 @@ def create_app(
                 for ct in closed_trades:
                     for lk in [k for k in locked_signals if k[0] == ct.symbol]:
                         locked_signals.pop(lk, None)
+                        lock_bar_ts.pop(lk, None)
                         notified_actions[lk] = "WAIT"
-                    if "Stop-Loss" in ct.reason:
-                        sl_cooldown[(ct.symbol, timeframe)] = (ct.side, time.time() + cd_sec)
+                    if "SL" in ct.reason or "Stop-Loss" in ct.reason:
+                        for tf_k in ("1m", "5m", "15m", "1h"):
+                            sl_cooldown[(ct.symbol, tf_k)] = (ct.side, time.time() + cd_sec)
                 _save_locks(locked_signals)
 
             # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups

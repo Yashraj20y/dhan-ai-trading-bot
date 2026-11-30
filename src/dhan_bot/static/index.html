@@ -112,7 +112,7 @@
     .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
     .chart-btns { display: flex; gap: 5px; align-items: center; }
     .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
-    .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
+    .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
@@ -458,6 +458,8 @@ let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
 let activeHoverMeta = { pfx: "$", byTime: {} };
+let lastSeriesTime = 0;
+let liveBarCache = {};
 let liveWs = null;
 let liveTickTimer = null;
 let liveCountdownTimer = null;
@@ -479,9 +481,16 @@ function stopLiveChartStream() {
   activeLiveKey = "";
 }
 
-function applyLiveCandleTick(sig, bar, precision) {
-  if (!tvCandleSeries || !bar || selectedSymbol !== sig.symbol) return;
+function getSelectedSig() {
+  return latestSignals.find(x => x.symbol === selectedSymbol) || latestSignals[0] || null;
+}
+
+function applyLiveCandleTick(symbol, timeframe, bar, precision) {
+  if (!tvCandleSeries || !bar || selectedSymbol !== symbol) return;
+  const sig = getSelectedSig();
+  if (!sig || sig.symbol !== symbol || sig.timeframe !== timeframe) return;
   const t = Number(bar.t);
+  if (!t || t < lastSeriesTime) return;
   const candle = {
     time: t,
     open: Number(bar.o),
@@ -489,8 +498,14 @@ function applyLiveCandleTick(sig, bar, precision) {
     low: Number(bar.l),
     close: Number(bar.c),
   };
-  tvCandleSeries.update(candle);
-  activeHoverMeta.byTime[t] = candle;
+  try {
+    tvCandleSeries.update(candle);
+    lastSeriesTime = Math.max(lastSeriesTime, t);
+    liveBarCache[`${symbol}|${timeframe}`] = candle;
+    activeHoverMeta.byTime[t] = candle;
+  } catch (_) {
+    return;
+  }
   const pfx = ccy(sig.symbol);
   sig.price = Number(candle.close.toFixed(precision));
   const titleEl = document.getElementById("aiChartTitle");
@@ -510,31 +525,31 @@ function startLiveChartStream(sig, precision) {
   activeLiveKey = key;
 
   const updateClockOnly = () => {
+    const cur = getSelectedSig();
     const titleEl = document.getElementById("aiChartTitle");
-    if (!titleEl || selectedSymbol !== sig.symbol) return;
-    const stepSec = sig.timeframe === "1m" ? 60 : (sig.timeframe === "5m" ? 300 : (sig.timeframe === "15m" ? 900 : 3600));
+    if (!titleEl || !cur || cur.symbol !== sig.symbol) return;
+    const stepSec = cur.timeframe === "1m" ? 60 : (cur.timeframe === "5m" ? 300 : (cur.timeframe === "15m" ? 900 : 3600));
     const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
     const ss = String(rem % 60).padStart(2, "0");
-    titleEl.textContent = `LIVE • ${sig.symbol} (${sig.timeframe}) — ${ccy(sig.symbol)}${fmt(sig.price)} | ${sig.market_regime} [${mm}:${ss}]`;
+    titleEl.textContent = `LIVE • ${cur.symbol} (${cur.timeframe}) — ${ccy(cur.symbol)}${fmt(cur.price)} | ${cur.market_regime} [${mm}:${ss}]`;
   };
   updateClockOnly();
   liveCountdownTimer = setInterval(updateClockOnly, 1000);
 
   const symU = sig.symbol.toUpperCase();
-  let wsPair = "";
-  if (symU.endsWith("-USD")) wsPair = `${symU.split("-")[0].toLowerCase()}usdt`;
-  else if (symU === "XAUUSD") wsPair = "paxgusdt";
+  const tf = sig.timeframe;
+  const wsPair = symU.endsWith("-USD") ? `${symU.split("-")[0].toLowerCase()}usdt` : "";
 
   if (wsPair && typeof WebSocket !== "undefined") {
     try {
-      liveWs = new WebSocket(`wss://data-stream.binance.vision:9443/ws/${wsPair}@kline_${sig.timeframe}`);
+      liveWs = new WebSocket(`wss://data-stream.binance.vision:9443/ws/${wsPair}@kline_${tf}`);
       liveWs.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
           if (!msg || !msg.k) return;
           const k = msg.k;
-          applyLiveCandleTick(sig, {
+          applyLiveCandleTick(sig.symbol, tf, {
             t: Math.floor(Number(k.t) / 1000),
             o: k.o, h: k.h, l: k.l, c: k.c,
           }, precision);
@@ -547,11 +562,11 @@ function startLiveChartStream(sig, precision) {
     if (selectedSymbol !== sig.symbol) return;
     if (liveWs && liveWs.readyState === WebSocket.OPEN) return;
     try {
-      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(sig.timeframe)}`);
+      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`);
       if (!res.ok) return;
       const payload = await res.json();
       if (payload && payload.bar) {
-        applyLiveCandleTick(sig, payload.bar, payload.precision || precision);
+        applyLiveCandleTick(sig.symbol, tf, payload.bar, payload.precision || precision);
       }
     } catch (_) {}
   }, 1500);
@@ -633,9 +648,6 @@ function renderDeepAI() {
     }
 
     const prec = (s.dhan_segment === "FX" && s.price < 10) ? 4 : (s.dhan_segment === "FX" ? 3 : 2);
-    tvChart.applyOptions({
-      timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 4 },
-    });
     tvCandleSeries.applyOptions({
       priceFormat: { type: "price", precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
     });
@@ -658,6 +670,19 @@ function renderDeepAI() {
       if (i < ema21.length && ema21[i] !== null && ema21[i] !== undefined) tvEma21.push({ time: t, value: Number(ema21[i]) });
     });
 
+    const cachedLive = liveBarCache[`${s.symbol}|${s.timeframe}`];
+    if (cachedLive && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
+      const last = tvCandles[tvCandles.length - 1];
+      last.high = Math.max(last.high, cachedLive.high);
+      last.low = Math.min(last.low, cachedLive.low);
+      last.close = cachedLive.close;
+      byTime[last.time] = last;
+    } else if (cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
+      tvCandles.push(cachedLive);
+      byTime[cachedLive.time] = cachedLive;
+    }
+
+    lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
     activeHoverMeta = { pfx, byTime };
     tvCandleSeries.setData(tvCandles);
     tvEma9Series.setData(tvEma9);
@@ -684,7 +709,15 @@ function renderDeepAI() {
     const chartKey = `${s.symbol}|${s.timeframe}`;
     if (chartKey !== lastChartKey) {
       lastChartKey = chartKey;
-      tvChart.timeScale().fitContent();
+      tvChart.applyOptions({
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
+      });
+      const total = tvCandles.length;
+      if (total > 50) {
+        tvChart.timeScale().setVisibleLogicalRange({ from: total - 50, to: total + 5 });
+      } else {
+        tvChart.timeScale().fitContent();
+      }
     }
     startLiveChartStream(s, prec);
   } else {

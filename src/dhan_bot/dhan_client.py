@@ -218,8 +218,6 @@ class PublicNSEFeed:
 
     @staticmethod
     def _binance_pair(yahoo_symbol: str) -> str | None:
-        if yahoo_symbol == "GC=F":
-            return "PAXGUSDT"
         if yahoo_symbol.endswith("-USD"):
             return f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
         return None
