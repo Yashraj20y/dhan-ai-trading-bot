@@ -307,18 +307,32 @@ def create_app(
                                 "reason": f"Trend reversed ({fresh.market_regime}) — previous {active.action} cleared",
                             }
                         )
-                    fresh = fresh.model_copy(
-                        update={
-                            "action": "WAIT",
-                            "confidence": 42,
-                            "entry_price": None,
-                            "stop_loss": None,
-                            "target_1": None,
-                            "target_2": None,
-                            "target_3": None,
-                            "reason": f"Trend reversed ({fresh.market_regime}) — previous {active.action} cleared",
-                        }
-                    )
+                elif t3_hit:
+                    notified_actions[key] = "WAIT"
+                    tp_cd = {"1m": 120, "5m": 300, "15m": 900, "1h": 1800}.get(timeframe, 300)
+                    sl_cooldown[key] = (active.action, now_ts + tp_cd)
+                    if open_pos is None:
+                        skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "TP3")
+                        if skey_warn not in reversal_warnings:
+                            reversal_warnings.add(skey_warn)
+                            pending_alerts.append(
+                                f"🎯 <b>TARGET 3 HIT — SIGNAL RESET: {item.symbol} ({timeframe})</b>\n"
+                                f"Signal <b>{active.action}</b> @ {active.entry_price} reached T3 ({active.target_3}) "
+                                f"at LTP {fresh.price}. Resetting for next setup!"
+                            )
+                    if fresh.action == active.action:
+                        fresh = fresh.model_copy(
+                            update={
+                                "action": "WAIT",
+                                "confidence": 45,
+                                "entry_price": None,
+                                "stop_loss": None,
+                                "target_1": None,
+                                "target_2": None,
+                                "target_3": None,
+                                "reason": f"Target 3 Hit ({active.target_3}) — signal automatically reset",
+                            }
+                        )
             else:
                 updated = active.model_copy(
                     update={
