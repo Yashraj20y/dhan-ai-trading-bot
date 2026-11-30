@@ -334,8 +334,18 @@ def analyze_symbol(
     meaningful_cross = ema_gap >= atr * (0.06 if is_scalp else 0.10)
     cur_bar, prev_bar = candles[-1], candles[-2]
     scalp_vol_ok = (not is_scalp) or (avg_vol == 0.0) or (volume_ratio >= 0.80)
-    scalp_bull_ok = (not is_scalp) or (cur_bar.close > cur_bar.open and price >= vwap * 0.9995 and scalp_vol_ok)
-    scalp_bear_ok = (not is_scalp) or (cur_bar.close < cur_bar.open and price <= vwap * 1.0005 and scalp_vol_ok)
+    candle_bull_ok = (
+        cur_bar.close >= cur_bar.open
+        and cur_bar.close >= prev_bar.close
+        and price >= vwap * 0.999
+    )
+    candle_bear_ok = (
+        cur_bar.close <= cur_bar.open
+        and cur_bar.close <= prev_bar.close
+        and price <= vwap * 1.001
+    )
+    scalp_bull_ok = candle_bull_ok and ((not is_scalp) or (cur_bar.close > cur_bar.open and scalp_vol_ok))
+    scalp_bear_ok = candle_bear_ok and ((not is_scalp) or (cur_bar.close < cur_bar.open and scalp_vol_ok))
 
     bull_pullback = (
         price > macro_now

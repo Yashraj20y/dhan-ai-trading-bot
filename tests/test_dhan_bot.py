@@ -333,3 +333,18 @@ async def test_telegram_alerts_on_new_signal_and_reversal_warning(tmp_path: Path
     fake_feed.candles = _candles(_downtrend_with_pullbacks(63))
     await app.state.run_scan_cycle("15m")
     assert any("REVERSAL ALERT: BTC-USD" in m for m in fake_tg.messages)
+
+
+def test_blocks_buy_signal_when_latest_candle_is_dropping() -> None:
+    candles = _candles(_uptrend_with_pullbacks(62))
+    last = candles[-1]
+    red_drop = Candle(
+        ts=last.ts + 900,
+        open=last.close + 0.5,
+        high=last.close + 0.6,
+        low=last.close - 0.8,
+        close=last.close - 0.5,
+        volume=1500.0,
+    )
+    sig = analyze_symbol("BTC-USD", "Bitcoin", "15m", candles + [red_drop], source="nse_public")
+    assert sig.action != "BUY"
