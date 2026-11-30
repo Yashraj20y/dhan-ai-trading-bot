@@ -160,12 +160,12 @@ class PaperStore:
                     pos.stop_loss = pos.target_1
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T2->T1"})
-                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> SL trailed to T1 ({pos.stop_loss})")
+                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> Trailing SL adjusted to T1 ({pos.stop_loss}) — Profit Locked")
                 elif price >= pos.target_1 and pos.stop_loss < pos.entry_price:
                     pos.stop_loss = pos.entry_price
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T1->Entry"})
-                    events.append(f"✅ <b>{pos.symbol} Target 1 Hit!</b> SL moved to Breakeven ({pos.stop_loss})")
+                    events.append(f"✅ <b>{pos.symbol} Target 1 Hit!</b> Trailing SL moved to Breakeven ({pos.stop_loss}) — Risk Free")
             else:
                 if price <= pos.target_3:
                     closed.append(self.close_position(pos.id, price, "Target 3 Hit"))
@@ -176,11 +176,12 @@ class PaperStore:
                     pos.stop_loss = pos.target_1
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T2->T1"})
-                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> SL trailed to T1 ({pos.stop_loss})")
+                    events.append(f"🎯 <b>{pos.symbol} Target 2 Hit!</b> Trailing SL adjusted to T1 ({pos.stop_loss}) — Profit Locked")
                 elif price <= pos.target_1 and pos.stop_loss > pos.entry_price:
                     pos.stop_loss = pos.entry_price
                     trailed = True
                     self.audit("trailing_sl_moved", {"symbol": pos.symbol, "new_sl": pos.stop_loss, "stage": "T1->Entry"})
+                    events.append(f"✅ <b>{pos.symbol} Target 1 Hit!</b> Trailing SL moved to Breakeven ({pos.stop_loss}) — Risk Free")
         if trailed:
             self.save()
         return closed, events

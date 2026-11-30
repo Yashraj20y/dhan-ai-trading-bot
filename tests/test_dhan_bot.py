@@ -467,3 +467,62 @@ async def test_sl_hit_unlocks_signal_and_prevents_immediate_rebuy(tmp_path: Path
     assert "lightweight-charts" in html
     assert "zoomChart(" in html
     assert "fitChart()" in html
+
+
+@pytest.mark.asyncio
+async def test_trailing_sl_adjusts_on_locked_signal_and_change_signal_alert(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    candles = [
+        Candle(
+            ts=1_700_000_000 + i * 300,
+            open=p - 0.15,
+            high=p * 1.006,
+            low=p * 0.994,
+            close=p,
+            volume=1800.0 if i >= len(bull_prices) - 2 else 1000.0,
+        )
+        for i, p in enumerate(bull_prices)
+    ]
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(candles)
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    first = await app.state.run_scan_cycle("15m")
+    eth_first = next(s for s in first if s.symbol == "ETH-USD")
+    assert eth_first.action == "BUY"
+    t1_val = eth_first.target_1
+    assert t1_val is not None and eth_first.entry_price is not None
+
+    # Price touches Target 1 -> locked signal trails SL to entry_price & notifies Telegram
+    t1_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=eth_first.price,
+        high=t1_val + 0.1,
+        low=eth_first.price,
+        close=t1_val + 0.05,
+        volume=1500.0,
+    )
+    fake_feed.candles = candles[:-1] + [t1_bar]
+    trailed = await app.state.run_scan_cycle("15m")
+    eth_trailed = next(s for s in trailed if s.symbol == "ETH-USD")
+    assert eth_trailed.stop_loss == eth_first.entry_price
+    assert any("TRAILING SL ADJUSTED" in m for m in fake_tg.messages)
+
+    # Full reversal to downtrend fires CHANGE SIGNAL (BUY -> SELL)
+    app.state.htf_cache.clear()
+    fake_feed.candles = _candles(_downtrend_with_pullbacks(63))
+    flipped = await app.state.run_scan_cycle("15m")
+    eth_flipped = next(s for s in flipped if s.symbol == "ETH-USD")
+    assert eth_flipped.action == "SELL"
+    assert any("CHANGE SIGNAL (BUY" in m and "ETH-USD (15m)" in m for m in fake_tg.messages)
