@@ -24,7 +24,7 @@ class WatchlistItem(BaseModel):
 
 
 DEFAULT_WATCHLIST: list[WatchlistItem] = [
-    WatchlistItem(symbol="XAUUSD", display_name="Gold (COMEX)", yahoo_symbol="GC=F", dhan_segment="COMMODITY", dhan_instrument="FUTCOM"),
+    WatchlistItem(symbol="XAUUSD", display_name="Gold (Spot)", yahoo_symbol="GC=F", dhan_segment="COMMODITY", dhan_instrument="FUTCOM"),
     WatchlistItem(symbol="EURUSD", display_name="EUR / USD", yahoo_symbol="EURUSD=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
     WatchlistItem(symbol="GBPUSD", display_name="GBP / USD", yahoo_symbol="GBPUSD=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
     WatchlistItem(symbol="USDJPY", display_name="USD / JPY", yahoo_symbol="USDJPY=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
@@ -210,14 +210,22 @@ class PublicNSEFeed:
         )
         self._sem = asyncio.Semaphore(4)
         self._cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
+        self._live_cache: dict[tuple[str, str], tuple[float, Candle]] = {}
 
     async def close(self) -> None:
         if self._owns_http:
             await self._http.aclose()
 
+    @staticmethod
+    def _binance_pair(yahoo_symbol: str) -> str | None:
+        if yahoo_symbol == "GC=F":
+            return "PAXGUSDT"
+        if yahoo_symbol.endswith("-USD"):
+            return f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
+        return None
+
     async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
-        base = yahoo_symbol.split("-", 1)[0].upper()
-        pair = f"{base}USDT"
+        pair = self._binance_pair(yahoo_symbol) or f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
         url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit=150"
         resp = await self._http.get(url)
         if resp.status_code >= 400:
@@ -294,15 +302,15 @@ class PublicNSEFeed:
         ckey = (yahoo_symbol, timeframe)
         now = time.time()
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 5.0:
+        if cached and (now - cached[0]) < 3.5:
             return cached[1]
 
         async with self._sem:
             cached = self._cache.get(ckey)
-            if cached and (time.time() - cached[0]) < 5.0:
+            if cached and (time.time() - cached[0]) < 3.5:
                 return cached[1]
 
-            if yahoo_symbol.endswith("-USD"):
+            if self._binance_pair(yahoo_symbol):
                 try:
                     candles = await self._fetch_binance_crypto(yahoo_symbol, timeframe)
                     self._cache[ckey] = (time.time(), candles)
@@ -313,3 +321,42 @@ class PublicNSEFeed:
             candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
             self._cache[ckey] = (time.time(), candles)
             return candles
+
+    async def fetch_live_tick(self, yahoo_symbol: str, timeframe: str = "1m") -> Candle | None:
+        """Fetch only the latest live forming candle quickly (1.2s cache) for real-time chart updates."""
+        ckey = (yahoo_symbol, timeframe)
+        now = time.time()
+        cached = self._live_cache.get(ckey)
+        if cached and (now - cached[0]) < 1.2:
+            return cached[1]
+
+        pair = self._binance_pair(yahoo_symbol)
+        if pair:
+            url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit=2"
+            try:
+                resp = await self._http.get(url)
+                if resp.status_code < 400:
+                    rows = resp.json()
+                    if rows:
+                        r = rows[-1]
+                        bar = Candle(
+                            ts=int(r[0]) // 1000,
+                            open=float(r[1]),
+                            high=float(r[2]),
+                            low=float(r[3]),
+                            close=float(r[4]),
+                            volume=float(r[5]),
+                        )
+                        self._live_cache[ckey] = (time.time(), bar)
+                        return bar
+            except Exception:
+                pass
+
+        try:
+            candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
+            if candles:
+                self._live_cache[ckey] = (time.time(), candles[-1])
+                return candles[-1]
+        except Exception:
+            pass
+        return None

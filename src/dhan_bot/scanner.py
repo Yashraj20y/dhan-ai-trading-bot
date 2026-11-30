@@ -374,8 +374,8 @@ def analyze_symbol(
     early_not_overextended = abs(price - fast_now) <= max(atr * 3.8, price * 0.012)
     bar_rng = max(cur_bar.high - cur_bar.low, price * 1e-6)
     bar_body = abs(cur_bar.close - cur_bar.open)
-    solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.45 and cur_bar.close > prev_bar.high
-    solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.45 and cur_bar.close < prev_bar.low
+    solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close > prev_bar.close
+    solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close < prev_bar.close
     early_adx_min = 11.5 if is_scalp else 14.0
     early_bull = (
         price > fast_now

@@ -622,3 +622,70 @@ def test_early_fast_entry_catches_breakout_without_waiting_for_lagging_adx() -> 
         candles.append(Candle(ts=1_700_000_000 + i * 60, open=o, high=h, low=l, close=c, volume=2200.0 if i >= 60 else 900.0))
     sig = analyze_symbol("SOL-USD", "Solana", "1m", candles, source="nse_public", dhan_segment="CRYPTO")
     assert sig.action == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_same_candle_pre_entry_wick_does_not_trigger_false_sl_hit(tmp_path: Path) -> None:
+    candles = _candles(_downtrend_with_pullbacks(62))
+    # Live 5m bar opened with a huge pre-entry upper wick above SL, then dropped cleanly into SELL profit
+    last_close = candles[-1].close - 0.15
+    entry_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=last_close + 0.1,
+        high=last_close + 8.0,
+        low=last_close - 0.1,
+        close=last_close,
+        volume=1800.0,
+    )
+    candles_with_wick = candles + [entry_bar]
+
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(candles_with_wick)
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    first = await app.state.run_scan_cycle("5m")
+    eth_first = next(s for s in first if s.symbol == "ETH-USD")
+    assert eth_first.action == "SELL"
+    assert eth_first.stop_loss is not None and entry_bar.high > eth_first.stop_loss
+    fake_tg.messages.clear()
+
+    # Same 5m candle still running in profit: pre-entry upper wick MUST NOT trigger STOP-LOSS HIT
+    still_in_profit = Candle(
+        ts=entry_bar.ts,
+        open=entry_bar.open,
+        high=entry_bar.high,
+        low=last_close - 0.3,
+        close=last_close - 0.25,
+        volume=1900.0,
+    )
+    fake_feed.candles = candles + [still_in_profit]
+    second = await app.state.run_scan_cycle("5m")
+    eth_second = next(s for s in second if s.symbol == "ETH-USD")
+    assert eth_second.action == "SELL"
+    assert not any("STOP-LOSS HIT" in m for m in fake_tg.messages)
+
+    # Subsequent new 5m candle wicking above SL MUST trigger STOP-LOSS HIT
+    next_bar_sl = Candle(
+        ts=entry_bar.ts + 300,
+        open=last_close - 0.2,
+        high=eth_first.stop_loss + 0.5,
+        low=last_close - 0.3,
+        close=last_close - 0.1,
+        volume=1900.0,
+    )
+    fake_feed.candles = candles + [still_in_profit, next_bar_sl]
+    third = await app.state.run_scan_cycle("5m")
+    eth_third = next(s for s in third if s.symbol == "ETH-USD")
+    assert eth_third.action == "WAIT"
+    assert any("STOP-LOSS HIT: ETH-USD" in m for m in fake_tg.messages)

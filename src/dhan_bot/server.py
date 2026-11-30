@@ -144,6 +144,7 @@ def create_app(
 
     # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or trend reversal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
+    lock_bar_ts: dict[tuple[str, str], int] = {}
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     last_trade_directions: dict[tuple[str, str], str] = {}
     pending_alerts: list[str] = []
@@ -158,8 +159,18 @@ def create_app(
         key = (item.symbol, timeframe)
         active = locked_signals.get(key)
         open_pos = next((p for p in store.state.open_positions if p.symbol == item.symbol), None)
-        hi = max(fresh.price, live_candle.high) if live_candle is not None else fresh.price
-        lo = min(fresh.price, live_candle.low) if live_candle is not None else fresh.price
+        # Only use candle high/low wicks on bars AFTER entry; pre-entry wicks on the entry bar must not trigger false SL/T3 hits.
+        if live_candle is not None and (active is not None or open_pos is not None):
+            entry_ts = lock_bar_ts.setdefault(key, live_candle.ts)
+            if live_candle.ts > entry_ts:
+                hi = max(fresh.price, live_candle.high)
+                lo = min(fresh.price, live_candle.low)
+            else:
+                hi = fresh.price
+                lo = fresh.price
+        else:
+            hi = fresh.price
+            lo = fresh.price
         now_ts = time.time()
 
         # Respect post-SL cooldown so we don't immediately re-lock a falling BUY right after SL hit
@@ -216,6 +227,7 @@ def create_app(
                         )
             if open_sl_hit or open_t3_hit:
                 locked_signals.pop(key, None)
+                lock_bar_ts.pop(key, None)
                 _save_locks(locked_signals)
                 if open_sl_hit:
                     cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
@@ -246,6 +258,8 @@ def create_app(
                     }
                 )
                 locked_signals[key] = active
+                if live_candle is not None:
+                    lock_bar_ts.setdefault(key, live_candle.ts)
                 _save_locks(locked_signals)
 
         if active is not None:
@@ -260,6 +274,7 @@ def create_app(
 
             if sl_hit or t3_hit or trend_broken:
                 locked_signals.pop(key, None)
+                lock_bar_ts.pop(key, None)
                 _save_locks(locked_signals)
                 if sl_hit:
                     notified_actions[key] = "WAIT"
@@ -393,6 +408,8 @@ def create_app(
 
         if fresh.action in ("BUY", "SELL"):
             locked_signals[key] = fresh
+            if live_candle is not None:
+                lock_bar_ts[key] = live_candle.ts
             _save_locks(locked_signals)
         return fresh
 
@@ -511,7 +528,8 @@ def create_app(
             )
             live_rng = max(live_bar.high - live_bar.low, 0.0)
             live_body = abs(live_bar.close - live_bar.open)
-            min_body = max(live_rng * 0.45, live_bar.close * 0.0004)
+            min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00015 if item.dhan_segment == "COMMODITY" else 0.00025)
+            min_body = max(live_rng * 0.35, live_bar.close * min_pct)
             if (
                 live_sig.action == "BUY"
                 and live_bar.close > live_bar.open
@@ -528,6 +546,22 @@ def create_app(
                 sig = live_sig.model_copy(update={"reason": f"Early Live Entry: {live_sig.reason}"})
         prec = 4 if (item.dhan_segment == "FX" and live_bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
         sig.price = round(live_bar.close, prec)
+        # Anchor fresh signal entry right at live spot price when price has not already overrun T1
+        if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None and sig.price != sig.entry_price:
+            is_buy = sig.action == "BUY"
+            still_valid = (live_bar.close > sig.stop_loss and (sig.target_1 is None or live_bar.close < sig.target_1)) if is_buy else (live_bar.close < sig.stop_loss and (sig.target_1 is None or live_bar.close > sig.target_1))
+            if still_valid:
+                risk = abs(sig.price - sig.stop_loss)
+                tp_mults = (0.9, 1.8, 2.7) if timeframe == "1m" else (1.0, 2.0, 3.0)
+                sign = 1 if is_buy else -1
+                sig = sig.model_copy(
+                    update={
+                        "entry_price": sig.price,
+                        "target_1": round(sig.price + sign * risk * tp_mults[0], prec),
+                        "target_2": round(sig.price + sign * risk * tp_mults[1], prec),
+                        "target_3": round(sig.price + sign * risk * tp_mults[2], prec),
+                    }
+                )
         # Do not emit a fresh BUY/SELL if the currently forming candle is already moving hard against it
         if sig.action == "BUY" and (
             (sig.stop_loss is not None and live_bar.close <= sig.stop_loss)
