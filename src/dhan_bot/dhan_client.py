@@ -24,6 +24,11 @@ class WatchlistItem(BaseModel):
 
 
 DEFAULT_WATCHLIST: list[WatchlistItem] = [
+    WatchlistItem(symbol="XAUUSD", display_name="Gold (COMEX)", yahoo_symbol="GC=F", dhan_segment="COMMODITY", dhan_instrument="FUTCOM"),
+    WatchlistItem(symbol="EURUSD", display_name="EUR / USD", yahoo_symbol="EURUSD=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
+    WatchlistItem(symbol="GBPUSD", display_name="GBP / USD", yahoo_symbol="GBPUSD=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
+    WatchlistItem(symbol="USDJPY", display_name="USD / JPY", yahoo_symbol="USDJPY=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
+    WatchlistItem(symbol="USDINR", display_name="USD / INR", yahoo_symbol="USDINR=X", dhan_segment="FX", dhan_instrument="CURRENCY"),
     WatchlistItem(symbol="BTC-USD", display_name="Bitcoin (24/7)", yahoo_symbol="BTC-USD", dhan_segment="CRYPTO", dhan_instrument="CRYPTO"),
     WatchlistItem(symbol="ETH-USD", display_name="Ethereum (24/7)", yahoo_symbol="ETH-USD", dhan_segment="CRYPTO", dhan_instrument="CRYPTO"),
     WatchlistItem(symbol="SOL-USD", display_name="Solana (24/7)", yahoo_symbol="SOL-USD", dhan_segment="CRYPTO", dhan_instrument="CRYPTO"),

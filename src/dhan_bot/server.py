@@ -243,12 +243,13 @@ def create_app(
 
     async def _run_background_loop() -> None:
         while True:
-            try:
-                await app.state.run_scan_cycle(cfg.scan_timeframe)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.warning("Background scan error: %s", exc)
+            for bg_tf in ("15m", "5m"):
+                try:
+                    await app.state.run_scan_cycle(bg_tf)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("Background scan (%s) error: %s", bg_tf, exc)
             await asyncio.sleep(cfg.background_scan_sec)
 
     @asynccontextmanager
@@ -311,7 +312,8 @@ def create_app(
                         dhan_segment=item.dhan_segment,
                         htf_bias=htf_bias,
                     )
-                    sig.price = round(candles[-1].close, 2)
+                    prec = 4 if (item.dhan_segment == "FX" and candles[-1].close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+                    sig.price = round(candles[-1].close, prec)
                     return _apply_signal_lock(item, timeframe, sig)
             except Exception as exc:
                 logger.warning("Dhan chart error for %s: %s", item.symbol, exc)
@@ -330,7 +332,8 @@ def create_app(
                     dhan_segment=item.dhan_segment,
                     htf_bias=htf_bias,
                 )
-                sig.price = round(candles[-1].close, 2)
+                prec = 4 if (item.dhan_segment == "FX" and candles[-1].close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+                sig.price = round(candles[-1].close, prec)
                 return _apply_signal_lock(item, timeframe, sig)
             errors.append(f"{item.symbol}: insufficient bars ({len(candles)})")
         except Exception as exc:
@@ -549,9 +552,17 @@ def create_app(
 
     @app.post("/api/watchlist/add", dependencies=[Depends(_require_pin)])
     async def add_watchlist(req: WatchlistAddRequest) -> dict[str, object]:
-        raw = req.symbol.strip().upper().replace(".NS", "")
+        raw = req.symbol.strip().upper().replace(".NS", "").replace("/", "")
         crypto_aliases = {"BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX"}
-        if raw in crypto_aliases:
+        commodity_aliases = {"GOLD": ("XAUUSD", "GC=F"), "XAUUSD": ("XAUUSD", "GC=F"), "SILVER": ("XAGUSD", "SI=F"), "XAGUSD": ("XAGUSD", "SI=F")}
+        fx_aliases = {"EURUSD", "GBPUSD", "USDJPY", "USDINR", "AUDUSD", "USDCAD", "USDCHF"}
+        if raw in commodity_aliases:
+            sym, yahoo_sym = commodity_aliases[raw]
+            seg, inst = "COMMODITY", "FUTCOM"
+        elif raw in fx_aliases:
+            sym, yahoo_sym = raw, f"{raw}=X"
+            seg, inst = "FX", "CURRENCY"
+        elif raw in crypto_aliases:
             sym = f"{raw}-USD"
             yahoo_sym = sym
             seg, inst = "CRYPTO", "CRYPTO"

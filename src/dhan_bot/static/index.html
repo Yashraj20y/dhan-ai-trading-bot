@@ -134,6 +134,7 @@
       <select id="marketFilter">
         <option value="ALL">All Markets</option>
         <option value="CRYPTO">Crypto (24/7)</option>
+        <option value="GOLD_FX">Gold &amp; Forex</option>
         <option value="NSE">NSE Stocks &amp; Index</option>
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
@@ -312,7 +313,14 @@ function toggleTgBox() {
 }
 
 function fmt(n) {
-  return Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const v = Number(n);
+  const abs = Math.abs(v);
+  if (abs > 0 && abs < 10) {
+    return v.toLocaleString("en-IN", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+  }
+  const parts = String(v).split(".");
+  const maxD = (parts[1] && parts[1].length >= 3 && abs < 250) ? 3 : 2;
+  return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: maxD });
 }
 
 async function apiFetch(url, opts = {}) {
@@ -412,7 +420,13 @@ function renderStatus(data) {
 }
 
 function ccy(sym) {
-  return (sym && (sym.endsWith("-USD") || sym.endsWith("USDT"))) ? "$" : "Rs ";
+  if (!sym) return "Rs ";
+  const u = sym.toUpperCase();
+  if (u.endsWith("-USD") || u.endsWith("USDT") || u === "XAUUSD" || u === "XAGUSD" || u === "GOLD" || u === "SILVER") return "$";
+  if (u === "EURUSD" || u === "GBPUSD" || u === "AUDUSD" || u === "NZDUSD") return "$";
+  if (u === "USDJPY") return "¥";
+  if (u === "USDCAD" || u === "USDCHF") return "";
+  return "Rs ";
 }
 
 function selectSymbol(sym) {
@@ -546,8 +560,14 @@ function renderSignals() {
   const mkt = document.getElementById("marketFilter").value;
   const rows = latestSignals.filter(s => {
     const sigOk = filter === "ALL" || s.action === filter;
-    const isCrypto = s.dhan_segment === "CRYPTO" || s.symbol.endsWith("-USD");
-    const mktOk = mkt === "ALL" || (mkt === "CRYPTO" && isCrypto) || (mkt === "NSE" && !isCrypto);
+    const seg = s.dhan_segment || "";
+    const isCrypto = seg === "CRYPTO" || s.symbol.endsWith("-USD");
+    const isGoldFx = seg === "COMMODITY" || seg === "FX";
+    const mktOk =
+      mkt === "ALL" ||
+      (mkt === "CRYPTO" && isCrypto) ||
+      (mkt === "GOLD_FX" && isGoldFx) ||
+      (mkt === "NSE" && !isCrypto && !isGoldFx);
     return sigOk && mktOk;
   });
   const body = document.getElementById("scanBody");

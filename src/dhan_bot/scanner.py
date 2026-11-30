@@ -431,10 +431,15 @@ def analyze_symbol(
 
     # Use wider wick-safe SL buffer on 24/7 crypto pairs, tighter swing/TP on 1m scalp
     is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
+    is_fx = dhan_segment == "FX"
+    prec = 4 if (is_fx and price < 10.0) else (3 if is_fx else 2)
     swing_bars = 5 if is_scalp else 10
     if is_crypto:
         min_risk_pct = 0.0025 if is_scalp else 0.004
         max_atr_mult = 2.0 if is_scalp else 2.8
+    elif is_fx:
+        min_risk_pct = 0.0005 if is_scalp else 0.0008
+        max_atr_mult = 1.6 if is_scalp else 2.2
     else:
         min_risk_pct = 0.0008 if is_scalp else 0.001
         max_atr_mult = 1.6 if is_scalp else 2.2
@@ -447,27 +452,27 @@ def analyze_symbol(
         target_2 = None
         target_3 = None
     elif action == "SELL":
-        entry_price = round(price, 2)
+        entry_price = round(price, prec)
         recent_high = max(c.high for c in candles[-swing_bars:])
         raw_risk = max(recent_high - price, atr * (1.0 if is_scalp else 1.2))
         risk = min(max(raw_risk, price * min_risk_pct), atr * max_atr_mult)
-        stop_loss = round(price + risk, 2)
-        target_1 = round(price - risk * tp_mults[0], 2)
-        target_2 = round(price - risk * tp_mults[1], 2)
-        target_3 = round(price - risk * tp_mults[2], 2)
+        stop_loss = round(price + risk, prec)
+        target_1 = round(price - risk * tp_mults[0], prec)
+        target_2 = round(price - risk * tp_mults[1], prec)
+        target_3 = round(price - risk * tp_mults[2], prec)
     else:
-        entry_price = round(price, 2)
+        entry_price = round(price, prec)
         recent_low = min(c.low for c in candles[-swing_bars:])
         raw_risk = max(price - recent_low, atr * (1.0 if is_scalp else 1.2))
         risk = min(max(raw_risk, price * min_risk_pct), atr * max_atr_mult)
-        stop_loss = round(price - risk, 2)
-        target_1 = round(price + risk * tp_mults[0], 2)
-        target_2 = round(price + risk * tp_mults[1], 2)
-        target_3 = round(price + risk * tp_mults[2], 2)
+        stop_loss = round(price - risk, prec)
+        target_1 = round(price + risk * tp_mults[0], prec)
+        target_2 = round(price + risk * tp_mults[1], prec)
+        target_3 = round(price + risk * tp_mults[2], prec)
 
     lookback = candles[-30:]
-    support_level = round(min(c.low for c in lookback), 2)
-    resistance_level = round(max(c.high for c in lookback), 2)
+    support_level = round(min(c.low for c in lookback), prec)
+    resistance_level = round(max(c.high for c in lookback), prec)
     candle_pattern = detect_candle_pattern(candles)
     hist_win_rate, hist_trades = compute_historical_winrate(candles, lookback=140)
 
@@ -489,12 +494,12 @@ def analyze_symbol(
     vwap_side = "Above VWAP (Bullish)" if price >= vwap else "Below VWAP (Bearish)"
     mode_tag = "1m Scalp" if is_scalp else f"{timeframe} Intraday"
     ai_factors = [
-        f"Mode ({mode_tag}): EMA{fast_p} ({fast_now:.2f}) vs EMA{slow_p} ({slow_now:.2f}) vs EMA{macro_p} ({macro_now:.2f})",
+        f"Mode ({mode_tag}): EMA{fast_p} ({fast_now:.{prec}f}) vs EMA{slow_p} ({slow_now:.{prec}f}) vs EMA{macro_p} ({macro_now:.{prec}f})",
         f"Momentum: MACD({macd_cfg[0]},{macd_cfg[1]},{macd_cfg[2]}) {'Positive (+)' if macd_hist > 0 else 'Negative (-)'} | RSI({rsi_p}) {rsi:.1f}",
         f"Trend Strength: ADX({adx_p}) {adx:.1f} ({'Trending >= ' + str(int(adx_min)) if adx >= adx_min else 'Weak < ' + str(int(adx_min))})",
-        f"VWAP Anchor: {vwap:.2f} ({vwap_side})",
+        f"VWAP Anchor: {vwap:.{prec}f} ({vwap_side})",
         f"Price Action: {candle_pattern} | Volume {volume_ratio:.2f}x avg",
-        f"Key Zones: Support {support_level:.2f} | Resistance {resistance_level:.2f}",
+        f"Key Zones: Support {support_level:.{prec}f} | Resistance {resistance_level:.{prec}f}",
     ]
     if hist_trades > 0:
         ai_factors.append(f"Recent Backtest: {hist_win_rate:.1f}% Win Rate over {hist_trades} setups")
@@ -506,7 +511,7 @@ def analyze_symbol(
         display_name=display_name,
         timeframe=timeframe,
         source=source,
-        price=round(price, 2),
+        price=round(price, prec),
         change_pct=round(change_pct, 2),
         action=action,
         confidence=confidence,
@@ -515,32 +520,32 @@ def analyze_symbol(
         target_1=target_1,
         target_2=target_2,
         target_3=target_3,
-        ema_fast=round(fast_now, 2),
-        ema_slow=round(slow_now, 2),
+        ema_fast=round(fast_now, prec),
+        ema_slow=round(slow_now, prec),
         rsi=round(rsi, 1),
-        atr=round(atr, 2),
+        atr=round(atr, prec),
         adx=round(adx, 1),
         support_level=support_level,
         resistance_level=resistance_level,
         candle_pattern=candle_pattern,
         market_regime=market_regime,
         volume_ratio=volume_ratio,
-        vwap=vwap,
+        vwap=round(vwap, prec),
         hist_win_rate=hist_win_rate,
         hist_trades=hist_trades,
         ai_factors=ai_factors,
-        chart_closes=[round(v, 2) for v in closes[-40:]],
+        chart_closes=[round(v, prec) for v in closes[-40:]],
         chart_candles=[
             {
-                "o": round(c.open, 2),
-                "h": round(c.high, 2),
-                "l": round(c.low, 2),
-                "c": round(c.close, 2),
+                "o": round(c.open, prec),
+                "h": round(c.high, prec),
+                "l": round(c.low, prec),
+                "c": round(c.close, prec),
             }
             for c in candles[-40:]
         ],
-        chart_ema_fast=[round(v, 2) for v in ema_fast[-40:]],
-        chart_ema_slow=[round(v, 2) for v in ema_slow[-40:]],
+        chart_ema_fast=[round(v, prec) for v in ema_fast[-40:]],
+        chart_ema_slow=[round(v, prec) for v in ema_slow[-40:]],
         reason=reason,
         dhan_security_id=dhan_security_id,
         dhan_segment=dhan_segment,

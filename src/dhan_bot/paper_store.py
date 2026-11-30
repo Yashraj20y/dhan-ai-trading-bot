@@ -91,16 +91,17 @@ class PaperStore:
         target_2: float,
         target_3: float,
     ) -> PaperPosition:
+        prec = 4 if abs(entry_price) < 10 else (3 if abs(entry_price) < 200 and (symbol.upper().endswith("JPY") or symbol.upper().endswith("INR")) else 2)
         pos = PaperPosition(
             id=uuid.uuid4().hex[:8],
             symbol=symbol.upper(),
             side=side,
             quantity=quantity,
-            entry_price=round(entry_price, 2),
-            stop_loss=round(stop_loss, 2),
-            target_1=round(target_1, 2),
-            target_2=round(target_2, 2),
-            target_3=round(target_3, 2),
+            entry_price=round(entry_price, prec),
+            stop_loss=round(stop_loss, prec),
+            target_1=round(target_1, prec),
+            target_2=round(target_2, prec),
+            target_3=round(target_3, prec),
             opened_at=datetime.now(timezone.utc).isoformat(),
         )
         self.state.open_positions.append(pos)
@@ -119,13 +120,14 @@ class PaperStore:
         self.state.realized_pnl_inr = round(self.state.realized_pnl_inr + pnl, 2)
         self.state.capital_inr = round(self.state.capital_inr + pnl, 2)
 
+        exit_prec = 4 if abs(exit_price) < 10 else (3 if abs(exit_price) < 200 and (match.symbol.endswith("JPY") or match.symbol.endswith("INR")) else 2)
         closed = ClosedTrade(
             id=match.id,
             symbol=match.symbol,
             side=match.side,
             quantity=match.quantity,
             entry_price=match.entry_price,
-            exit_price=round(exit_price, 2),
+            exit_price=round(exit_price, exit_prec),
             pnl_inr=pnl,
             reason=reason,
             closed_at=datetime.now(timezone.utc).isoformat(),

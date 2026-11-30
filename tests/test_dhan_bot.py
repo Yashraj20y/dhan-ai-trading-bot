@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from dhan_bot.config import Settings
+from dhan_bot.dhan_client import DEFAULT_WATCHLIST
 from dhan_bot.paper_store import PaperStore
 from dhan_bot.scanner import Candle, analyze_symbol
 from dhan_bot.server import create_app
@@ -348,3 +349,25 @@ def test_blocks_buy_signal_when_latest_candle_is_dropping() -> None:
     )
     sig = analyze_symbol("BTC-USD", "Bitcoin", "15m", candles + [red_drop], source="nse_public")
     assert sig.action != "BUY"
+
+
+def test_gold_and_forex_watchlist_and_fx_precision() -> None:
+    symbols = {item.symbol: item for item in DEFAULT_WATCHLIST}
+    assert "XAUUSD" in symbols and symbols["XAUUSD"].dhan_segment == "COMMODITY"
+    assert symbols["XAUUSD"].yahoo_symbol == "GC=F"
+    for fx_sym in ("EURUSD", "GBPUSD", "USDJPY", "USDINR"):
+        assert fx_sym in symbols and symbols[fx_sym].dhan_segment == "FX"
+
+    # Scale the canonical uptrend to EUR/USD (~1.08) and verify 4-decimal FX precision
+    fx_candles = _candles([round(p * 0.0108, 4) for p in _uptrend_with_pullbacks(62)])
+    sig = analyze_symbol("EURUSD", "EUR/USD", "5m", fx_candles, source="nse_public", dhan_segment="FX")
+    assert sig.action == "BUY"
+    assert sig.entry_price is not None and sig.stop_loss is not None
+    assert sig.target_1 is not None and sig.target_2 is not None and sig.target_3 is not None
+    assert len({sig.entry_price, sig.stop_loss, sig.target_1, sig.target_2, sig.target_3}) == 5
+    assert sig.stop_loss < sig.entry_price < sig.target_1 < sig.target_2 < sig.target_3
+
+    gold_candles = _candles([3600.0 + i * 2.0 - (3.0 if i % 7 == 0 else 0.0) for i in range(63)])
+    gold_sig = analyze_symbol("XAUUSD", "Gold (COMEX)", "15m", gold_candles, source="nse_public", dhan_segment="COMMODITY")
+    assert gold_sig.dhan_segment == "COMMODITY"
+    assert gold_sig.price > 3600.0
