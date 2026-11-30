@@ -302,12 +302,12 @@ class PublicNSEFeed:
         ckey = (yahoo_symbol, timeframe)
         now = time.time()
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 3.5:
+        if cached and (now - cached[0]) < 1.8:
             return cached[1]
 
         async with self._sem:
             cached = self._cache.get(ckey)
-            if cached and (time.time() - cached[0]) < 3.5:
+            if cached and (time.time() - cached[0]) < 1.8:
                 return cached[1]
 
             if self._binance_pair(yahoo_symbol):

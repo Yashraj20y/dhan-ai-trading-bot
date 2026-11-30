@@ -689,3 +689,76 @@ async def test_same_candle_pre_entry_wick_does_not_trigger_false_sl_hit(tmp_path
     eth_third = next(s for s in third if s.symbol == "ETH-USD")
     assert eth_third.action == "WAIT"
     assert any("STOP-LOSS HIT: ETH-USD" in m for m in fake_tg.messages)
+
+
+@pytest.mark.asyncio
+async def test_live_candle_endpoint_and_exit_suppresses_contradictory_trail(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    candles = _candles(_uptrend_with_pullbacks(62))
+    live_bar = Candle(
+        ts=candles[-1].ts + 60,
+        open=candles[-1].close,
+        high=candles[-1].close + 0.4,
+        low=candles[-1].close - 0.1,
+        close=candles[-1].close + 0.25,
+        volume=1700.0,
+    )
+
+    class _LiveFeed(_FakeFeed):
+        async def fetch_live_tick(self, yahoo_symbol: str, timeframe: str = "1m"):
+            return self.candles[-1]
+
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        telegram_bot_token="tok",
+        telegram_chat_id="chat",
+    )
+    fake_feed = _LiveFeed(candles + [live_bar])
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    with TestClient(app) as client:
+        scan_res = client.get("/api/scan?timeframe=1m")
+        assert scan_res.status_code == 200
+        btc = next(s for s in scan_res.json()["signals"] if s["symbol"] == "BTC-USD")
+        assert btc["chart_candles"][-1]["t"] == live_bar.ts
+
+        live_res = client.get("/api/live-candle?symbol=BTC-USD&timeframe=1m")
+        assert live_res.status_code == 200
+        assert live_res.json()["bar"]["t"] == live_bar.ts
+
+    # Open position marked EXIT must NOT emit contradictory ADJUST THE TRAIL in the same workflow
+    down_candles = _candles(_downtrend_with_pullbacks(63))
+    cur_px = down_candles[-1].close
+    pos = app.state.store.open_position(
+        symbol="ETH-USD",
+        side="BUY",
+        quantity=1.0,
+        entry_price=round(cur_px + 0.5, 2),
+        stop_loss=round(cur_px - 8.0, 2),
+        target_1=round(cur_px + 1.5, 2),
+        target_2=round(cur_px + 3.0, 2),
+        target_3=round(cur_px + 5.0, 2),
+    )
+    fake_feed.candles = down_candles
+    fake_tg.messages.clear()
+    await app.state.run_scan_cycle("5m")
+    assert any("EXIT THE TRADE: ETH-USD" in m or "REVERSAL ALERT: ETH-USD" in m for m in fake_tg.messages)
+    # Now even if price spikes above T1 for that already-flagged EXIT/REVERSAL position, trail milestone is suppressed
+    pos_hit_t1 = down_candles + [
+        Candle(ts=down_candles[-1].ts + 300, open=cur_px, high=cur_px + 2.2, low=cur_px - 0.2, close=cur_px + 2.0, volume=1500.0)
+    ]
+    fake_feed.candles = pos_hit_t1
+    fake_tg.messages.clear()
+    await app.state.run_scan_cycle("5m")
+    assert not any("ADJUST THE TRAIL: ETH-USD" in m for m in fake_tg.messages)
+    assert pos.id == app.state.store.state.open_positions[0].id

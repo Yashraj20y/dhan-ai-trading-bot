@@ -458,6 +458,104 @@ let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
 let activeHoverMeta = { pfx: "$", byTime: {} };
+let liveWs = null;
+let liveTickTimer = null;
+let liveCountdownTimer = null;
+let activeLiveKey = "";
+
+function stopLiveChartStream() {
+  if (liveWs) {
+    try { liveWs.close(); } catch (_) {}
+    liveWs = null;
+  }
+  if (liveTickTimer) {
+    clearInterval(liveTickTimer);
+    liveTickTimer = null;
+  }
+  if (liveCountdownTimer) {
+    clearInterval(liveCountdownTimer);
+    liveCountdownTimer = null;
+  }
+  activeLiveKey = "";
+}
+
+function applyLiveCandleTick(sig, bar, precision) {
+  if (!tvCandleSeries || !bar || selectedSymbol !== sig.symbol) return;
+  const t = Number(bar.t);
+  const candle = {
+    time: t,
+    open: Number(bar.o),
+    high: Number(bar.h),
+    low: Number(bar.l),
+    close: Number(bar.c),
+  };
+  tvCandleSeries.update(candle);
+  activeHoverMeta.byTime[t] = candle;
+  const pfx = ccy(sig.symbol);
+  sig.price = Number(candle.close.toFixed(precision));
+  const titleEl = document.getElementById("aiChartTitle");
+  if (titleEl) {
+    const stepSec = sig.timeframe === "1m" ? 60 : (sig.timeframe === "5m" ? 300 : (sig.timeframe === "15m" ? 900 : 3600));
+    const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
+    const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+    const ss = String(rem % 60).padStart(2, "0");
+    titleEl.textContent = `LIVE • ${sig.symbol} (${sig.timeframe}) — ${pfx}${fmt(sig.price)} | ${sig.market_regime} [${mm}:${ss}]`;
+  }
+}
+
+function startLiveChartStream(sig, precision) {
+  const key = `${sig.symbol}|${sig.timeframe}`;
+  if (activeLiveKey === key && (liveWs || liveTickTimer)) return;
+  stopLiveChartStream();
+  activeLiveKey = key;
+
+  const updateClockOnly = () => {
+    const titleEl = document.getElementById("aiChartTitle");
+    if (!titleEl || selectedSymbol !== sig.symbol) return;
+    const stepSec = sig.timeframe === "1m" ? 60 : (sig.timeframe === "5m" ? 300 : (sig.timeframe === "15m" ? 900 : 3600));
+    const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
+    const mm = String(Math.floor(rem / 60)).padStart(2, "0");
+    const ss = String(rem % 60).padStart(2, "0");
+    titleEl.textContent = `LIVE • ${sig.symbol} (${sig.timeframe}) — ${ccy(sig.symbol)}${fmt(sig.price)} | ${sig.market_regime} [${mm}:${ss}]`;
+  };
+  updateClockOnly();
+  liveCountdownTimer = setInterval(updateClockOnly, 1000);
+
+  const symU = sig.symbol.toUpperCase();
+  let wsPair = "";
+  if (symU.endsWith("-USD")) wsPair = `${symU.split("-")[0].toLowerCase()}usdt`;
+  else if (symU === "XAUUSD") wsPair = "paxgusdt";
+
+  if (wsPair && typeof WebSocket !== "undefined") {
+    try {
+      liveWs = new WebSocket(`wss://data-stream.binance.vision:9443/ws/${wsPair}@kline_${sig.timeframe}`);
+      liveWs.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (!msg || !msg.k) return;
+          const k = msg.k;
+          applyLiveCandleTick(sig, {
+            t: Math.floor(Number(k.t) / 1000),
+            o: k.o, h: k.h, l: k.l, c: k.c,
+          }, precision);
+        } catch (_) {}
+      };
+    } catch (_) {}
+  }
+
+  liveTickTimer = setInterval(async () => {
+    if (selectedSymbol !== sig.symbol) return;
+    if (liveWs && liveWs.readyState === WebSocket.OPEN) return;
+    try {
+      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(sig.timeframe)}`);
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (payload && payload.bar) {
+        applyLiveCandleTick(sig, payload.bar, payload.precision || precision);
+      }
+    } catch (_) {}
+  }, 1500);
+}
 
 function fitChart() {
   if (tvChart) tvChart.timeScale().fitContent();
@@ -535,6 +633,9 @@ function renderDeepAI() {
     }
 
     const prec = (s.dhan_segment === "FX" && s.price < 10) ? 4 : (s.dhan_segment === "FX" ? 3 : 2);
+    tvChart.applyOptions({
+      timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 4 },
+    });
     tvCandleSeries.applyOptions({
       priceFormat: { type: "price", precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
     });
@@ -585,6 +686,7 @@ function renderDeepAI() {
       lastChartKey = chartKey;
       tvChart.timeScale().fitContent();
     }
+    startLiveChartStream(s, prec);
   } else {
     if (tvContainer) tvContainer.style.display = "none";
     svg.style.display = "block";
@@ -906,7 +1008,7 @@ function restartAutoTimer() {
     timerId = null;
   }
   if (document.getElementById("autoRefresh").checked) {
-    const ms = tfEl.value === "1m" ? 10000 : 20000;
+    const ms = tfEl.value === "1m" ? 5000 : 10000;
     timerId = setInterval(scanMarket, ms);
   }
 }

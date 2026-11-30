@@ -193,10 +193,14 @@ def create_app(
                     }
                 )
 
-        def _is_trend_broken(side: str) -> bool:
+        def _is_trend_broken(side: str, entry_px: float | None = None) -> bool:
             if side == "BUY":
-                return fresh.action == "SELL" or fresh.market_regime == "Strong Downtrend"
-            return fresh.action == "BUY" or fresh.market_regime == "Strong Uptrend"
+                if fresh.action == "SELL":
+                    return True
+                return fresh.market_regime == "Strong Downtrend" and (entry_px is None or fresh.price <= entry_px)
+            if fresh.action == "BUY":
+                return True
+            return fresh.market_regime == "Strong Uptrend" and (entry_px is None or fresh.price >= entry_px)
 
         # If user has an open paper position for this symbol, check if it just hit SL/T3 or reversed.
         if open_pos is not None:
@@ -269,8 +273,8 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock when trend flips opposite (opposite signal, Strong Downtrend/Uptrend, EMA breakdown, or sharp live drop)
-            trend_broken = open_pos is None and _is_trend_broken(active.action)
+            # Unlock when trend flips opposite (opposite signal, Strong Downtrend/Uptrend below entry, or reversal)
+            trend_broken = open_pos is None and _is_trend_broken(active.action, active.entry_price)
 
             if sl_hit or t3_hit or trend_broken:
                 locked_signals.pop(key, None)
@@ -456,7 +460,7 @@ def create_app(
                 raise
             except Exception as exc:
                 logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(min(cfg.background_scan_sec, 10))
+            await asyncio.sleep(min(cfg.background_scan_sec, 2))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -546,17 +550,37 @@ def create_app(
                 sig = live_sig.model_copy(update={"reason": f"Early Live Entry: {live_sig.reason}"})
         prec = 4 if (item.dhan_segment == "FX" and live_bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
         sig.price = round(live_bar.close, prec)
-        # Anchor fresh signal entry right at live spot price when price has not already overrun T1
+        # Ensure the live forming candle is always present at the end of chart_candles
+        live_chart_bar = {
+            "t": live_bar.ts,
+            "o": round(live_bar.open, prec),
+            "h": round(live_bar.high, prec),
+            "l": round(live_bar.low, prec),
+            "c": round(live_bar.close, prec),
+        }
+        updated_candles = list(sig.chart_candles)
+        updated_closes = list(sig.chart_closes)
+        if not updated_candles or updated_candles[-1].get("t", 0) < live_bar.ts:
+            updated_candles = (updated_candles + [live_chart_bar])[-120:]
+            updated_closes = (updated_closes + [live_chart_bar["c"]])[-120:]
+        else:
+            updated_candles[-1] = live_chart_bar
+            if updated_closes:
+                updated_closes[-1] = live_chart_bar["c"]
+        sig = sig.model_copy(update={"chart_candles": updated_candles, "chart_closes": updated_closes})
+        # Anchor fresh signal entry right at live spot price while preserving full stop-loss distance (no micro-SL/T1)
         if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None and sig.price != sig.entry_price:
             is_buy = sig.action == "BUY"
+            orig_risk = abs(sig.entry_price - sig.stop_loss)
             still_valid = (live_bar.close > sig.stop_loss and (sig.target_1 is None or live_bar.close < sig.target_1)) if is_buy else (live_bar.close < sig.stop_loss and (sig.target_1 is None or live_bar.close > sig.target_1))
-            if still_valid:
-                risk = abs(sig.price - sig.stop_loss)
+            if still_valid and orig_risk > 0:
+                risk = max(abs(sig.price - sig.stop_loss), orig_risk * 0.75)
                 tp_mults = (0.9, 1.8, 2.7) if timeframe == "1m" else (1.0, 2.0, 3.0)
                 sign = 1 if is_buy else -1
                 sig = sig.model_copy(
                     update={
                         "entry_price": sig.price,
+                        "stop_loss": round(sig.price - sign * risk, prec),
                         "target_1": round(sig.price + sign * risk * tp_mults[0], prec),
                         "target_2": round(sig.price + sign * risk * tp_mults[1], prec),
                         "target_3": round(sig.price + sign * risk * tp_mults[2], prec),
@@ -638,7 +662,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "fast-entry-sync-v3",
+            "build": "live-chart-sync-v4",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -671,7 +695,17 @@ def create_app(
                 pending_alerts.clear()
                 for msg in alerts_to_send:
                     await tg.send_message(msg)
+                # Suppress contradictory ADJUST THE TRAIL alerts for open positions already flagged EXIT/REVERSAL
+                exited_symbols = {
+                    p.symbol
+                    for p in store.state.open_positions
+                    if (p.id, "EXIT") in reversal_warnings
+                    or (p.id, "BUY") in reversal_warnings
+                    or (p.id, "SELL") in reversal_warnings
+                }
                 for msg in milestone_events:
+                    if any(f": {sym}<" in msg for sym in exited_symbols):
+                        continue
                     await tg.send_message(msg)
                 for ct in closed_trades:
                     emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
@@ -754,6 +788,33 @@ def create_app(
             "background_scanner": cfg.enable_background_scanner,
             "scan_errors": app.state.last_scan_errors,
             "signals": [s.model_dump() for s in signals],
+        }
+
+    @app.get("/api/live-candle", dependencies=[Depends(_require_pin)])
+    async def get_live_candle(
+        symbol: str = Query(...),
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default="1m"),
+    ) -> dict[str, object]:
+        sym = symbol.strip().upper()
+        item = next((w for w in watchlist if w.symbol == sym), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not in watchlist.")
+        bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=timeframe)
+        if bar is None:
+            raise HTTPException(status_code=503, detail=f"Live tick unavailable for {sym}.")
+        prec = 4 if (item.dhan_segment == "FX" and bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+        return {
+            "symbol": item.symbol,
+            "timeframe": timeframe,
+            "ltp": round(bar.close, prec),
+            "precision": prec,
+            "bar": {
+                "t": bar.ts,
+                "o": round(bar.open, prec),
+                "h": round(bar.high, prec),
+                "l": round(bar.low, prec),
+                "c": round(bar.close, prec),
+            },
         }
 
     @app.get("/api/portfolio", dependencies=[Depends(_require_pin)])
