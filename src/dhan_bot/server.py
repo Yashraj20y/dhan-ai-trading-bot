@@ -243,7 +243,7 @@ def create_app(
 
     async def _run_background_loop() -> None:
         while True:
-            for bg_tf in ("15m", "5m"):
+            for bg_tf in ("15m", "5m", "1m"):
                 try:
                     await app.state.run_scan_cycle(bg_tf)
                 except asyncio.CancelledError:
@@ -301,6 +301,8 @@ def create_app(
                     timeframe=timeframe,
                 )
                 if len(candles) >= 53:
+                    if timeframe in ("5m", "15m", "1h"):
+                        htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
                     htf_bias = await _fetch_htf_bias(item, timeframe)
                     sig = analyze_symbol(
                         item.symbol,
@@ -321,6 +323,8 @@ def create_app(
         try:
             candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=timeframe)
             if len(candles) >= 53:
+                if timeframe in ("5m", "15m", "1h"):
+                    htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
                 htf_bias = await _fetch_htf_bias(item, timeframe)
                 sig = analyze_symbol(
                     item.symbol,
@@ -384,8 +388,15 @@ def create_app(
                 skey = (s.symbol, timeframe)
                 if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
                     notified_actions[skey] = s.action
-                    is_crypto = s.dhan_segment == "CRYPTO" or s.symbol.endswith("-USD")
-                    pfx = "$" if is_crypto else "Rs "
+                    su = s.symbol.upper()
+                    if s.dhan_segment == "CRYPTO" or su.endswith("-USD") or su in ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD"):
+                        pfx = "$"
+                    elif su == "USDJPY":
+                        pfx = "¥"
+                    elif su in ("USDCAD", "USDCHF"):
+                        pfx = ""
+                    else:
+                        pfx = "Rs "
                     icon = "🟢" if s.action == "BUY" else "🔴"
                     await tg.send_message(
                         f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>\n"

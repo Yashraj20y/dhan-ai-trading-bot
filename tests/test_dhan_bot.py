@@ -371,3 +371,39 @@ def test_gold_and_forex_watchlist_and_fx_precision() -> None:
     gold_sig = analyze_symbol("XAUUSD", "Gold (COMEX)", "15m", gold_candles, source="nse_public", dhan_segment="COMMODITY")
     assert gold_sig.dhan_segment == "COMMODITY"
     assert gold_sig.price > 3600.0
+
+
+@pytest.mark.asyncio
+async def test_telegram_alerts_fire_across_1m_5m_15m_timeframes(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    candles = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=p - 0.15,
+            high=p * 1.006,
+            low=p * 0.994,
+            close=p,
+            volume=1800.0 if i >= len(bull_prices) - 2 else 1000.0,
+        )
+        for i, p in enumerate(bull_prices)
+    ]
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(candles),  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    for tf in ("15m", "5m", "1m"):
+        await app.state.run_scan_cycle(tf)
+
+    assert any("(15m)" in m for m in fake_tg.messages)
+    assert any("(5m)" in m for m in fake_tg.messages)
+    assert any("(1m)" in m for m in fake_tg.messages)
