@@ -376,27 +376,26 @@ async function scanMarket(manual = false) {
     btn.textContent = "Scanning...";
   }
   try {
-    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}`);
-    const data = await res.json();
-
-    // Auto re-sync Telegram credentials from browser storage if Render container restarted
-    if (!data.telegram_configured && !tgSyncAttempted) {
+    // Sync Telegram credentials BEFORE scanning so fresh signals notify Telegram on the first scan
+    if (!tgSyncAttempted) {
       const savedTok = localStorage.getItem("dhan_tg_token") || "";
       const savedChat = localStorage.getItem("dhan_tg_chat_id") || "";
       if (savedTok && savedChat) {
         tgSyncAttempted = true;
-        apiFetch("/api/telegram/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ telegram_bot_token: savedTok, telegram_chat_id: savedChat, send_test: false })
-        }).then((r) => {
-          if (r.ok) {
-            data.telegram_configured = true;
-            renderStatus(data);
-          }
-        }).catch(() => {});
+        try {
+          await apiFetch("/api/telegram/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ telegram_bot_token: savedTok, telegram_chat_id: savedChat, send_test: false })
+          });
+        } catch (_) {
+          tgSyncAttempted = false;
+        }
       }
     }
+
+    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}`);
+    const data = await res.json();
 
     latestSignals = data.signals || [];
     renderSignals();
@@ -422,7 +421,7 @@ async function scanMarket(manual = false) {
 
 function renderStatus(data) {
   const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
-  const tgBadge = data.telegram_configured ? " | Telegram ON" : "";
+  const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${tgBadge}`
     : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${tgBadge}`;

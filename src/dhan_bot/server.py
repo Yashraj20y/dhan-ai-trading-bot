@@ -127,6 +127,7 @@ def create_app(
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     pending_alerts: list[str] = []
+    scan_lock = asyncio.Lock()
 
     def _apply_signal_lock(
         item: WatchlistItem,
@@ -550,65 +551,69 @@ def create_app(
         }
 
     async def run_scan_cycle(timeframe: str) -> list[ScanSignal]:
-        errors: list[str] = []
-        results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in watchlist])
-        signals = [sig for sig in results if sig is not None]
-        price_map = {s.symbol: s.price for s in signals}
-        closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
-        if closed_trades:
-            cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
-            for ct in closed_trades:
-                for lk in [k for k in locked_signals if k[0] == ct.symbol]:
-                    locked_signals.pop(lk, None)
-                    notified_actions[lk] = "WAIT"
-                if "Stop-Loss" in ct.reason:
-                    sl_cooldown[(ct.symbol, timeframe)] = (ct.side, time.time() + cd_sec)
-            _save_locks(locked_signals)
+        async with scan_lock:
+            errors: list[str] = []
+            results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in watchlist])
+            signals = [sig for sig in results if sig is not None]
+            price_map = {s.symbol: s.price for s in signals}
+            closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
+            if closed_trades:
+                cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
+                for ct in closed_trades:
+                    for lk in [k for k in locked_signals if k[0] == ct.symbol]:
+                        locked_signals.pop(lk, None)
+                        notified_actions[lk] = "WAIT"
+                    if "Stop-Loss" in ct.reason:
+                        sl_cooldown[(ct.symbol, timeframe)] = (ct.side, time.time() + cd_sec)
+                _save_locks(locked_signals)
 
-        # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
-        alerts_to_send = list(pending_alerts)
-        pending_alerts.clear()
-        if tg.is_configured:
-            for msg in alerts_to_send:
-                await tg.send_message(msg)
-            for msg in milestone_events:
-                await tg.send_message(msg)
-            for ct in closed_trades:
-                emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
-                await tg.send_message(
-                    f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
-                    f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
-                    f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
-                )
-            for s in signals:
-                skey = (s.symbol, timeframe)
-                if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
-                    notified_actions[skey] = s.action
-                    su = s.symbol.upper()
-                    if s.dhan_segment == "CRYPTO" or su.endswith("-USD") or su in ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD"):
-                        pfx = "$"
-                    elif su == "USDJPY":
-                        pfx = "¥"
-                    elif su in ("USDCAD", "USDCHF"):
-                        pfx = ""
-                    else:
-                        pfx = "Rs "
-                    icon = "🟢" if s.action == "BUY" else "🔴"
+            # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
+            if tg.is_configured:
+                alerts_to_send = list(pending_alerts)
+                pending_alerts.clear()
+                for msg in alerts_to_send:
+                    await tg.send_message(msg)
+                for msg in milestone_events:
+                    await tg.send_message(msg)
+                for ct in closed_trades:
+                    emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
                     await tg.send_message(
-                        f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>\n"
-                        f"Conf: <b>{s.confidence}%</b> | Regime: {s.market_regime}\n"
-                        f"Entry: <b>{pfx}{s.entry_price}</b> | LTP: {pfx}{s.price}\n"
-                        f"SL: {pfx}{s.stop_loss}\n"
-                        f"T1: {pfx}{s.target_1} | T2: {pfx}{s.target_2} | T3: {pfx}{s.target_3}\n"
-                        f"<i>{s.reason}</i>"
+                        f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
+                        f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
+                        f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
                     )
-                elif s.action == "WAIT":
-                    notified_actions[skey] = "WAIT"
+                for s in signals:
+                    skey = (s.symbol, timeframe)
+                    if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
+                        su = s.symbol.upper()
+                        if s.dhan_segment == "CRYPTO" or su.endswith("-USD") or su in ("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD"):
+                            pfx = "$"
+                        elif su == "USDJPY":
+                            pfx = "¥"
+                        elif su in ("USDCAD", "USDCHF"):
+                            pfx = ""
+                        else:
+                            pfx = "Rs "
+                        icon = "🟢" if s.action == "BUY" else "🔴"
+                        sent = await tg.send_message(
+                            f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>\n"
+                            f"Conf: <b>{s.confidence}%</b> | Regime: {s.market_regime}\n"
+                            f"Entry: <b>{pfx}{s.entry_price}</b> | LTP: {pfx}{s.price}\n"
+                            f"SL: {pfx}{s.stop_loss}\n"
+                            f"T1: {pfx}{s.target_1} | T2: {pfx}{s.target_2} | T3: {pfx}{s.target_3}\n"
+                            f"<i>{s.reason}</i>"
+                        )
+                        if sent:
+                            notified_actions[skey] = s.action
+                    elif s.action == "WAIT":
+                        notified_actions[skey] = "WAIT"
+            elif len(pending_alerts) > 20:
+                del pending_alerts[:-20]
 
-        signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
-        app.state.last_background_scan_ts = time.time()
-        app.state.last_scan_errors = errors
-        return signals
+            signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
+            app.state.last_background_scan_ts = time.time()
+            app.state.last_scan_errors = errors
+            return signals
 
     app.state.run_scan_cycle = run_scan_cycle
 
