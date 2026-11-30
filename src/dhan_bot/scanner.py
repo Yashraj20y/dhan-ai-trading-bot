@@ -309,7 +309,7 @@ def analyze_symbol(
     vols = [c.volume for c in candles[-21:-1] if c.volume > 0]
     avg_vol = (sum(vols) / len(vols)) if vols else 0.0
     volume_ratio = round((candles[-1].volume / avg_vol), 2) if avg_vol > 0 else 1.0
-    vwap = round(compute_vwap(candles[-30:]), 2)
+    vwap = compute_vwap(candles[-30:])
 
     bullish_cross = fast_prev <= slow_prev and fast_now > slow_now
     bearish_cross = fast_prev >= slow_prev and fast_now < slow_now
@@ -534,18 +534,19 @@ def analyze_symbol(
         hist_win_rate=hist_win_rate,
         hist_trades=hist_trades,
         ai_factors=ai_factors,
-        chart_closes=[round(v, prec) for v in closes[-40:]],
+        chart_closes=[round(v, prec) for v in closes[-120:]],
         chart_candles=[
             {
+                "t": c.ts,
                 "o": round(c.open, prec),
                 "h": round(c.high, prec),
                 "l": round(c.low, prec),
                 "c": round(c.close, prec),
             }
-            for c in candles[-40:]
+            for c in candles[-120:]
         ],
-        chart_ema_fast=[round(v, prec) for v in ema_fast[-40:]],
-        chart_ema_slow=[round(v, prec) for v in ema_slow[-40:]],
+        chart_ema_fast=[round(v, prec) for v in ema_fast[-120:]],
+        chart_ema_slow=[round(v, prec) for v in ema_slow[-120:]],
         reason=reason,
         dhan_security_id=dhan_security_id,
         dhan_segment=dhan_segment,

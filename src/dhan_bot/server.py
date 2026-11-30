@@ -123,27 +123,110 @@ def create_app(
         )
         tmp.replace(locks_file)
 
-    # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or opposite reversal.
+    # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or trend reversal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
+    sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     pending_alerts: list[str] = []
 
-    def _apply_signal_lock(item: WatchlistItem, timeframe: str, fresh: ScanSignal) -> ScanSignal:
+    def _apply_signal_lock(
+        item: WatchlistItem,
+        timeframe: str,
+        fresh: ScanSignal,
+        live_candle=None,
+    ) -> ScanSignal:
         key = (item.symbol, timeframe)
         active = locked_signals.get(key)
         open_pos = next((p for p in store.state.open_positions if p.symbol == item.symbol), None)
+        hi = max(fresh.price, live_candle.high) if live_candle is not None else fresh.price
+        lo = min(fresh.price, live_candle.low) if live_candle is not None else fresh.price
+        now_ts = time.time()
 
-        # If user has an open paper position for this symbol, keep scanner aligned with that active trade.
+        # Respect post-SL cooldown so we don't immediately re-lock a falling BUY right after SL hit
+        cd = sl_cooldown.get(key)
+        if cd is not None:
+            cd_side, until_ts = cd
+            if now_ts >= until_ts:
+                sl_cooldown.pop(key, None)
+            elif fresh.action == cd_side:
+                fresh = fresh.model_copy(
+                    update={
+                        "action": "WAIT",
+                        "confidence": 42,
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "target_1": None,
+                        "target_2": None,
+                        "target_3": None,
+                        "reason": f"Post-SL cooldown active ({cd_side}) — waiting for fresh trend confirmation",
+                    }
+                )
+
+        def _is_trend_broken(side: str) -> bool:
+            if side == "BUY":
+                live_drop = (
+                    live_candle is not None
+                    and live_candle.close < live_candle.open
+                    and fresh.price < fresh.ema_slow
+                    and fresh.price < fresh.vwap
+                )
+                return (
+                    fresh.action == "SELL"
+                    or fresh.market_regime == "Strong Downtrend"
+                    or (fresh.price < fresh.ema_slow and fresh.ema_fast < fresh.ema_slow and fresh.adx >= 18.0)
+                    or live_drop
+                )
+            live_jump = (
+                live_candle is not None
+                and live_candle.close > live_candle.open
+                and fresh.price > fresh.ema_slow
+                and fresh.price > fresh.vwap
+            )
+            return (
+                fresh.action == "BUY"
+                or fresh.market_regime == "Strong Uptrend"
+                or (fresh.price > fresh.ema_slow and fresh.ema_fast > fresh.ema_slow and fresh.adx >= 18.0)
+                or live_jump
+            )
+
+        # If user has an open paper position for this symbol, check if it just hit SL/T3 or reversed.
         if open_pos is not None:
-            if fresh.action in ("BUY", "SELL") and fresh.action != open_pos.side:
-                rkey = (open_pos.id, fresh.action)
+            open_sl_hit = (open_pos.side == "BUY" and lo <= open_pos.stop_loss) or (
+                open_pos.side == "SELL" and hi >= open_pos.stop_loss
+            )
+            open_t3_hit = (open_pos.side == "BUY" and hi >= open_pos.target_3) or (
+                open_pos.side == "SELL" and lo <= open_pos.target_3
+            )
+            if _is_trend_broken(open_pos.side):
+                rev_label = fresh.action if fresh.action in ("BUY", "SELL") else (
+                    "BEARISH" if open_pos.side == "BUY" else "BULLISH"
+                )
+                rkey = (open_pos.id, rev_label)
                 if rkey not in reversal_warnings:
                     reversal_warnings.add(rkey)
                     pending_alerts.append(
-                        f"⚠️ <b>REVERSAL ALERT: {item.symbol} ({timeframe})</b>\n"
+                        f"⚠️ <b>CHANGE / EXIT TRADE — REVERSAL ALERT: {item.symbol} ({timeframe})</b>\n"
                         f"Your open trade is <b>{open_pos.side}</b> @ {open_pos.entry_price}, "
-                        f"but market flipped to <b>{fresh.action}</b> ({fresh.confidence}%) at {fresh.price}.\n"
+                        f"but market is moving <b>{rev_label}</b> ({fresh.market_regime}) at {fresh.price}.\n"
                         f"Consider exiting or tightening SL ({open_pos.stop_loss})!"
                     )
+            if open_sl_hit or open_t3_hit:
+                locked_signals.pop(key, None)
+                _save_locks(locked_signals)
+                if open_sl_hit:
+                    cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
+                    sl_cooldown[key] = (open_pos.side, now_ts + cd_sec)
+                return fresh.model_copy(
+                    update={
+                        "action": "WAIT",
+                        "confidence": 40,
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "target_1": None,
+                        "target_2": None,
+                        "target_3": None,
+                        "reason": f"{open_pos.side} {'Stop-Loss' if open_sl_hit else 'Target 3'} reached — trade exiting",
+                    }
+                )
             if active is None or active.action != open_pos.side:
                 active = fresh.model_copy(
                     update={
@@ -161,23 +244,81 @@ def create_app(
                 _save_locks(locked_signals)
 
         if active is not None:
-            ltp = fresh.price
-            sl_hit = (active.action == "BUY" and active.stop_loss is not None and ltp <= active.stop_loss) or (
-                active.action == "SELL" and active.stop_loss is not None and ltp >= active.stop_loss
+            sl_hit = (active.action == "BUY" and active.stop_loss is not None and lo <= active.stop_loss) or (
+                active.action == "SELL" and active.stop_loss is not None and hi >= active.stop_loss
             )
-            t3_hit = (active.action == "BUY" and active.target_3 is not None and ltp >= active.target_3) or (
-                active.action == "SELL" and active.target_3 is not None and ltp <= active.target_3
+            t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
+                active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Do not flip an open user trade to opposite signal until SL/Target 3 hits or user closes it.
-            reversed_sig = (
-                open_pos is None
-                and fresh.action in ("BUY", "SELL")
-                and fresh.action != active.action
-            )
+            # Unlock when trend flips opposite (opposite signal, Strong Downtrend/Uptrend, EMA breakdown, or sharp live drop)
+            trend_broken = open_pos is None and _is_trend_broken(active.action)
 
-            if sl_hit or t3_hit or reversed_sig:
+            if sl_hit or t3_hit or trend_broken:
                 locked_signals.pop(key, None)
                 _save_locks(locked_signals)
+                if sl_hit:
+                    notified_actions[key] = "WAIT"
+                    cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
+                    sl_cooldown[key] = (active.action, now_ts + cd_sec)
+                    if open_pos is None:
+                        skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "SL")
+                        if skey_warn not in reversal_warnings:
+                            reversal_warnings.add(skey_warn)
+                            pending_alerts.append(
+                                f"🛑 <b>STOP-LOSS HIT: {item.symbol} ({timeframe})</b>\n"
+                                f"Signal <b>{active.action}</b> @ {active.entry_price} hit SL ({active.stop_loss}) "
+                                f"at LTP {fresh.price}. Wait before re-entry!"
+                            )
+                    if fresh.action == active.action:
+                        fresh = fresh.model_copy(
+                            update={
+                                "action": "WAIT",
+                                "confidence": 40,
+                                "entry_price": None,
+                                "stop_loss": None,
+                                "target_1": None,
+                                "target_2": None,
+                                "target_3": None,
+                                "reason": f"Stop-Loss Hit ({active.stop_loss}) — cooling down before re-entry",
+                            }
+                        )
+                elif trend_broken:
+                    notified_actions[key] = "WAIT"
+                    rev_dir = "BEARISH / SELL" if active.action == "BUY" else "BULLISH / BUY"
+                    skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", rev_dir)
+                    if skey_warn not in reversal_warnings:
+                        reversal_warnings.add(skey_warn)
+                        pending_alerts.append(
+                            f"⚠️ <b>CHANGE / EXIT TRADE — REVERSAL ALERT: {item.symbol} ({timeframe})</b>\n"
+                            f"Previous <b>{active.action}</b> @ {active.entry_price} is moving <b>{rev_dir}</b> "
+                            f"({fresh.market_regime}) at LTP {fresh.price}.\n"
+                            f"Protect capital / exit trade (SL was {active.stop_loss})!"
+                        )
+                    if fresh.action == active.action:
+                        fresh = fresh.model_copy(
+                            update={
+                                "action": "WAIT",
+                                "confidence": 42,
+                                "entry_price": None,
+                                "stop_loss": None,
+                                "target_1": None,
+                                "target_2": None,
+                                "target_3": None,
+                                "reason": f"Trend reversed ({fresh.market_regime}) — previous {active.action} cleared",
+                            }
+                        )
+                    fresh = fresh.model_copy(
+                        update={
+                            "action": "WAIT",
+                            "confidence": 42,
+                            "entry_price": None,
+                            "stop_loss": None,
+                            "target_1": None,
+                            "target_2": None,
+                            "target_3": None,
+                            "reason": f"Trend reversed ({fresh.market_regime}) — previous {active.action} cleared",
+                        }
+                    )
             else:
                 updated = active.model_copy(
                     update={
@@ -188,6 +329,7 @@ def create_app(
                         "vwap": fresh.vwap,
                         "volume_ratio": fresh.volume_ratio,
                         "candle_pattern": fresh.candle_pattern,
+                        "market_regime": fresh.market_regime,
                         "hist_win_rate": fresh.hist_win_rate,
                         "hist_trades": fresh.hist_trades,
                         "ema_fast": fresh.ema_fast,
@@ -289,9 +431,64 @@ def create_app(
     app.state.last_scan_errors = []
     app.state.htf_cache = htf_cache
 
+    def _finalize_scan(
+        item: WatchlistItem,
+        timeframe: str,
+        candles: list,
+        source: Literal["dhan", "nse_public"],
+        htf_bias: Literal["BULL", "BEAR", "NEUTRAL"] | None,
+    ) -> ScanSignal:
+        sig = analyze_symbol(
+            item.symbol,
+            item.display_name,
+            timeframe,
+            candles[:-1],
+            source=source,
+            dhan_security_id=item.dhan_security_id,
+            dhan_segment=item.dhan_segment,
+            htf_bias=htf_bias,
+        )
+        live_bar = candles[-1]
+        prec = 4 if (item.dhan_segment == "FX" and live_bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+        sig.price = round(live_bar.close, prec)
+        # Do not emit a fresh BUY/SELL if the currently forming candle is already moving hard against it
+        if sig.action == "BUY" and (
+            (sig.stop_loss is not None and live_bar.close <= sig.stop_loss)
+            or (live_bar.close < live_bar.open and live_bar.close < sig.ema_fast)
+        ):
+            sig = sig.model_copy(
+                update={
+                    "action": "WAIT",
+                    "confidence": 42,
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "target_1": None,
+                    "target_2": None,
+                    "target_3": None,
+                    "reason": "Live candle dropping below fast EMA/SL — BUY blocked until bounce confirms",
+                }
+            )
+        elif sig.action == "SELL" and (
+            (sig.stop_loss is not None and live_bar.close >= sig.stop_loss)
+            or (live_bar.close > live_bar.open and live_bar.close > sig.ema_fast)
+        ):
+            sig = sig.model_copy(
+                update={
+                    "action": "WAIT",
+                    "confidence": 42,
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "target_1": None,
+                    "target_2": None,
+                    "target_3": None,
+                    "reason": "Live candle rallying above fast EMA/SL — SELL blocked",
+                }
+            )
+        return _apply_signal_lock(item, timeframe, sig, live_candle=live_bar)
+
     async def _scan_item(item: WatchlistItem, timeframe: str, errors: list[str]) -> ScanSignal | None:
         # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
-        # and use candles[-1].close for live LTP + Unrealized PnL tracking.
+        # and use candles[-1] for live LTP, wick-SL detection, and counter-candle guard.
         if cfg.has_dhan_credentials and item.dhan_security_id:
             try:
                 candles = await dhan.fetch_intraday_candles(
@@ -304,19 +501,7 @@ def create_app(
                     if timeframe in ("5m", "15m", "1h"):
                         htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
                     htf_bias = await _fetch_htf_bias(item, timeframe)
-                    sig = analyze_symbol(
-                        item.symbol,
-                        item.display_name,
-                        timeframe,
-                        candles[:-1],
-                        source="dhan",
-                        dhan_security_id=item.dhan_security_id,
-                        dhan_segment=item.dhan_segment,
-                        htf_bias=htf_bias,
-                    )
-                    prec = 4 if (item.dhan_segment == "FX" and candles[-1].close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
-                    sig.price = round(candles[-1].close, prec)
-                    return _apply_signal_lock(item, timeframe, sig)
+                    return _finalize_scan(item, timeframe, candles, "dhan", htf_bias)
             except Exception as exc:
                 logger.warning("Dhan chart error for %s: %s", item.symbol, exc)
 
@@ -326,19 +511,7 @@ def create_app(
                 if timeframe in ("5m", "15m", "1h"):
                     htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
                 htf_bias = await _fetch_htf_bias(item, timeframe)
-                sig = analyze_symbol(
-                    item.symbol,
-                    item.display_name,
-                    timeframe,
-                    candles[:-1],
-                    source="nse_public",
-                    dhan_security_id=item.dhan_security_id,
-                    dhan_segment=item.dhan_segment,
-                    htf_bias=htf_bias,
-                )
-                prec = 4 if (item.dhan_segment == "FX" and candles[-1].close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
-                sig.price = round(candles[-1].close, prec)
-                return _apply_signal_lock(item, timeframe, sig)
+                return _finalize_scan(item, timeframe, candles, "nse_public", htf_bias)
             errors.append(f"{item.symbol}: insufficient bars ({len(candles)})")
         except Exception as exc:
             logger.warning("Scan failed for %s: %s", item.symbol, exc)
@@ -368,6 +541,15 @@ def create_app(
         signals = [sig for sig in results if sig is not None]
         price_map = {s.symbol: s.price for s in signals}
         closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
+        if closed_trades:
+            cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
+            for ct in closed_trades:
+                for lk in [k for k in locked_signals if k[0] == ct.symbol]:
+                    locked_signals.pop(lk, None)
+                    notified_actions[lk] = "WAIT"
+                if "Stop-Loss" in ct.reason:
+                    sl_cooldown[(ct.symbol, timeframe)] = (ct.side, time.time() + cd_sec)
+            _save_locks(locked_signals)
 
         # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
         alerts_to_send = list(pending_alerts)

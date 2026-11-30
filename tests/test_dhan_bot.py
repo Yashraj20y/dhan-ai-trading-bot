@@ -85,8 +85,8 @@ def test_analyze_symbol_buy_and_sell_targets_ordering() -> None:
     assert buy_sig.support_level < buy_sig.resistance_level
     assert buy_sig.vwap > 0
     assert len(buy_sig.ai_factors) >= 6
-    assert len(buy_sig.chart_closes) == 40
-    assert len(buy_sig.chart_candles) == 40
+    assert len(buy_sig.chart_closes) == 62
+    assert len(buy_sig.chart_candles) == 62
 
     sell_sig = analyze_symbol(
         "TCS", "TCS", "5m", _candles(_downtrend_with_pullbacks(62)), source="nse_public"
@@ -407,3 +407,63 @@ async def test_telegram_alerts_fire_across_1m_5m_15m_timeframes(tmp_path: Path) 
     assert any("(15m)" in m for m in fake_tg.messages)
     assert any("(5m)" in m for m in fake_tg.messages)
     assert any("(1m)" in m for m in fake_tg.messages)
+
+
+@pytest.mark.asyncio
+async def test_sl_hit_unlocks_signal_and_prevents_immediate_rebuy(tmp_path: Path) -> None:
+    bull_prices = _uptrend_with_pullbacks(63)
+    candles = [
+        Candle(
+            ts=1_700_000_000 + i * 300,
+            open=p - 0.15,
+            high=p * 1.006,
+            low=p * 0.994,
+            close=p,
+            volume=1800.0 if i >= len(bull_prices) - 2 else 1000.0,
+        )
+        for i, p in enumerate(bull_prices)
+    ]
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(candles)
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    first = await app.state.run_scan_cycle("15m")
+    eth_first = next(s for s in first if s.symbol == "ETH-USD")
+    assert eth_first.action == "BUY"
+    assert eth_first.stop_loss is not None
+    assert eth_first.chart_candles and "t" in eth_first.chart_candles[-1]
+
+    # Simulate a sharp live wick hitting SL and bouncing slightly above SL
+    sl_val = eth_first.stop_loss
+    wick_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=eth_first.price,
+        high=eth_first.price,
+        low=sl_val - 0.5,
+        close=sl_val + 0.2,
+        volume=2200.0,
+    )
+    fake_feed.candles = candles[:-1] + [wick_bar]
+    second = await app.state.run_scan_cycle("15m")
+    eth_second = next(s for s in second if s.symbol == "ETH-USD")
+    # Must NOT stay locked on BUY or immediately re-lock BUY after SL wick hit
+    assert eth_second.action == "WAIT"
+    assert any("STOP-LOSS HIT: ETH-USD" in m for m in fake_tg.messages)
+
+    # Interactive chart UI uses LightweightCharts + zoom controls
+    client = TestClient(app)
+    html = client.get("/").text
+    assert "lightweight-charts" in html
+    assert "zoomChart(" in html
+    assert "fitChart()" in html

@@ -6,7 +6,8 @@
   <meta name="theme-color" content="#0b1020" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>Dhan Market Scanner &amp; Trading Dashboard</title>
+  <title>Dhan Market Scanner &amp; AI Trading Intelligence</title>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
       --bg: #0b1020;
@@ -108,6 +109,12 @@
     .ai-stat .v { font-size: 14px; font-weight: 700; }
     .ai-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
     .ai-list li { margin-bottom: 4px; }
+    .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .chart-btns { display: flex; gap: 5px; align-items: center; }
+    .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+    .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; }
+    .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
+    .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
     tr.clickable:hover { background: rgba(76,141,255,0.08); }
   </style>
@@ -201,19 +208,29 @@
 
   <div class="panel" id="deepAiPanel">
     <div class="panel-head">
-      <h2>Deep AI Chart &amp; Trade Setup Analyzer <span class="muted" id="aiSubtitle">(Click any row below to inspect)</span></h2>
+      <h2>Live AI Chart &amp; Trading Intelligence <span class="muted" id="aiSubtitle">(Scroll/Pinch to Zoom &bull; Drag to Pan)</span></h2>
       <span class="muted" id="aiPatternBadge"></span>
     </div>
     <div class="ai-grid">
       <div class="ai-card">
-        <div class="panel-head" style="margin-bottom:6px;">
-          <strong id="aiChartTitle">Loading Deep AI Chart...</strong>
-          <span class="muted" id="aiHoverOhlc">Candles: OHLC | Blue: EMA9 | Amber: EMA21 | Dashed: SL / T1-T3</span>
+        <div class="chart-toolbar">
+          <div>
+            <strong id="aiChartTitle">Loading Interactive Chart...</strong>
+            <div class="muted" id="aiHoverOhlc" style="margin-top:2px;">Blue: EMA9 | Amber: EMA21 | Dashed: SL / Entry / T1-T3</div>
+          </div>
+          <div class="chart-btns">
+            <button class="btn-ghost" onclick="zoomChart(0.7)" title="Zoom In">Zoom +</button>
+            <button class="btn-ghost" onclick="zoomChart(1.35)" title="Zoom Out">Zoom -</button>
+            <button class="btn-ghost" onclick="fitChart()" title="Reset Zoom">Fit All</button>
+          </div>
         </div>
-        <svg id="aiSvg" viewBox="0 0 640 220" style="width:100%;height:220px;display:block;background:#090e1c;border-radius:8px;border:1px solid var(--border);"></svg>
+        <div class="chart-box">
+          <div id="aiTvChart" style="width:100%;height:100%;"></div>
+          <svg id="aiSvg" viewBox="0 0 640 370" style="width:100%;height:100%;display:none;background:#070b17;"></svg>
+        </div>
       </div>
       <div class="ai-card" id="aiDetails">
-        <div class="muted">Scanning market for Deep AI trade breakdown...</div>
+        <div class="muted">Scanning market for AI trade intelligence...</div>
       </div>
     </div>
   </div>
@@ -435,6 +452,27 @@ function selectSymbol(sym) {
   document.getElementById("deepAiPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
+let tvChart = null;
+let tvCandleSeries = null;
+let tvEma9Series = null;
+let tvEma21Series = null;
+let tvPriceLines = [];
+let lastChartKey = "";
+let activeHoverMeta = { pfx: "$", byTime: {} };
+
+function fitChart() {
+  if (tvChart) tvChart.timeScale().fitContent();
+}
+
+function zoomChart(factor) {
+  if (!tvChart) return;
+  const ts = tvChart.timeScale();
+  const r = ts.getVisibleLogicalRange();
+  if (!r) return;
+  const span = Math.max(10, Math.min(240, (r.to - r.from) * factor));
+  ts.setVisibleLogicalRange({ from: r.to - span, to: r.to });
+}
+
 function renderDeepAI() {
   if (!latestSignals.length) return;
   const s = latestSignals.find(x => x.symbol === selectedSymbol) || latestSignals[0];
@@ -444,88 +482,190 @@ function renderDeepAI() {
   document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
   document.getElementById("aiPatternBadge").textContent = `Pattern: ${s.candle_pattern} | Vol: ${s.volume_ratio}x | ADX: ${s.adx}`;
 
-  const candles = s.chart_candles && s.chart_candles.length
+  const rawCandles = s.chart_candles && s.chart_candles.length
     ? s.chart_candles
     : (s.chart_closes || [s.price]).map(v => ({ o: v, h: v, l: v, c: v }));
   const ema9 = s.chart_ema_fast || [];
   const ema21 = s.chart_ema_slow || [];
-  const allVals = candles.flatMap(k => [k.h, k.l]).concat(ema9, ema21);
-  if (s.stop_loss) allVals.push(s.stop_loss);
-  if (s.target_1) allVals.push(s.target_1);
-  if (s.target_3) allVals.push(s.target_3);
 
-  const minV = Math.min(...allVals);
-  const maxV = Math.max(...allVals);
-  const pad = Math.max((maxV - minV) * 0.08, s.price * 0.001);
-  const lo = minV - pad, hi = maxV + pad;
-  const W = 640, H = 220, ML = 14, MR = 86, MT = 14, MB = 14;
-  const PW = W - ML - MR, PH = H - MT - MB;
-  const n = candles.length;
-  const stepW = PW / Math.max(n, 1);
-  const bodyW = Math.max(3, Math.min(10, stepW * 0.62));
-  const xAt = (i, count = n) => ML + (count <= 1 ? PW / 2 : ((i + 0.5) / count) * PW);
-  const yAt = (v) => MT + PH - ((v - lo) / (hi - lo || 1)) * PH;
-  const pathOf = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
-
-  let levelsSvg = "";
-  const drawLevel = (val, label, color) => {
-    if (val === null || val === undefined) return;
-    const y = yAt(val).toFixed(1);
-    levelsSvg += `<line x1="${ML}" y1="${y}" x2="${W - MR}" y2="${y}" stroke="${color}" stroke-width="1" stroke-dasharray="4 4" />`;
-    levelsSvg += `<text x="${W - MR + 5}" y="${Number(y) + 3}" fill="${color}" font-size="10" font-weight="600">${label} ${fmt(val)}</text>`;
-  };
-  drawLevel(s.stop_loss, "SL", "#ea3943");
-  drawLevel(s.entry_price, "EN", "#93a3c8");
-  drawLevel(s.target_1, "T1", "#16c784");
-  drawLevel(s.target_2, "T2", "#16c784");
-  drawLevel(s.target_3, "T3", "#2ef2a4");
-
-  const candlesSvg = candles.map((k, i) => {
-    const cx = xAt(i, n);
-    const bull = k.c >= k.o;
-    const col = bull ? "#16c784" : "#ea3943";
-    const yH = yAt(k.h), yL = yAt(k.l);
-    const yTop = yAt(Math.max(k.o, k.c));
-    const yBot = yAt(Math.min(k.o, k.c));
-    const bh = Math.max(1.8, yBot - yTop);
-    return `
-      <line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1.2" />
-      <rect x="${(cx - bodyW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" rx="1" />
-    `;
-  }).join("");
-
+  const tvContainer = document.getElementById("aiTvChart");
   const svg = document.getElementById("aiSvg");
-  svg.innerHTML = `
-    ${levelsSvg}
-    ${candlesSvg}
-    ${ema21.length ? `<path d="${pathOf(ema21)}" fill="none" stroke="#f5b942" stroke-width="1.4" opacity="0.9" />` : ""}
-    ${ema9.length ? `<path d="${pathOf(ema9)}" fill="none" stroke="#4c8dff" stroke-width="1.5" />` : ""}
-    <line id="aiCrossX" x1="0" y1="${MT}" x2="0" y2="${H - MB}" stroke="#93a3c8" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
-  `;
 
-  svg.onmousemove = (ev) => {
-    const rect = svg.getBoundingClientRect();
-    const sx = ((ev.clientX - rect.left) / rect.width) * W;
-    const idx = Math.max(0, Math.min(n - 1, Math.floor(((sx - ML) / PW) * n)));
-    const k = candles[idx];
-    const cx = xAt(idx, n);
-    const cross = document.getElementById("aiCrossX");
-    if (cross) {
-      cross.setAttribute("x1", cx.toFixed(1));
-      cross.setAttribute("x2", cx.toFixed(1));
-      cross.setAttribute("visibility", "visible");
+  if (typeof LightweightCharts !== "undefined" && tvContainer) {
+    tvContainer.style.display = "block";
+    svg.style.display = "none";
+    if (!tvChart) {
+      tvChart = LightweightCharts.createChart(tvContainer, {
+        width: tvContainer.clientWidth || 640,
+        height: tvContainer.clientHeight || 370,
+        layout: { background: { color: "#070b17" }, textColor: "#93a3c8" },
+        grid: {
+          vertLines: { color: "rgba(39, 52, 90, 0.35)" },
+          horzLines: { color: "rgba(39, 52, 90, 0.35)" },
+        },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: { borderColor: "#27345a" },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: false, rightOffset: 4 },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+      });
+      tvCandleSeries = tvChart.addCandlestickSeries({
+        upColor: "#16c784", downColor: "#ea3943",
+        borderUpColor: "#16c784", borderDownColor: "#ea3943",
+        wickUpColor: "#16c784", wickDownColor: "#ea3943",
+      });
+      tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      tvChart.subscribeCrosshairMove((param) => {
+        const hoverEl = document.getElementById("aiHoverOhlc");
+        if (!hoverEl) return;
+        const bar = param && param.time ? activeHoverMeta.byTime[param.time] : null;
+        if (bar) {
+          hoverEl.textContent = `O: ${activeHoverMeta.pfx}${fmt(bar.open)} | H: ${activeHoverMeta.pfx}${fmt(bar.high)} | L: ${activeHoverMeta.pfx}${fmt(bar.low)} | C: ${activeHoverMeta.pfx}${fmt(bar.close)}`;
+        } else {
+          hoverEl.textContent = "Scroll/Pinch to Zoom • Drag to Pan • Blue: EMA9 | Amber: EMA21";
+        }
+      });
+      if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(() => {
+          if (tvChart && tvContainer.clientWidth > 0) {
+            tvChart.applyOptions({ width: tvContainer.clientWidth, height: tvContainer.clientHeight || 370 });
+          }
+        }).observe(tvContainer);
+      }
     }
-    const hoverEl = document.getElementById("aiHoverOhlc");
-    if (hoverEl && k) {
-      hoverEl.textContent = `O: ${pfx}${fmt(k.o)} | H: ${pfx}${fmt(k.h)} | L: ${pfx}${fmt(k.l)} | C: ${pfx}${fmt(k.c)}`;
+
+    const prec = (s.dhan_segment === "FX" && s.price < 10) ? 4 : (s.dhan_segment === "FX" ? 3 : 2);
+    tvCandleSeries.applyOptions({
+      priceFormat: { type: "price", precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+    });
+
+    const stepSec = s.timeframe === "1m" ? 60 : (s.timeframe === "5m" ? 300 : (s.timeframe === "15m" ? 900 : 3600));
+    const fallbackStart = Math.floor(Date.now() / 1000) - rawCandles.length * stepSec;
+    let prevT = 0;
+    const tvCandles = [];
+    const tvEma9 = [];
+    const tvEma21 = [];
+    const byTime = {};
+    rawCandles.forEach((k, i) => {
+      const baseT = k.t ? Number(k.t) : (fallbackStart + i * stepSec);
+      const t = baseT > prevT ? baseT : prevT + 1;
+      prevT = t;
+      const bar = { time: t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c) };
+      tvCandles.push(bar);
+      byTime[t] = bar;
+      if (i < ema9.length && ema9[i] !== null && ema9[i] !== undefined) tvEma9.push({ time: t, value: Number(ema9[i]) });
+      if (i < ema21.length && ema21[i] !== null && ema21[i] !== undefined) tvEma21.push({ time: t, value: Number(ema21[i]) });
+    });
+
+    activeHoverMeta = { pfx, byTime };
+    tvCandleSeries.setData(tvCandles);
+    tvEma9Series.setData(tvEma9);
+    tvEma21Series.setData(tvEma21);
+
+    tvPriceLines.forEach(pl => tvCandleSeries.removePriceLine(pl));
+    tvPriceLines = [];
+    const addLvl = (val, title, color, style = LightweightCharts.LineStyle.Dashed) => {
+      if (val === null || val === undefined) return;
+      tvPriceLines.push(tvCandleSeries.createPriceLine({
+        price: Number(val), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title,
+      }));
+    };
+    addLvl(s.stop_loss, "SL", "#ea3943");
+    addLvl(s.entry_price, "ENTRY", "#93a3c8");
+    addLvl(s.target_1, "T1", "#16c784");
+    addLvl(s.target_2, "T2", "#16c784");
+    addLvl(s.target_3, "T3", "#2ef2a4");
+    if (s.action === "WAIT") {
+      addLvl(s.support_level, "SUP", "#38bdf8", LightweightCharts.LineStyle.Dotted);
+      addLvl(s.resistance_level, "RES", "#f59e0b", LightweightCharts.LineStyle.Dotted);
     }
-  };
-  svg.onmouseleave = () => {
-    const cross = document.getElementById("aiCrossX");
-    if (cross) cross.setAttribute("visibility", "hidden");
-    const hoverEl = document.getElementById("aiHoverOhlc");
-    if (hoverEl) hoverEl.textContent = "Hover chart for OHLC | Blue: EMA9 | Amber: EMA21 | Dashed: SL / T1-T3";
-  };
+
+    const chartKey = `${s.symbol}|${s.timeframe}`;
+    if (chartKey !== lastChartKey) {
+      lastChartKey = chartKey;
+      tvChart.timeScale().fitContent();
+    }
+  } else {
+    if (tvContainer) tvContainer.style.display = "none";
+    svg.style.display = "block";
+    const candles = rawCandles;
+    const allVals = candles.flatMap(k => [k.h, k.l]).concat(ema9, ema21);
+    if (s.stop_loss) allVals.push(s.stop_loss);
+    if (s.target_1) allVals.push(s.target_1);
+    if (s.target_3) allVals.push(s.target_3);
+
+    const minV = Math.min(...allVals);
+    const maxV = Math.max(...allVals);
+    const pad = Math.max((maxV - minV) * 0.08, s.price * 0.001);
+    const lo = minV - pad, hi = maxV + pad;
+    const W = 640, H = 370, ML = 14, MR = 86, MT = 14, MB = 14;
+    const PW = W - ML - MR, PH = H - MT - MB;
+    const n = candles.length;
+    const stepW = PW / Math.max(n, 1);
+    const bodyW = Math.max(2, Math.min(8, stepW * 0.62));
+    const xAt = (i, count = n) => ML + (count <= 1 ? PW / 2 : ((i + 0.5) / count) * PW);
+    const yAt = (v) => MT + PH - ((v - lo) / (hi - lo || 1)) * PH;
+    const pathOf = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+
+    let levelsSvg = "";
+    const drawLevel = (val, label, color) => {
+      if (val === null || val === undefined) return;
+      const y = yAt(val).toFixed(1);
+      levelsSvg += `<line x1="${ML}" y1="${y}" x2="${W - MR}" y2="${y}" stroke="${color}" stroke-width="1" stroke-dasharray="4 4" />`;
+      levelsSvg += `<text x="${W - MR + 5}" y="${Number(y) + 3}" fill="${color}" font-size="10" font-weight="600">${label} ${fmt(val)}</text>`;
+    };
+    drawLevel(s.stop_loss, "SL", "#ea3943");
+    drawLevel(s.entry_price, "EN", "#93a3c8");
+    drawLevel(s.target_1, "T1", "#16c784");
+    drawLevel(s.target_2, "T2", "#16c784");
+    drawLevel(s.target_3, "T3", "#2ef2a4");
+
+    const candlesSvg = candles.map((k, i) => {
+      const cx = xAt(i, n);
+      const bull = k.c >= k.o;
+      const col = bull ? "#16c784" : "#ea3943";
+      const yH = yAt(k.h), yL = yAt(k.l);
+      const yTop = yAt(Math.max(k.o, k.c));
+      const yBot = yAt(Math.min(k.o, k.c));
+      const bh = Math.max(1.8, yBot - yTop);
+      return `
+        <line x1="${cx.toFixed(1)}" y1="${yH.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yL.toFixed(1)}" stroke="${col}" stroke-width="1.2" />
+        <rect x="${(cx - bodyW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${bodyW.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" rx="1" />
+      `;
+    }).join("");
+
+    svg.innerHTML = `
+      ${levelsSvg}
+      ${candlesSvg}
+      ${ema21.length ? `<path d="${pathOf(ema21)}" fill="none" stroke="#f5b942" stroke-width="1.4" opacity="0.9" />` : ""}
+      ${ema9.length ? `<path d="${pathOf(ema9)}" fill="none" stroke="#4c8dff" stroke-width="1.5" />` : ""}
+      <line id="aiCrossX" x1="0" y1="${MT}" x2="0" y2="${H - MB}" stroke="#93a3c8" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
+    `;
+    svg.onmousemove = (ev) => {
+      const rect = svg.getBoundingClientRect();
+      const sx = ((ev.clientX - rect.left) / rect.width) * W;
+      const idx = Math.max(0, Math.min(n - 1, Math.floor(((sx - ML) / PW) * n)));
+      const k = candles[idx];
+      const cx = xAt(idx, n);
+      const cross = document.getElementById("aiCrossX");
+      if (cross) {
+        cross.setAttribute("x1", cx.toFixed(1));
+        cross.setAttribute("x2", cx.toFixed(1));
+        cross.setAttribute("visibility", "visible");
+      }
+      const hoverEl = document.getElementById("aiHoverOhlc");
+      if (hoverEl && k) {
+        hoverEl.textContent = `O: ${pfx}${fmt(k.o)} | H: ${pfx}${fmt(k.h)} | L: ${pfx}${fmt(k.l)} | C: ${pfx}${fmt(k.c)}`;
+      }
+    };
+    svg.onmouseleave = () => {
+      const cross = document.getElementById("aiCrossX");
+      if (cross) cross.setAttribute("visibility", "hidden");
+      const hoverEl = document.getElementById("aiHoverOhlc");
+      if (hoverEl) hoverEl.textContent = "Hover chart for OHLC | Blue: EMA9 | Amber: EMA21 | Dashed: SL / T1-T3";
+    };
+  }
 
   const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss)}` : "&mdash;";
   const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price)}` : "&mdash;";
@@ -533,16 +673,18 @@ function renderDeepAI() {
   const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2)}` : "&mdash;";
   const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3)}` : "&mdash;";
   const wrTxt = s.hist_trades > 0 ? `${s.hist_win_rate}% (${s.hist_trades}t)` : "N/A";
+  const barCol = s.action === "BUY" ? "var(--green)" : (s.action === "SELL" ? "var(--red)" : "var(--amber)");
   const factorsHtml = (s.ai_factors || []).map(f => `<li>${f}</li>`).join("");
   const actionBtn = s.action === "WAIT"
     ? `<span class="muted">Waiting for high-confluence setup</span>`
     : `<button class="${s.action === "SELL" ? "btn-sell" : "btn-buy"}" onclick="placeTrade('${s.symbol}','${s.action}')">Execute Paper ${s.action}</button>`;
 
   document.getElementById("aiDetails").innerHTML = `
-    <div class="panel-head" style="margin-bottom:8px;">
+    <div class="panel-head" style="margin-bottom:4px;">
       <div><span class="badge badge-${s.action}">${s.action}</span> <strong style="margin-left:6px;">AI Score: ${s.confidence}%</strong> <span class="muted" style="margin-left:6px;">WinRate: ${wrTxt}</span></div>
       ${actionBtn}
     </div>
+    <div class="conf-bar"><div class="conf-fill" style="width:${s.confidence}%;background:${barCol};"></div></div>
     <div class="ai-metrics">
       <div class="ai-stat"><div class="k">Entry Zone</div><div class="v">${enTxt}</div></div>
       <div class="ai-stat"><div class="k">Stop-Loss</div><div class="v neg">${slTxt}</div></div>
@@ -550,6 +692,9 @@ function renderDeepAI() {
       <div class="ai-stat"><div class="k">Target 1 (1:1)</div><div class="v pos">${t1Txt}</div></div>
       <div class="ai-stat"><div class="k">Target 2 (1:2)</div><div class="v pos">${t2Txt}</div></div>
       <div class="ai-stat"><div class="k">Target 3 (1:3)</div><div class="v pos">${t3Txt}</div></div>
+      <div class="ai-stat"><div class="k">Support</div><div class="v">${pfx}${fmt(s.support_level)}</div></div>
+      <div class="ai-stat"><div class="k">Resistance</div><div class="v">${pfx}${fmt(s.resistance_level)}</div></div>
+      <div class="ai-stat"><div class="k">RSI / ADX</div><div class="v">${s.rsi} / ${s.adx}</div></div>
     </div>
     <ul class="ai-list">${factorsHtml}</ul>
   `;
