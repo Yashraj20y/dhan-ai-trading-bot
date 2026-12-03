@@ -762,3 +762,102 @@ async def test_live_candle_endpoint_and_exit_suppresses_contradictory_trail(tmp_
     await app.state.run_scan_cycle("5m")
     assert not any("ADJUST THE TRAIL: ETH-USD" in m for m in fake_tg.messages)
     assert pos.id == app.state.store.state.open_positions[0].id
+
+
+def test_yahoo_candle_bucketing_merges_off_grid_spot_ticks() -> None:
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    # Simulate Yahoo 5m response where the active 09:05:00 bucket is followed by an off-grid 09:09:02 flat spot tick
+    base_ts = 1_700_000_100  # divisible by 300
+    raw = [
+        Candle(ts=base_ts - 300, open=3640.0, high=3642.0, low=3638.5, close=3641.2, volume=100.0),
+        Candle(ts=base_ts, open=3641.2, high=3649.3, low=3641.0, close=3645.3, volume=150.0),
+        Candle(ts=base_ts + 242, open=3647.9, high=3647.9, low=3647.9, close=3647.9, volume=0.0),
+        Candle(ts=base_ts + 265, open=3650.1, high=3650.1, low=3650.1, close=3650.1, volume=0.0),
+    ]
+    merged = PublicNSEFeed._bucket_candles(raw, "5m")
+    assert len(merged) == 2
+    assert merged[0].ts == base_ts - 300
+    assert merged[1].ts == base_ts
+    assert merged[1].open == 3641.2
+    assert merged[1].high == 3650.1
+    assert merged[1].low == 3641.0
+    assert merged[1].close == 3650.1
+    assert merged[1].volume == 150.0
+
+
+@pytest.mark.asyncio
+async def test_locked_entry_price_does_not_shift_on_regime_flicker(tmp_path: Path) -> None:
+    # Start in an uptrend to lock BUY @ live spot, then feed a minor dip while regime flickers Strong Downtrend
+    # (well above SL and without an opposite SELL signal): entry_price must remain locked and unchanged.
+    candles = _candles(_uptrend_with_pullbacks(63))
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+    )
+    fake_feed = _FakeFeed(candles)
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    first = await app.state.run_scan_cycle("5m")
+    eth_first = next(s for s in first if s.symbol == "ETH-USD")
+    assert eth_first.action == "BUY"
+    assert eth_first.entry_price is not None and eth_first.stop_loss is not None
+    locked_entry = eth_first.entry_price
+    fake_tg.messages.clear()
+
+    # Create a bearish-regime candle array whose close is slightly below locked_entry but still well above SL,
+    # and does NOT emit a SELL signal (e.g. mild dip below entry).
+    sl_val = eth_first.stop_loss
+    mid_dip = round((locked_entry + sl_val) / 2.0, 2)
+    dip_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=locked_entry,
+        high=locked_entry + 0.1,
+        low=mid_dip - 0.05,
+        close=mid_dip,
+        volume=1100.0,
+    )
+    fake_feed.candles = candles[:-1] + [dip_bar]
+    second = await app.state.run_scan_cycle("5m")
+    eth_second = next(s for s in second if s.symbol == "ETH-USD")
+    assert eth_second.action == "BUY"
+    assert eth_second.entry_price == locked_entry
+    assert not any("CHANGE: ETH-USD" in m or "EXIT THE TRADE: ETH-USD" in m for m in fake_tg.messages)
+
+    # Even if price bounces above entry afterwards, entry_price must NOT re-anchor to the new price
+    bounce_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=locked_entry,
+        high=locked_entry + 0.6,
+        low=mid_dip,
+        close=locked_entry + 0.5,
+        volume=1400.0,
+    )
+    fake_feed.candles = candles[:-1] + [bounce_bar]
+    third = await app.state.run_scan_cycle("5m")
+    eth_third = next(s for s in third if s.symbol == "ETH-USD")
+    assert eth_third.action == "BUY"
+    assert eth_third.entry_price == locked_entry
+
+
+def test_spot_gold_basis_alignment_shifts_futures_to_spot_mid() -> None:
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    candles = _candles([3625.0, 3628.0, 3629.72])
+    aligned = PublicNSEFeed._apply_basis(candles, 3633.24)
+    assert aligned[-1].close == 3633.24
+    assert aligned[0].close == pytest.approx(3628.52, abs=0.02)
+
+    # Outlier > 5% must be ignored safely
+    ignored = PublicNSEFeed._apply_basis(candles, 5943.7)
+    assert ignored[-1].close == 3629.72
+
+

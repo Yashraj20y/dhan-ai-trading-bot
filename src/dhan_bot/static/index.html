@@ -457,7 +457,7 @@ let tvEma9Series = null;
 let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
-let activeHoverMeta = { pfx: "$", byTime: {} };
+let activeHoverMeta = { pfx: "$", byTime: {}, prevEma9: null, prevEma21: null, lastEma9: null, lastEma21: null };
 let lastSeriesTime = 0;
 let liveBarCache = {};
 let liveWs = null;
@@ -489,17 +489,38 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   if (!tvCandleSeries || !bar || selectedSymbol !== symbol) return;
   const sig = getSelectedSig();
   if (!sig || sig.symbol !== symbol || sig.timeframe !== timeframe) return;
-  const t = Number(bar.t);
+  const rawT = Number(bar.t);
+  const stepSec = timeframe === "1m" ? 60 : (timeframe === "5m" ? 300 : (timeframe === "15m" ? 900 : 3600));
+  const t = rawT ? Math.floor(rawT / stepSec) * stepSec : 0;
   if (!t || t < lastSeriesTime) return;
+  const prevBar = activeHoverMeta.byTime[t];
+  const openPx = prevBar ? Number(prevBar.open) : Number(bar.o);
+  const closePx = Number(bar.c);
   const candle = {
     time: t,
-    open: Number(bar.o),
-    high: Number(bar.h),
-    low: Number(bar.l),
-    close: Number(bar.c),
+    open: openPx,
+    high: prevBar ? Math.max(Number(prevBar.high), Number(bar.h), closePx) : Math.max(Number(bar.h), openPx, closePx),
+    low: prevBar ? Math.min(Number(prevBar.low), Number(bar.l), closePx) : Math.min(Number(bar.l), openPx, closePx),
+    close: closePx,
   };
   try {
+    if (t > lastSeriesTime && activeHoverMeta.lastEma9 !== null) {
+      activeHoverMeta.prevEma9 = activeHoverMeta.lastEma9;
+    }
+    if (t > lastSeriesTime && activeHoverMeta.lastEma21 !== null) {
+      activeHoverMeta.prevEma21 = activeHoverMeta.lastEma21;
+    }
     tvCandleSeries.update(candle);
+    if (tvEma9Series && activeHoverMeta.prevEma9 !== null) {
+      const e9 = closePx * (2 / 10) + activeHoverMeta.prevEma9 * (1 - 2 / 10);
+      activeHoverMeta.lastEma9 = e9;
+      tvEma9Series.update({ time: t, value: e9 });
+    }
+    if (tvEma21Series && activeHoverMeta.prevEma21 !== null) {
+      const e21 = closePx * (2 / 22) + activeHoverMeta.prevEma21 * (1 - 2 / 22);
+      activeHoverMeta.lastEma21 = e21;
+      tvEma21Series.update({ time: t, value: e21 });
+    }
     lastSeriesTime = Math.max(lastSeriesTime, t);
     liveBarCache[`${symbol}|${timeframe}`] = candle;
     activeHoverMeta.byTime[t] = candle;
@@ -510,7 +531,6 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   sig.price = Number(candle.close.toFixed(precision));
   const titleEl = document.getElementById("aiChartTitle");
   if (titleEl) {
-    const stepSec = sig.timeframe === "1m" ? 60 : (sig.timeframe === "5m" ? 300 : (sig.timeframe === "15m" ? 900 : 3600));
     const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
     const ss = String(rem % 60).padStart(2, "0");
@@ -615,9 +635,24 @@ function renderDeepAI() {
           vertLines: { color: "rgba(39, 52, 90, 0.35)" },
           horzLines: { color: "rgba(39, 52, 90, 0.35)" },
         },
+        localization: {
+          timeFormatter: (ts) => {
+            const d = new Date(Number(ts) * 1000);
+            return d.toLocaleString([], { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+          },
+        },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
         rightPriceScale: { borderColor: "#27345a" },
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: false, rightOffset: 4 },
+        timeScale: {
+          borderColor: "#27345a",
+          timeVisible: true,
+          secondsVisible: false,
+          rightOffset: 4,
+          tickMarkFormatter: (ts) => {
+            const d = new Date(Number(ts) * 1000);
+            return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+          },
+        },
         handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
         handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
       });
@@ -654,27 +689,41 @@ function renderDeepAI() {
 
     const stepSec = s.timeframe === "1m" ? 60 : (s.timeframe === "5m" ? 300 : (s.timeframe === "15m" ? 900 : 3600));
     const fallbackStart = Math.floor(Date.now() / 1000) - rawCandles.length * stepSec;
-    let prevT = 0;
     const tvCandles = [];
     const tvEma9 = [];
     const tvEma21 = [];
     const byTime = {};
     rawCandles.forEach((k, i) => {
-      const baseT = k.t ? Number(k.t) : (fallbackStart + i * stepSec);
-      const t = baseT > prevT ? baseT : prevT + 1;
-      prevT = t;
-      const bar = { time: t, open: Number(k.o), high: Number(k.h), low: Number(k.l), close: Number(k.c) };
-      tvCandles.push(bar);
-      byTime[t] = bar;
-      if (i < ema9.length && ema9[i] !== null && ema9[i] !== undefined) tvEma9.push({ time: t, value: Number(ema9[i]) });
-      if (i < ema21.length && ema21[i] !== null && ema21[i] !== undefined) tvEma21.push({ time: t, value: Number(ema21[i]) });
+      const rawT = k.t ? Number(k.t) : (fallbackStart + i * stepSec);
+      const t = Math.floor(rawT / stepSec) * stepSec;
+      const o = Number(k.o), c = Number(k.c);
+      const h = Math.max(Number(k.h), o, c), l = Math.min(Number(k.l), o, c);
+      if (tvCandles.length && tvCandles[tvCandles.length - 1].time === t) {
+        const prev = tvCandles[tvCandles.length - 1];
+        prev.high = Math.max(prev.high, h);
+        prev.low = Math.min(prev.low, l);
+        prev.close = c;
+        byTime[t] = prev;
+        if (i < ema9.length && ema9[i] !== null && ema9[i] !== undefined && tvEma9.length) {
+          tvEma9[tvEma9.length - 1].value = Number(ema9[i]);
+        }
+        if (i < ema21.length && ema21[i] !== null && ema21[i] !== undefined && tvEma21.length) {
+          tvEma21[tvEma21.length - 1].value = Number(ema21[i]);
+        }
+      } else if (!tvCandles.length || t > tvCandles[tvCandles.length - 1].time) {
+        const bar = { time: t, open: o, high: h, low: l, close: c };
+        tvCandles.push(bar);
+        byTime[t] = bar;
+        if (i < ema9.length && ema9[i] !== null && ema9[i] !== undefined) tvEma9.push({ time: t, value: Number(ema9[i]) });
+        if (i < ema21.length && ema21[i] !== null && ema21[i] !== undefined) tvEma21.push({ time: t, value: Number(ema21[i]) });
+      }
     });
 
     const cachedLive = liveBarCache[`${s.symbol}|${s.timeframe}`];
     if (cachedLive && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
       const last = tvCandles[tvCandles.length - 1];
-      last.high = Math.max(last.high, cachedLive.high);
-      last.low = Math.min(last.low, cachedLive.low);
+      last.high = Math.max(last.high, cachedLive.high, cachedLive.close);
+      last.low = Math.min(last.low, cachedLive.low, cachedLive.close);
       last.close = cachedLive.close;
       byTime[last.time] = last;
     } else if (cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
@@ -683,7 +732,11 @@ function renderDeepAI() {
     }
 
     lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
-    activeHoverMeta = { pfx, byTime };
+    const prevEma9 = tvEma9.length >= 2 ? tvEma9[tvEma9.length - 2].value : (tvEma9.length ? tvEma9[0].value : null);
+    const prevEma21 = tvEma21.length >= 2 ? tvEma21[tvEma21.length - 2].value : (tvEma21.length ? tvEma21[0].value : null);
+    const lastEma9 = tvEma9.length ? tvEma9[tvEma9.length - 1].value : null;
+    const lastEma21 = tvEma21.length ? tvEma21[tvEma21.length - 1].value : null;
+    activeHoverMeta = { pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
     tvCandleSeries.setData(tvCandles);
     tvEma9Series.setData(tvEma9);
     tvEma21Series.setData(tvEma21);
@@ -1054,6 +1107,12 @@ tfEl.addEventListener("change", () => {
   scanMarket();
 });
 document.getElementById("autoRefresh").addEventListener("change", restartAutoTimer);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) {
+    scanMarket();
+    restartAutoTimer();
+  }
+});
 
 scanMarket();
 restartAutoTimer();

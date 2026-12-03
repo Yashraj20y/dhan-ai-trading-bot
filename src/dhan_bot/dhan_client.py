@@ -58,6 +58,13 @@ _YAHOO_RANGE_MAP = {
     "1h": "1mo",
 }
 
+_TIMEFRAME_SECONDS = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "1h": 3600,
+}
+
 
 class DhanAPIError(Exception):
     """Raised when DhanHQ v2 API returns an error or network failure."""
@@ -211,6 +218,68 @@ class PublicNSEFeed:
         self._sem = asyncio.Semaphore(4)
         self._cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
         self._live_cache: dict[tuple[str, str], tuple[float, Candle]] = {}
+        self._spot_gold_cache: tuple[float, float] | None = None
+
+    async def _fetch_spot_gold_mid(self) -> float | None:
+        """Fetch live institutional Spot Gold (XAU/USD) mid price to remove COMEX futures basis."""
+        now = time.time()
+        if self._spot_gold_cache and (now - self._spot_gold_cache[0]) < 1.0:
+            return self._spot_gold_cache[1]
+        try:
+            resp = await self._http.get(
+                "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
+                timeout=3.0,
+            )
+            if resp.status_code != 200:
+                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+            payload = resp.json()
+            if not isinstance(payload, list) or not payload:
+                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+            profiles = payload[0].get("spreadProfilePrices") or []
+            chosen = next((p for p in profiles if p.get("spreadProfile") == "standard"), None) or (profiles[0] if profiles else None)
+            if not chosen:
+                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+            bid = float(chosen.get("bid") or 0.0)
+            ask = float(chosen.get("ask") or 0.0)
+            if bid > 0 and ask > 0:
+                mid = round((bid + ask) / 2.0, 2)
+                self._spot_gold_cache = (time.time(), mid)
+                return mid
+        except Exception:
+            pass
+        return self._spot_gold_cache[1] if self._spot_gold_cache else None
+
+    @staticmethod
+    def _apply_basis(candles: list[Candle], spot_mid: float) -> list[Candle]:
+        if not candles or spot_mid <= 0:
+            return candles
+        last_close = candles[-1].close
+        if last_close <= 0 or abs(spot_mid - last_close) >= last_close * 0.05:
+            return candles
+        basis = round(spot_mid - last_close, 2)
+        if abs(basis) < 0.05:
+            return candles
+        shifted = [
+            Candle(
+                ts=c.ts,
+                open=round(c.open + basis, 2),
+                high=round(c.high + basis, 2),
+                low=round(c.low + basis, 2),
+                close=round(c.close + basis, 2),
+                volume=c.volume,
+            )
+            for c in candles
+        ]
+        last = shifted[-1]
+        shifted[-1] = Candle(
+            ts=last.ts,
+            open=last.open,
+            high=max(last.high, spot_mid),
+            low=min(last.low, spot_mid),
+            close=spot_mid,
+            volume=last.volume,
+        )
+        return shifted
 
     async def close(self) -> None:
         if self._owns_http:
@@ -221,6 +290,36 @@ class PublicNSEFeed:
         if yahoo_symbol.endswith("-USD"):
             return f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
         return None
+
+    @staticmethod
+    def _bucket_candles(candles: list[Candle], timeframe: str) -> list[Candle]:
+        """Align candles to timeframe boundaries and merge off-grid live ticks into the active bar."""
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        out: list[Candle] = []
+        for c in sorted(candles, key=lambda x: x.ts):
+            b_ts = c.ts - (c.ts % step)
+            if out and out[-1].ts == b_ts:
+                prev = out[-1]
+                out[-1] = Candle(
+                    ts=b_ts,
+                    open=prev.open,
+                    high=max(prev.high, c.high, c.close),
+                    low=min(prev.low, c.low, c.close),
+                    close=c.close,
+                    volume=max(prev.volume, c.volume),
+                )
+            else:
+                out.append(
+                    Candle(
+                        ts=b_ts,
+                        open=c.open,
+                        high=max(c.high, c.open, c.close),
+                        low=min(c.low, c.open, c.close),
+                        close=c.close,
+                        volume=c.volume,
+                    )
+                )
+        return out
 
     async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
         pair = self._binance_pair(yahoo_symbol) or f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
@@ -289,7 +388,7 @@ class PublicNSEFeed:
                         )
                     )
                 if candles:
-                    return candles
+                    return self._bucket_candles(candles, timeframe)
             except Exception as exc:
                 last_err = exc
         if last_err:
@@ -317,6 +416,10 @@ class PublicNSEFeed:
                     pass
 
             candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
+            if yahoo_symbol == "GC=F":
+                spot_mid = await self._fetch_spot_gold_mid()
+                if spot_mid:
+                    candles = self._apply_basis(candles, spot_mid)
             self._cache[ckey] = (time.time(), candles)
             return candles
 
@@ -353,6 +456,10 @@ class PublicNSEFeed:
         try:
             candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
             if candles:
+                if yahoo_symbol == "GC=F":
+                    spot_mid = await self._fetch_spot_gold_mid()
+                    if spot_mid:
+                        candles = self._apply_basis(candles, spot_mid)
                 self._live_cache[ckey] = (time.time(), candles[-1])
                 return candles[-1]
         except Exception:

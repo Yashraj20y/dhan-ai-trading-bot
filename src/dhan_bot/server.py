@@ -142,8 +142,9 @@ def create_app(
                 return val
         return cfg.scan_timeframe
 
-    # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or trend reversal.
+    # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or confirmed opposite signal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
+    notified_actions.update({k: sig.action for k, sig in locked_signals.items() if sig.action in ("BUY", "SELL")})
     lock_bar_ts: dict[tuple[str, str], int] = {}
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     last_trade_directions: dict[tuple[str, str], str] = {}
@@ -273,8 +274,11 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock when trend flips opposite (opposite signal, Strong Downtrend/Uptrend below entry, or reversal)
-            trend_broken = open_pos is None and _is_trend_broken(active.action, active.entry_price)
+            # Unlock only on confirmed opposite signal (never unlock mid-trade on a brief regime flicker while SL is intact).
+            trend_broken = open_pos is None and (
+                (active.action == "BUY" and fresh.action == "SELL")
+                or (active.action == "SELL" and fresh.action == "BUY")
+            )
 
             if sl_hit or t3_hit or trend_broken:
                 locked_signals.pop(key, None)
@@ -590,18 +594,34 @@ def create_app(
             updated_candles.append(live_chart_bar)
             updated_closes.append(live_chart_bar["c"])
             if updated_ema_fast:
-                updated_ema_fast.append(updated_ema_fast[-1])
+                k_fast = 2.0 / 10.0
+                updated_ema_fast.append(round(live_bar.close * k_fast + updated_ema_fast[-1] * (1.0 - k_fast), prec))
             if updated_ema_slow:
-                updated_ema_slow.append(updated_ema_slow[-1])
+                k_slow = 2.0 / 22.0
+                updated_ema_slow.append(round(live_bar.close * k_slow + updated_ema_slow[-1] * (1.0 - k_slow), prec))
             if len(updated_candles) > 120:
                 updated_candles = updated_candles[-120:]
                 updated_closes = updated_closes[-120:]
                 updated_ema_fast = updated_ema_fast[-120:]
                 updated_ema_slow = updated_ema_slow[-120:]
         else:
-            updated_candles[-1] = live_chart_bar
+            prev_bar = updated_candles[-1]
+            merged_live_bar = {
+                "t": int(prev_bar.get("t", live_bar.ts)),
+                "o": prev_bar["o"],
+                "h": round(max(float(prev_bar["h"]), live_bar.high, live_bar.close), prec),
+                "l": round(min(float(prev_bar["l"]), live_bar.low, live_bar.close), prec),
+                "c": live_chart_bar["c"],
+            }
+            updated_candles[-1] = merged_live_bar
             if updated_closes:
-                updated_closes[-1] = live_chart_bar["c"]
+                updated_closes[-1] = merged_live_bar["c"]
+            if len(updated_ema_fast) >= 2:
+                k_fast = 2.0 / 10.0
+                updated_ema_fast[-1] = round(live_bar.close * k_fast + updated_ema_fast[-2] * (1.0 - k_fast), prec)
+            if len(updated_ema_slow) >= 2:
+                k_slow = 2.0 / 22.0
+                updated_ema_slow[-1] = round(live_bar.close * k_slow + updated_ema_slow[-2] * (1.0 - k_slow), prec)
         sig = sig.model_copy(
             update={
                 "chart_candles": updated_candles,
@@ -704,7 +724,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v5",
+            "build": "live-chart-sync-v6",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
