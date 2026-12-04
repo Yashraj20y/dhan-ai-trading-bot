@@ -25,7 +25,7 @@ from dhan_bot.dhan_client import (
 )
 from dhan_bot.notifier import TelegramNotifier
 from dhan_bot.paper_store import PaperStore
-from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias
+from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias, price_precision
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
@@ -518,7 +518,7 @@ def create_app(
                     raise
                 except Exception as exc:
                     logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(max(5, min(cfg.background_scan_sec, 8)))
+            await asyncio.sleep(max(3, min(cfg.background_scan_sec, 4)))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -591,7 +591,7 @@ def create_app(
             live_rng = max(live_bar.high - live_bar.low, 0.0)
             live_body = abs(live_bar.close - live_bar.open)
             min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00015 if item.dhan_segment == "COMMODITY" else 0.00025)
-            min_body = max(live_rng * 0.35, live_bar.close * min_pct)
+            min_body = max(live_rng * 0.28, live_bar.close * min_pct)
             if (
                 live_sig.action == "BUY"
                 and live_bar.close > live_bar.open
@@ -606,7 +606,7 @@ def create_app(
                 and (live_sig.stop_loss is None or live_bar.close < live_sig.stop_loss)
             ):
                 sig = live_sig.model_copy(update={"reason": f"Early Live Entry: {live_sig.reason}"})
-        prec = 4 if (item.dhan_segment == "FX" and live_bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+        prec = price_precision(item.symbol, item.dhan_segment, live_bar.close)
         sig.price = round(live_bar.close, prec)
         # Ensure the live forming candle is always present at the end of chart_candles
         live_chart_bar = {
@@ -660,14 +660,30 @@ def create_app(
                 "chart_ema_slow": updated_ema_slow,
             }
         )
-        # Anchor fresh signal entry right at live spot price while preserving full stop-loss distance (no micro-SL/T1)
+        # Anchor fresh signal entry right at live spot price without shrinking SL; block stale signals already past T1
         if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None and sig.price != sig.entry_price:
             is_buy = sig.action == "BUY"
             orig_risk = abs(sig.entry_price - sig.stop_loss)
-            still_valid = (live_bar.close > sig.stop_loss and (sig.target_1 is None or live_bar.close < sig.target_1)) if is_buy else (live_bar.close < sig.stop_loss and (sig.target_1 is None or live_bar.close > sig.target_1))
-            if still_valid and orig_risk > 0:
-                risk = max(abs(sig.price - sig.stop_loss), orig_risk * 0.75)
-                tp_mults = (0.9, 1.8, 2.7) if timeframe == "1m" else (1.0, 2.0, 3.0)
+            past_t1 = sig.target_1 is not None and (
+                (is_buy and live_bar.close >= sig.target_1) or (not is_buy and live_bar.close <= sig.target_1)
+            )
+            still_valid = (live_bar.close > sig.stop_loss and not past_t1) if is_buy else (live_bar.close < sig.stop_loss and not past_t1)
+            if past_t1 and (item.symbol, timeframe) not in locked_signals:
+                sig = sig.model_copy(
+                    update={
+                        "action": "WAIT",
+                        "confidence": 44,
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "target_1": None,
+                        "target_2": None,
+                        "target_3": None,
+                        "reason": "Price already extended past T1 — waiting for clean pullback entry",
+                    }
+                )
+            elif still_valid and orig_risk > 0:
+                risk = max(abs(sig.price - sig.stop_loss), orig_risk)
+                tp_mults = (0.75, 1.35, 2.0) if timeframe == "1m" else (1.0, 2.0, 3.0)
                 sign = 1 if is_buy else -1
                 sig = sig.model_copy(
                     update={
@@ -754,7 +770,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v7",
+            "build": "live-chart-sync-v8",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -910,7 +926,7 @@ def create_app(
             bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=timeframe)
         if bar is None:
             raise HTTPException(status_code=503, detail=f"Live tick unavailable for {sym}.")
-        prec = 4 if (item.dhan_segment == "FX" and bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)
+        prec = price_precision(item.symbol, item.dhan_segment, bar.close)
         return {
             "symbol": item.symbol,
             "timeframe": timeframe,

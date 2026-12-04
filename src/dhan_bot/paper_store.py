@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from dhan_bot.scanner import price_precision
+
 
 class PaperPosition(BaseModel):
     """Open simulated trade created from a scanner signal."""
@@ -91,7 +93,7 @@ class PaperStore:
         target_2: float,
         target_3: float,
     ) -> PaperPosition:
-        prec = 4 if abs(entry_price) < 10 else (3 if abs(entry_price) < 200 and (symbol.upper().endswith("JPY") or symbol.upper().endswith("INR")) else 2)
+        prec = price_precision(symbol, price=entry_price)
         pos = PaperPosition(
             id=uuid.uuid4().hex[:8],
             symbol=symbol.upper(),
@@ -120,7 +122,7 @@ class PaperStore:
         self.state.realized_pnl_inr = round(self.state.realized_pnl_inr + pnl, 2)
         self.state.capital_inr = round(self.state.capital_inr + pnl, 2)
 
-        exit_prec = 4 if abs(exit_price) < 10 else (3 if abs(exit_price) < 200 and (match.symbol.endswith("JPY") or match.symbol.endswith("INR")) else 2)
+        exit_prec = price_precision(match.symbol, price=exit_price)
         closed = ClosedTrade(
             id=match.id,
             symbol=match.symbol,

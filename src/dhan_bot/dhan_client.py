@@ -67,14 +67,26 @@ _TIMEFRAME_SECONDS = {
 
 # Swissquote real-time institutional BBO pairs (sub-second spot, zero Yahoo lag/429)
 _SWISSQUOTE_PAIR_MAP: dict[str, tuple[str, int]] = {
-    "GC=F": ("XAU/USD", 2),
+    "GC=F": ("XAU/USD", 3),
     "SI=F": ("XAG/USD", 3),
-    "EURUSD=X": ("EUR/USD", 4),
-    "GBPUSD=X": ("GBP/USD", 4),
+    "EURUSD=X": ("EUR/USD", 5),
+    "GBPUSD=X": ("GBP/USD", 5),
     "USDJPY=X": ("USD/JPY", 3),
-    "AUDUSD=X": ("AUD/USD", 4),
-    "USDCAD=X": ("USD/CAD", 4),
-    "USDCHF=X": ("USD/CHF", 4),
+    "AUDUSD=X": ("AUD/USD", 5),
+    "USDCAD=X": ("USD/CAD", 5),
+    "USDCHF=X": ("USD/CHF", 5),
+}
+
+_KRAKEN_FX_MAP: dict[str, str] = {
+    "EURUSD=X": "EURUSD",
+    "GBPUSD=X": "GBPUSD",
+}
+
+_KRAKEN_INTERVAL_MAP: dict[str, int] = {
+    "1m": 1,
+    "5m": 5,
+    "15m": 15,
+    "1h": 60,
 }
 
 
@@ -397,6 +409,31 @@ class PublicNSEFeed:
             for r in rows
         ]
 
+    async def _fetch_kraken_ohlc(self, pair: str, timeframe: str) -> list[Candle]:
+        """Fetch real 5-decimal intraday OHLC candles for major FX pairs (no flat Yahoo staircase bars)."""
+        interval = _KRAKEN_INTERVAL_MAP.get(timeframe, 5)
+        url = f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval={interval}"
+        resp = await self._http.get(url)
+        if resp.status_code >= 400:
+            raise DhanAPIError(f"Kraken OHLC error ({resp.status_code}) for {pair}")
+        payload = resp.json()
+        result = payload.get("result") or {}
+        series = next((v for k, v in result.items() if k != "last" and isinstance(v, list)), None)
+        if not series:
+            raise DhanAPIError(f"Empty Kraken OHLC for {pair}")
+        candles = [
+            Candle(
+                ts=int(row[0]),
+                open=float(row[1]),
+                high=float(row[2]),
+                low=float(row[3]),
+                close=float(row[4]),
+                volume=float(row[6]) if len(row) > 6 else 0.0,
+            )
+            for row in series[-250:]
+        ]
+        return self._bucket_candles(candles, timeframe)
+
     async def _fetch_yahoo_chart(
         self,
         yahoo_symbol: str,
@@ -561,15 +598,50 @@ class PublicNSEFeed:
                 except Exception:
                     pass
 
-            try:
-                candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
-                self._last_good_candles[ckey] = candles
-            except Exception:
-                if ckey in self._last_good_candles:
-                    candles = list(self._last_good_candles[ckey])
-                else:
-                    raise
+            candles: list[Candle] | None = None
+            kraken_pair = _KRAKEN_FX_MAP.get(yahoo_symbol)
+            if kraken_pair:
+                try:
+                    k_bars = await self._fetch_kraken_ohlc(kraken_pair, timeframe)
+                    if len(k_bars) >= 55:
+                        candles = k_bars
+                except Exception:
+                    candles = None
 
+            if candles is None:
+                try:
+                    candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
+                except Exception:
+                    if yahoo_symbol == "GC=F":
+                        try:
+                            candles = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                        except Exception:
+                            candles = None
+                    if candles is None:
+                        if ckey in self._last_good_candles:
+                            candles = list(self._last_good_candles[ckey])
+                        else:
+                            raise
+
+            # Bridge delayed COMEX GC=F gap using continuous spot-gold-tracked PAXGUSDT candles
+            if yahoo_symbol == "GC=F" and candles:
+                step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+                cur_bucket = int(time.time()) - (int(time.time()) % step)
+                if candles[-1].ts < cur_bucket - step:
+                    try:
+                        paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                        if paxg:
+                            spot_mid_gc = await self._fetch_swissquote_mid(yahoo_symbol)
+                            if spot_mid_gc:
+                                paxg = self._apply_basis(paxg, spot_mid_gc, prec=3)
+                                candles = self._apply_basis(candles, spot_mid_gc, prec=3)
+                            missing = [b for b in paxg if b.ts > candles[-1].ts]
+                            if missing:
+                                candles = (candles + missing)[-250:]
+                    except Exception:
+                        pass
+
+            self._last_good_candles[ckey] = candles
             if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
                 spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)
                 if spot_mid:

@@ -1002,4 +1002,74 @@ async def test_yahoo_regular_market_price_used_when_quote_bar_missing() -> None:
         await client.aclose()
 
 
+def test_tradingview_decimal_precision_for_gold_fx_and_crypto() -> None:
+    from dhan_bot.scanner import price_precision
+
+    assert price_precision("XAUUSD", "COMMODITY", 3645.772) == 3
+    assert price_precision("EURUSD", "FX", 1.08024) == 5
+    assert price_precision("GBPUSD", "FX", 1.29435) == 5
+    assert price_precision("USDJPY", "FX", 160.749) == 3
+    assert price_precision("SOL-USD", "CRYPTO", 67.195) == 3
+    assert price_precision("ETH-USD", "CRYPTO", 1554.83) == 2
+
+    # Gold signal must preserve 3 decimals (thousandths) in entry/SL/targets
+    gold = _candles([round(p * 36.311, 3) for p in _uptrend_with_pullbacks(62)])
+    gsig = analyze_symbol("XAUUSD", "Gold (Spot)", "5m", gold, source="nse_public", dhan_segment="COMMODITY")
+    assert gsig.action == "BUY" and gsig.entry_price is not None
+    assert round(gsig.price, 3) == gsig.price
+
+
+@pytest.mark.asyncio
+async def test_kraken_fx_candles_replace_flat_yahoo_dots() -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    now_bucket = 1_796_374_500
+    k_rows = [
+        [now_bucket - (60 - i) * 300, f"{1.08000 + i * 0.00010:.5f}", f"{1.08025 + i * 0.00010:.5f}", f"{1.07985 + i * 0.00010:.5f}", f"{1.08015 + i * 0.00010:.5f}", "1.08005", "100.0", 50]
+        for i in range(60)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.kraken.com" in url:
+            return httpx.Response(200, json={"error": [], "result": {"ZEURZUSD": k_rows, "last": now_bucket}})
+        if "swissquote.com" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 1.08612, "ask": 1.08618}]}])
+        return httpx.Response(500, text="Unexpected Yahoo hit")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("EURUSD=X", "5m")
+        assert len(bars) >= 60
+        assert bars[0].high > bars[0].low
+        assert bars[-1].close == pytest.approx(1.08615, abs=1e-5)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_stale_chased_signal_past_t1_is_blocked_from_emitting_unfillable_limit(tmp_path: Path) -> None:
+    candles = _candles(_uptrend_with_pullbacks(62))
+    # Last live candle already spiked well above T1 -> must NOT emit a stale BUY whose entry is far below LTP
+    prev_sig = analyze_symbol("BTC-USD", "Bitcoin", "5m", candles, source="nse_public", dhan_segment="CRYPTO")
+    assert prev_sig.action == "BUY" and prev_sig.target_1 is not None
+    chased_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=candles[-1].close,
+        high=prev_sig.target_1 + 2.0,
+        low=candles[-1].close,
+        close=prev_sig.target_1 + 1.5,
+        volume=2000.0,
+    )
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_FakeFeed(candles + [chased_bar]))  # type: ignore[arg-type]
+    res = await app.state.run_scan_cycle("5m")
+    btc = next(s for s in res if s.symbol == "BTC-USD")
+    assert btc.action == "WAIT"
+    assert "T1" in btc.reason
+
+
+
 

@@ -6,6 +6,24 @@ from typing import Literal, Sequence
 from pydantic import BaseModel
 
 
+def price_precision(symbol: str, dhan_segment: str = "NSE_EQ", price: float = 0.0) -> int:
+    """Return TradingView-aligned decimal precision for an instrument."""
+    su = symbol.strip().upper()
+    seg = dhan_segment.strip().upper()
+    if seg == "COMMODITY" or su in ("XAUUSD", "XAGUSD", "GOLD", "SILVER"):
+        return 3
+    if seg == "FX" or su in ("EURUSD", "GBPUSD", "USDJPY", "USDINR", "AUDUSD", "USDCAD", "USDCHF"):
+        return 3 if su.endswith("JPY") else 5
+    if seg == "CRYPTO" or su.endswith("-USD") or su.endswith("USDT"):
+        apx = abs(price)
+        if 0 < apx < 10.0:
+            return 4
+        if 0 < apx < 100.0:
+            return 3
+        return 2
+    return 2
+
+
 @dataclass(frozen=True)
 class Candle:
     """OHLCV bar."""
@@ -369,21 +387,26 @@ def analyze_symbol(
         and scalp_bear_ok
     )
 
-    # Anti-chasing guard: avoid entering only when price is severely overextended from fast EMA
-    not_overextended = abs(price - fast_now) <= atr * (2.6 if is_scalp else 2.5)
-    early_not_overextended = abs(price - fast_now) <= max(atr * 3.8, price * 0.012)
+    # Anti-chasing guard: keep wider tolerance only on fresh EMA crossovers/breakouts; block late exhausted chases
+    not_overextended = abs(price - fast_now) <= atr * (2.2 if is_scalp else 2.1)
+    fresh_cross_window = abs(fast_prev - slow_prev) <= atr * (0.45 if is_scalp else 0.55) or bullish_cross or bearish_cross
+    early_not_overextended = abs(price - fast_now) <= (
+        max(atr * 3.8, price * 0.012) if fresh_cross_window else max(atr * 2.1, price * 0.006)
+    )
     bar_rng = max(cur_bar.high - cur_bar.low, price * 1e-6)
     bar_body = abs(cur_bar.close - cur_bar.open)
     solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close > prev_bar.close
     solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close < prev_bar.close
     early_adx_min = 11.5 if is_scalp else 14.0
+    early_bull_rsi_max = 80.0 if fresh_cross_window else 68.0
+    early_bear_rsi_min = 20.0 if fresh_cross_window else 32.0
     early_bull = (
         price > fast_now
         and fast_now >= slow_now
         and solid_bull_bar
         and macd_hist > macd_prev
         and (macd_hist > 0 or price >= vwap)
-        and 44.0 <= rsi <= 80.0
+        and 44.0 <= rsi <= early_bull_rsi_max
         and htf_bias != "BEAR"
         and adx >= early_adx_min
         and early_not_overextended
@@ -394,7 +417,7 @@ def analyze_symbol(
         and solid_bear_bar
         and macd_hist < macd_prev
         and (macd_hist < 0 or price <= vwap)
-        and 20.0 <= rsi <= 56.0
+        and early_bear_rsi_min <= rsi <= 56.0
         and htf_bias != "BULL"
         and adx >= early_adx_min
         and early_not_overextended
@@ -470,20 +493,20 @@ def analyze_symbol(
     is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
     is_fx = dhan_segment == "FX"
     is_commodity = dhan_segment == "COMMODITY"
-    prec = 4 if (is_fx and price < 10.0) else (3 if is_fx else 2)
-    swing_bars = 5 if is_scalp else 10
+    prec = price_precision(symbol, dhan_segment, price)
+    swing_bars = 6 if is_scalp else 12
     if is_crypto:
-        min_risk_pct = 0.0040 if is_scalp else 0.0065
-        max_atr_mult = 2.2 if is_scalp else 3.0
+        min_risk_pct = 0.0045 if is_scalp else 0.0075
+        max_atr_mult = 2.5 if is_scalp else 3.2
     elif is_fx:
-        min_risk_pct = 0.0008 if is_scalp else 0.0012
-        max_atr_mult = 1.8 if is_scalp else 2.4
-    elif is_commodity:
-        min_risk_pct = 0.0020 if is_scalp else 0.0035
+        min_risk_pct = 0.0010 if is_scalp else 0.0015
         max_atr_mult = 2.0 if is_scalp else 2.6
+    elif is_commodity:
+        min_risk_pct = 0.0025 if is_scalp else 0.0040
+        max_atr_mult = 2.2 if is_scalp else 2.8
     else:
-        min_risk_pct = 0.0015 if is_scalp else 0.0025
-        max_atr_mult = 1.8 if is_scalp else 2.4
+        min_risk_pct = 0.0020 if is_scalp else 0.0030
+        max_atr_mult = 2.0 if is_scalp else 2.6
     tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 2.0, 3.0)
 
     if action == "WAIT":
@@ -495,7 +518,7 @@ def analyze_symbol(
     elif action == "SELL":
         entry_price = round(price, prec)
         recent_high = max(c.high for c in candles[-swing_bars:])
-        raw_risk = max(recent_high - price, atr * (1.2 if is_scalp else 1.4))
+        raw_risk = max(recent_high - price, atr * (1.5 if is_scalp else 1.8))
         risk = max(min(raw_risk, atr * max_atr_mult), price * min_risk_pct)
         stop_loss = round(price + risk, prec)
         target_1 = round(price - risk * tp_mults[0], prec)
@@ -504,7 +527,7 @@ def analyze_symbol(
     else:
         entry_price = round(price, prec)
         recent_low = min(c.low for c in candles[-swing_bars:])
-        raw_risk = max(price - recent_low, atr * (1.2 if is_scalp else 1.4))
+        raw_risk = max(price - recent_low, atr * (1.5 if is_scalp else 1.8))
         risk = max(min(raw_risk, atr * max_atr_mult), price * min_risk_pct)
         stop_loss = round(price - risk, prec)
         target_1 = round(price + risk * tp_mults[0], prec)

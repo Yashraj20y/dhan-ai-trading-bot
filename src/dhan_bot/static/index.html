@@ -329,15 +329,29 @@ function toggleTgBox() {
   document.getElementById("tgBox").classList.toggle("open");
 }
 
-function fmt(n) {
-  const v = Number(n);
-  const abs = Math.abs(v);
-  if (abs > 0 && abs < 10) {
-    return v.toLocaleString("en-IN", { minimumFractionDigits: 4, maximumFractionDigits: 4 });
+function pricePrec(sym, val) {
+  const u = String(sym || "").toUpperCase();
+  const abs = Math.abs(Number(val || 0));
+  if (u === "XAUUSD" || u === "XAGUSD" || u === "GOLD" || u === "SILVER") return 3;
+  if (u === "USDJPY") return 3;
+  if (u === "EURUSD" || u === "GBPUSD" || u === "USDINR" || u === "AUDUSD" || u === "USDCAD" || u === "USDCHF") return 5;
+  if (u.endsWith("-USD") || u.endsWith("USDT")) {
+    if (abs > 0 && abs < 10) return 4;
+    if (abs > 0 && abs < 100) return 3;
+    return 2;
   }
-  const parts = String(v).split(".");
-  const maxD = (parts[1] && parts[1].length >= 3 && abs < 250) ? 3 : 2;
-  return v.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: maxD });
+  if (!u && abs > 0 && abs < 10) {
+    const dec = (String(Number(val)).split(".")[1] || "").length;
+    return Math.min(5, Math.max(4, dec));
+  }
+  return 2;
+}
+
+function fmt(n, sym = "") {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return "0.00";
+  const d = pricePrec(sym, v);
+  return v.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d });
 }
 
 async function apiFetch(url, opts = {}) {
@@ -531,11 +545,11 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   sig.price = Number(candle.close.toFixed(precision));
   const ltpEl = document.getElementById(`ltp-${sig.symbol}`);
   if (ltpEl) {
-    ltpEl.textContent = `${pfx}${fmt(sig.price)}`;
+    ltpEl.textContent = `${pfx}${fmt(sig.price, sig.symbol)}`;
   }
   const posLtpEl = document.getElementById(`pos-ltp-${sig.symbol}`);
   if (posLtpEl) {
-    posLtpEl.textContent = `${pfx}${fmt(sig.price)}`;
+    posLtpEl.textContent = `${pfx}${fmt(sig.price, sig.symbol)}`;
   }
   const posPnlEl = document.getElementById(`pos-pnl-${sig.symbol}`);
   if (posPnlEl) {
@@ -551,7 +565,7 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
     const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
     const ss = String(rem % 60).padStart(2, "0");
-    titleEl.textContent = `LIVE • ${sig.symbol} (${sig.timeframe}) — ${pfx}${fmt(sig.price)} | ${sig.market_regime} [${mm}:${ss}]`;
+    titleEl.textContent = `LIVE • ${sig.symbol} (${sig.timeframe}) — ${pfx}${fmt(sig.price, sig.symbol)} | ${sig.market_regime} [${mm}:${ss}]`;
   }
 }
 
@@ -569,7 +583,7 @@ function startLiveChartStream(sig, precision) {
     const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
     const ss = String(rem % 60).padStart(2, "0");
-    titleEl.textContent = `LIVE • ${cur.symbol} (${cur.timeframe}) — ${ccy(cur.symbol)}${fmt(cur.price)} | ${cur.market_regime} [${mm}:${ss}]`;
+    titleEl.textContent = `LIVE • ${cur.symbol} (${cur.timeframe}) — ${ccy(cur.symbol)}${fmt(cur.price, cur.symbol)} | ${cur.market_regime} [${mm}:${ss}]`;
   };
   updateClockOnly();
   liveCountdownTimer = setInterval(updateClockOnly, 1000);
@@ -630,7 +644,7 @@ function renderDeepAI() {
   selectedSymbol = s.symbol;
   const pfx = ccy(s.symbol);
 
-  document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
+  document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
   document.getElementById("aiPatternBadge").textContent = `Pattern: ${s.candle_pattern} | Vol: ${s.volume_ratio}x | ADX: ${s.adx}`;
 
   const rawCandles = s.chart_candles && s.chart_candles.length
@@ -661,7 +675,7 @@ function renderDeepAI() {
           },
         },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: "#27345a" },
+        rightPriceScale: { borderColor: "#27345a", scaleMargins: { top: 0.12, bottom: 0.12 } },
         timeScale: {
           borderColor: "#27345a",
           timeVisible: true,
@@ -687,7 +701,7 @@ function renderDeepAI() {
         if (!hoverEl) return;
         const bar = param && param.time ? activeHoverMeta.byTime[param.time] : null;
         if (bar) {
-          hoverEl.textContent = `O: ${activeHoverMeta.pfx}${fmt(bar.open)} | H: ${activeHoverMeta.pfx}${fmt(bar.high)} | L: ${activeHoverMeta.pfx}${fmt(bar.low)} | C: ${activeHoverMeta.pfx}${fmt(bar.close)}`;
+          hoverEl.textContent = `O: ${activeHoverMeta.pfx}${fmt(bar.open, activeHoverMeta.sym)} | H: ${activeHoverMeta.pfx}${fmt(bar.high, activeHoverMeta.sym)} | L: ${activeHoverMeta.pfx}${fmt(bar.low, activeHoverMeta.sym)} | C: ${activeHoverMeta.pfx}${fmt(bar.close, activeHoverMeta.sym)}`;
         } else {
           hoverEl.textContent = "Scroll/Pinch to Zoom • Drag to Pan • Blue: EMA9 | Amber: EMA21";
         }
@@ -701,7 +715,7 @@ function renderDeepAI() {
       }
     }
 
-    const prec = (s.dhan_segment === "FX" && s.price < 10) ? 4 : (s.dhan_segment === "FX" ? 3 : 2);
+    const prec = pricePrec(s.symbol, s.price);
     tvCandleSeries.applyOptions({
       priceFormat: { type: "price", precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
     });
@@ -746,12 +760,12 @@ function renderDeepAI() {
       last.close = cachedLive.close;
       byTime[last.time] = last;
       s.price = Number(cachedLive.close.toFixed(prec));
-      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
+      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     } else if (cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
       tvCandles.push(cachedLive);
       byTime[cachedLive.time] = cachedLive;
       s.price = Number(cachedLive.close.toFixed(prec));
-      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
+      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     }
 
     lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
@@ -759,7 +773,7 @@ function renderDeepAI() {
     const prevEma21 = tvEma21.length >= 2 ? tvEma21[tvEma21.length - 2].value : (tvEma21.length ? tvEma21[0].value : null);
     const lastEma9 = tvEma9.length ? tvEma9[tvEma9.length - 1].value : null;
     const lastEma21 = tvEma21.length ? tvEma21[tvEma21.length - 1].value : null;
-    activeHoverMeta = { pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
+    activeHoverMeta = { sym: s.symbol, pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
     tvCandleSeries.setData(tvCandles);
     tvEma9Series.setData(tvEma9);
     tvEma21Series.setData(tvEma21);
@@ -877,11 +891,11 @@ function renderDeepAI() {
     };
   }
 
-  const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss)}` : "&mdash;";
-  const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price)}` : "&mdash;";
-  const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1)}` : "&mdash;";
-  const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2)}` : "&mdash;";
-  const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3)}` : "&mdash;";
+  const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss, s.symbol)}` : "&mdash;";
+  const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price, s.symbol)}` : "&mdash;";
+  const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1, s.symbol)}` : "&mdash;";
+  const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2, s.symbol)}` : "&mdash;";
+  const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3, s.symbol)}` : "&mdash;";
   const wrTxt = s.hist_trades > 0 ? `${s.hist_win_rate}% (${s.hist_trades}t)` : "N/A";
   const barCol = s.action === "BUY" ? "var(--green)" : (s.action === "SELL" ? "var(--red)" : "var(--amber)");
   const factorsHtml = (s.ai_factors || []).map(f => `<li>${f}</li>`).join("");
@@ -898,12 +912,12 @@ function renderDeepAI() {
     <div class="ai-metrics">
       <div class="ai-stat"><div class="k">Entry Zone</div><div class="v">${enTxt}</div></div>
       <div class="ai-stat"><div class="k">Stop-Loss</div><div class="v neg">${slTxt}</div></div>
-      <div class="ai-stat"><div class="k">VWAP Anchor</div><div class="v">${pfx}${fmt(s.vwap || s.price)}</div></div>
+      <div class="ai-stat"><div class="k">VWAP Anchor</div><div class="v">${pfx}${fmt(s.vwap || s.price, s.symbol)}</div></div>
       <div class="ai-stat"><div class="k">Target 1 (1:1)</div><div class="v pos">${t1Txt}</div></div>
       <div class="ai-stat"><div class="k">Target 2 (1:2)</div><div class="v pos">${t2Txt}</div></div>
       <div class="ai-stat"><div class="k">Target 3 (1:3)</div><div class="v pos">${t3Txt}</div></div>
-      <div class="ai-stat"><div class="k">Support</div><div class="v">${pfx}${fmt(s.support_level)}</div></div>
-      <div class="ai-stat"><div class="k">Resistance</div><div class="v">${pfx}${fmt(s.resistance_level)}</div></div>
+      <div class="ai-stat"><div class="k">Support</div><div class="v">${pfx}${fmt(s.support_level, s.symbol)}</div></div>
+      <div class="ai-stat"><div class="k">Resistance</div><div class="v">${pfx}${fmt(s.resistance_level, s.symbol)}</div></div>
       <div class="ai-stat"><div class="k">RSI / ADX</div><div class="v">${s.rsi} / ${s.adx}</div></div>
     </div>
     <ul class="ai-list">${factorsHtml}</ul>
@@ -934,17 +948,17 @@ function renderSignals() {
     const pfx = ccy(s.symbol);
     const chgCls = s.change_pct >= 0 ? "pos" : "neg";
     const isWait = s.action === "WAIT";
-    const entryTxt = s.entry_price !== null && s.entry_price !== undefined ? `${pfx}${fmt(s.entry_price)}` : "&mdash;";
-    const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss)}` : "&mdash;";
-    const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1)}` : "&mdash;";
-    const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2)}` : "&mdash;";
-    const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3)}` : "&mdash;";
+    const entryTxt = s.entry_price !== null && s.entry_price !== undefined ? `${pfx}${fmt(s.entry_price, s.symbol)}` : "&mdash;";
+    const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss, s.symbol)}` : "&mdash;";
+    const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1, s.symbol)}` : "&mdash;";
+    const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2, s.symbol)}` : "&mdash;";
+    const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3, s.symbol)}` : "&mdash;";
     const tradeBtn = isWait
       ? `<span class="muted">Wait</span>`
       : `<button class="${s.action === "SELL" ? "btn-sell" : "btn-buy"}" onclick="placeTrade('${s.symbol}','${s.action}')">${s.action}</button>`;
     return `<tr class="clickable" onclick="selectSymbol('${s.symbol}')">
       <td><strong>${s.symbol}</strong><div class="muted">${s.display_name} (${s.source})</div></td>
-      <td><span id="ltp-${s.symbol}">${pfx}${fmt(s.price)}</span> <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
+      <td><span id="ltp-${s.symbol}">${pfx}${fmt(s.price, s.symbol)}</span> <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
       <td><span class="badge badge-${s.action}">${s.action}</span></td>
       <td>${s.confidence}%</td>
       <td><strong>${entryTxt}</strong></td>
@@ -989,13 +1003,13 @@ async function refreshPortfolio() {
         <td><strong>${pos.symbol}</strong>${milestone}</td>
         <td><span class="badge badge-${pos.side}">${pos.side}</span></td>
         <td>${pos.quantity}</td>
-        <td>${pfx}${fmt(pos.entry_price)}</td>
-        <td id="pos-ltp-${pos.symbol}">${pfx}${fmt(ltp)}</td>
+        <td>${pfx}${fmt(pos.entry_price, pos.symbol)}</td>
+        <td id="pos-ltp-${pos.symbol}">${pfx}${fmt(ltp, pos.symbol)}</td>
         <td id="pos-pnl-${pos.symbol}" data-entry="${pos.entry_price}" data-qty="${pos.quantity}" data-side="${pos.side}" class="${cls}">${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}</td>
-        <td class="neg">${pfx}${fmt(pos.stop_loss)}</td>
-        <td class="pos">${pfx}${fmt(pos.target_1)}</td>
-        <td class="pos">${pfx}${fmt(pos.target_2)}</td>
-        <td class="pos">${pfx}${fmt(pos.target_3)}</td>
+        <td class="neg">${pfx}${fmt(pos.stop_loss, pos.symbol)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_1, pos.symbol)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_2, pos.symbol)}</td>
+        <td class="pos">${pfx}${fmt(pos.target_3, pos.symbol)}</td>
         <td><button onclick="closePos('${pos.id}', ${ltp})">Close</button></td>
       </tr>`;
     }).join("");
@@ -1011,8 +1025,8 @@ async function refreshPortfolio() {
       <td><strong>${t.symbol}</strong></td>
       <td><span class="badge badge-${t.side}">${t.side}</span></td>
       <td>${t.quantity}</td>
-      <td>${tpfx}${fmt(t.entry_price)}</td>
-      <td>${tpfx}${fmt(t.exit_price)}</td>
+      <td>${tpfx}${fmt(t.entry_price, t.symbol)}</td>
+      <td>${tpfx}${fmt(t.exit_price, t.symbol)}</td>
       <td class="${t.pnl_inr >= 0 ? "pos" : "neg"}">${t.pnl_inr >= 0 ? "+" : ""}${tpfx}${fmt(t.pnl_inr)}</td>
       <td class="muted">${t.reason}</td>
     </tr>`;
