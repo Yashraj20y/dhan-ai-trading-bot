@@ -1071,5 +1071,111 @@ async def test_stale_chased_signal_past_t1_is_blocked_from_emitting_unfillable_l
     assert "T1" in btc.reason
 
 
+@pytest.mark.asyncio
+async def test_coinbase_usd_spot_preferred_over_binance_usdt() -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    base_ts = 1_796_374_500
+    # Newest-first schema from Coinbase Exchange: [time, low, high, open, close, volume]
+    cb_rows_desc = [
+        [base_ts + i * 300, 1565.10 + i * 0.1, 1567.00 + i * 0.1, 1565.80 + i * 0.1, 1566.20 + i * 0.1, 120.0]
+        for i in reversed(range(60))
+    ]
+    binance_kline = [
+        [(base_ts + i * 300) * 1000, "1568.50", "1569.90", "1568.00", "1569.10", "90.0"]
+        for i in range(60)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.exchange.coinbase.com/products/ETH-USD/candles" in url:
+            return httpx.Response(200, json=cb_rows_desc)
+        if "api.exchange.coinbase.com/products/ETH-USD/ticker" in url:
+            return httpx.Response(200, json={"price": "1566.45", "bid": "1566.40", "ask": "1566.50"})
+        if "binance.vision" in url:
+            return httpx.Response(200, json=binance_kline)
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("ETH-USD", "5m")
+        assert len(bars) == 60
+        assert bars[0].ts < bars[-1].ts
+        assert bars[-1].open == pytest.approx(1565.80 + 59 * 0.1, abs=1e-4)
+        assert bars[-1].close == pytest.approx(1566.20 + 59 * 0.1, abs=1e-4)
+
+        tick = await feed.fetch_live_tick("ETH-USD", "1m")
+        assert tick is not None
+        assert tick.close == pytest.approx(1566.45, abs=1e-4)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_coinbase_falls_back_to_binance_when_pair_missing() -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    base_ts = 1_796_374_500
+    binance_kline = [
+        [(base_ts + i * 60) * 1000, "611.00", "613.20", "610.50", "612.50", "50.0"]
+        for i in range(60)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.exchange.coinbase.com" in url:
+            return httpx.Response(404, json={"message": "NotFound"})
+        if "BNBUSDT" in url:
+            return httpx.Response(200, json=binance_kline)
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("BNB-USD", "1m")
+        assert len(bars) == 60
+        assert bars[-1].close == pytest.approx(612.50, abs=1e-4)
+
+        tick = await feed.fetch_live_tick("BNB-USD", "1m")
+        assert tick is not None
+        assert tick.close == pytest.approx(612.50, abs=1e-4)
+    finally:
+        await client.aclose()
+
+
+def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
+    candles = _candles(_uptrend_with_pullbacks(62))
+
+    class _LiveFeed(_FakeFeed):
+        async def fetch_live_tick(self, yahoo_symbol: str, timeframe: str = "1m") -> Candle | None:
+            px_map = {
+                "ETH-USD": 1566.35,
+                "BTC-USD": 51090.25,
+                "GC=F": 2650.125,
+                "EURUSD=X": 1.08615,
+                "RELIANCE.NS": 1300.0,
+            }
+            px = px_map.get(yahoo_symbol, 100.0)
+            return Candle(ts=1_796_374_500, open=px, high=px, low=px, close=px, volume=10.0)
+
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
+    with TestClient(app) as client:
+        health = client.get("/health").json()
+        assert health["build"] == "live-chart-sync-v9"
+        resp = client.get("/api/live-prices?timeframe=1m")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["prices"]["ETH-USD"] == pytest.approx(1566.35, abs=1e-4)
+        assert data["prices"]["BTC-USD"] == pytest.approx(51090.25, abs=1e-4)
+        assert data["prices"]["XAUUSD"] == pytest.approx(2650.125, abs=1e-4)
+        assert data["prices"]["EURUSD"] == pytest.approx(1.08615, abs=1e-6)
+        assert "RELIANCE" not in data["prices"]
+
+
+
 
 

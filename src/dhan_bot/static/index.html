@@ -358,7 +358,7 @@ async function apiFetch(url, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
   const savedPin = localStorage.getItem("dhan_pin") || "";
   if (savedPin) headers["X-Dashboard-Pin"] = savedPin;
-  const res = await fetch(url, Object.assign({}, opts, { headers }));
+  const res = await fetch(url, Object.assign({ cache: "no-store" }, opts, { headers }));
   if (res.status === 401) {
     document.getElementById("pinBox").classList.add("open");
     throw new Error("Dashboard PIN required. Enter PIN above.");
@@ -408,9 +408,11 @@ async function scanMarket(manual = false) {
       }
     }
 
+    const scanReqStartedAt = Date.now();
     const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}`);
     const data = await res.json();
 
+    lastScanAt = scanReqStartedAt;
     latestSignals = data.signals || [];
     renderSignals();
     renderDeepAI();
@@ -473,6 +475,10 @@ let tvPriceLines = [];
 let lastChartKey = "";
 let activeHoverMeta = { pfx: "$", byTime: {}, prevEma9: null, prevEma21: null, lastEma9: null, lastEma21: null };
 let lastSeriesTime = 0;
+let lastScanAt = 0;
+let lastWsTickMs = 0;
+let tableLiveTimer = null;
+let liveTableInFlight = false;
 let liveBarCache = {};
 let liveWs = null;
 let liveTickTimer = null;
@@ -492,7 +498,55 @@ function stopLiveChartStream() {
     clearInterval(liveCountdownTimer);
     liveCountdownTimer = null;
   }
+  lastWsTickMs = 0;
   activeLiveKey = "";
+}
+
+function updateDomSymbolPrice(sym, price) {
+  const pfx = ccy(sym);
+  const prec = pricePrec(sym, price);
+  const rounded = Number(Number(price).toFixed(prec));
+  const sig = latestSignals.find(s => s.symbol === sym);
+  if (sig) sig.price = rounded;
+  const ltpEl = document.getElementById(`ltp-${sym}`);
+  if (ltpEl) {
+    ltpEl.textContent = `${pfx}${fmt(rounded, sym)}`;
+  }
+  const posLtpEl = document.getElementById(`pos-ltp-${sym}`);
+  if (posLtpEl) {
+    posLtpEl.textContent = `${pfx}${fmt(rounded, sym)}`;
+  }
+  const posPnlEl = document.getElementById(`pos-pnl-${sym}`);
+  if (posPnlEl) {
+    const entryPx = Number(posPnlEl.dataset.entry || 0);
+    const qty = Number(posPnlEl.dataset.qty || 1);
+    const dir = posPnlEl.dataset.side === "SELL" ? -1 : 1;
+    const upnl = (rounded - entryPx) * qty * dir;
+    posPnlEl.className = upnl >= 0 ? "pos" : "neg";
+    posPnlEl.textContent = `${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}`;
+  }
+  return rounded;
+}
+
+async function refreshLiveTablePrices() {
+  if (liveTableInFlight || document.hidden || !latestSignals.length) return;
+  const tfEl = document.getElementById("timeframe");
+  const tf = tfEl ? tfEl.value : "1m";
+  liveTableInFlight = true;
+  try {
+    const res = await apiFetch(`/api/live-prices?timeframe=${encodeURIComponent(tf)}`);
+    if (!res.ok) return;
+    const payload = await res.json();
+    const prices = (payload && payload.prices) || {};
+    for (const [sym, px] of Object.entries(prices)) {
+      if (sym === selectedSymbol && (Date.now() - lastWsTickMs) < 2200) continue;
+      if (Number.isFinite(Number(px)) && Number(px) > 0) {
+        updateDomSymbolPrice(sym, Number(px));
+      }
+    }
+  } catch (_) {} finally {
+    liveTableInFlight = false;
+  }
 }
 
 function getSelectedSig() {
@@ -505,8 +559,15 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   if (!sig || sig.symbol !== symbol || sig.timeframe !== timeframe) return;
   const rawT = Number(bar.t);
   const stepSec = timeframe === "1m" ? 60 : (timeframe === "5m" ? 300 : (timeframe === "15m" ? 900 : 3600));
-  const t = rawT ? Math.floor(rawT / stepSec) * stepSec : 0;
-  if (!t || t < lastSeriesTime) return;
+  let t = rawT ? Math.floor(rawT / stepSec) * stepSec : 0;
+  if (!t) return;
+  if (t < lastSeriesTime) {
+    if ((lastSeriesTime - t) <= stepSec) {
+      t = lastSeriesTime;
+    } else {
+      return;
+    }
+  }
   const prevBar = activeHoverMeta.byTime[t];
   const openPx = prevBar ? Number(prevBar.open) : Number(bar.o);
   const closePx = Number(bar.c);
@@ -536,7 +597,7 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
       tvEma21Series.update({ time: t, value: e21 });
     }
     lastSeriesTime = Math.max(lastSeriesTime, t);
-    liveBarCache[`${symbol}|${timeframe}`] = candle;
+    liveBarCache[`${symbol}|${timeframe}`] = Object.assign({ updatedAt: Date.now() }, candle);
     activeHoverMeta.byTime[t] = candle;
   } catch (_) {
     return;
@@ -590,28 +651,46 @@ function startLiveChartStream(sig, precision) {
 
   const symU = sig.symbol.toUpperCase();
   const tf = sig.timeframe;
-  const wsPair = symU.endsWith("-USD") ? `${symU.split("-")[0].toLowerCase()}usdt` : "";
+  const isUsdCrypto = symU.endsWith("-USD") && symU.length > 4 && symU !== "PAXG-USD";
 
-  if (wsPair && typeof WebSocket !== "undefined") {
+  if (isUsdCrypto && typeof WebSocket !== "undefined") {
     try {
-      liveWs = new WebSocket(`wss://data-stream.binance.vision:9443/ws/${wsPair}@kline_${tf}`);
+      liveWs = new WebSocket("wss://ws-feed.exchange.coinbase.com");
+      liveWs.onopen = () => {
+        try {
+          if (liveWs && liveWs.readyState === WebSocket.OPEN) {
+            liveWs.send(JSON.stringify({
+              type: "subscribe",
+              product_ids: [symU],
+              channels: ["ticker"],
+            }));
+          }
+        } catch (_) {}
+      };
       liveWs.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (!msg || !msg.k) return;
-          const k = msg.k;
+          if (!msg || msg.type !== "ticker" || msg.product_id !== symU || !msg.price) return;
+          const px = Number(msg.price);
+          if (!Number.isFinite(px) || px <= 0) return;
+          const tsSec = msg.time ? Math.floor(Date.parse(msg.time) / 1000) : Math.floor(Date.now() / 1000);
+          const stepSec = tf === "1m" ? 60 : (tf === "5m" ? 300 : (tf === "15m" ? 900 : 3600));
+          const bucketT = Math.floor(tsSec / stepSec) * stepSec;
+          lastWsTickMs = Date.now();
           applyLiveCandleTick(sig.symbol, tf, {
-            t: Math.floor(Number(k.t) / 1000),
-            o: k.o, h: k.h, l: k.l, c: k.c,
+            t: bucketT,
+            o: px, h: px, l: px, c: px,
           }, precision);
         } catch (_) {}
       };
     } catch (_) {}
   }
 
+  let livePollInFlight = false;
   const pollLiveCandle = async () => {
-    if (selectedSymbol !== sig.symbol) return;
-    if (liveWs && liveWs.readyState === WebSocket.OPEN) return;
+    if (selectedSymbol !== sig.symbol || livePollInFlight) return;
+    if (liveWs && liveWs.readyState === WebSocket.OPEN && (Date.now() - lastWsTickMs) < 2200) return;
+    livePollInFlight = true;
     try {
       const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`);
       if (!res.ok) return;
@@ -619,9 +698,11 @@ function startLiveChartStream(sig, precision) {
       if (payload && payload.bar) {
         applyLiveCandleTick(sig.symbol, tf, payload.bar, payload.precision || precision);
       }
-    } catch (_) {}
+    } catch (_) {} finally {
+      livePollInFlight = false;
+    }
   };
-  if (!wsPair) pollLiveCandle();
+  pollLiveCandle();
   liveTickTimer = setInterval(pollLiveCandle, 1200);
 }
 
@@ -753,7 +834,8 @@ function renderDeepAI() {
     });
 
     const cachedLive = liveBarCache[`${s.symbol}|${s.timeframe}`];
-    if (cachedLive && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
+    const cacheIsFresh = cachedLive && (cachedLive.updatedAt || 0) > lastScanAt;
+    if (cacheIsFresh && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
       const last = tvCandles[tvCandles.length - 1];
       last.high = Math.max(last.high, cachedLive.high, cachedLive.close);
       last.low = Math.min(last.low, cachedLive.low, cachedLive.close);
@@ -761,7 +843,7 @@ function renderDeepAI() {
       byTime[last.time] = last;
       s.price = Number(cachedLive.close.toFixed(prec));
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
-    } else if (cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
+    } else if (cacheIsFresh && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
       tvCandles.push(cachedLive);
       byTime[cachedLive.time] = cachedLive;
       s.price = Number(cachedLive.close.toFixed(prec));
@@ -1130,9 +1212,14 @@ function restartAutoTimer() {
     clearInterval(timerId);
     timerId = null;
   }
+  if (tableLiveTimer) {
+    clearInterval(tableLiveTimer);
+    tableLiveTimer = null;
+  }
   if (document.getElementById("autoRefresh").checked) {
     const ms = tfEl.value === "1m" ? 5000 : 10000;
     timerId = setInterval(scanMarket, ms);
+    tableLiveTimer = setInterval(refreshLiveTablePrices, 2500);
   }
 }
 

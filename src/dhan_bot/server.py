@@ -770,7 +770,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v8",
+            "build": "live-chart-sync-v9",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -940,6 +940,27 @@ def create_app(
                 "c": round(bar.close, prec),
             },
         }
+
+    @app.get("/api/live-prices", dependencies=[Depends(_require_pin)])
+    async def get_live_prices(
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default="1m"),
+    ) -> dict[str, object]:
+        async def _one(item: WatchlistItem) -> tuple[str, float] | None:
+            if item.dhan_segment not in ("CRYPTO", "COMMODITY", "FX", "COMEX", "FOREX"):
+                return None
+            bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=timeframe)
+            if bar is None:
+                return None
+            prec = price_precision(item.symbol, item.dhan_segment, bar.close)
+            return item.symbol, round(bar.close, prec)
+
+        results = await asyncio.gather(*[_one(w) for w in watchlist], return_exceptions=True)
+        prices: dict[str, float] = {}
+        for res in results:
+            if isinstance(res, tuple):
+                sym, px = res
+                prices[sym] = px
+        return {"timeframe": timeframe, "prices": prices}
 
     @app.get("/api/portfolio", dependencies=[Depends(_require_pin)])
     async def get_portfolio() -> dict[str, object]:

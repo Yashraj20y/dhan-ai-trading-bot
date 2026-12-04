@@ -388,6 +388,82 @@ class PublicNSEFeed:
                 )
         return out
 
+    @staticmethod
+    def _coinbase_pair(yahoo_symbol: str) -> str:
+        sym = yahoo_symbol.strip().upper()
+        if sym.endswith("-USD") and len(sym) > 4:
+            return sym
+        return ""
+
+    async def _fetch_coinbase_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
+        pair = self._coinbase_pair(yahoo_symbol)
+        if not pair:
+            raise DhanAPIError(f"Unsupported Coinbase pair for {yahoo_symbol}")
+        granularity = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        url = f"https://api.exchange.coinbase.com/products/{pair}/candles?granularity={granularity}"
+        resp = await self._http.get(url, headers={"User-Agent": "dhan-scanner-bot/1.0"})
+        if resp.status_code >= 400:
+            raise DhanAPIError(f"Coinbase feed error ({resp.status_code}) for {pair}")
+        rows = resp.json()
+        if not isinstance(rows, list) or not rows:
+            raise DhanAPIError(f"Empty Coinbase candles for {pair}")
+        rows_sorted = sorted(rows, key=lambda r: int(r[0]))[-150:]
+        return [
+            Candle(
+                ts=int(r[0]),
+                open=float(r[3]),
+                high=float(r[2]),
+                low=float(r[1]),
+                close=float(r[4]),
+                volume=float(r[5]),
+            )
+            for r in rows_sorted
+        ]
+
+    async def _fetch_coinbase_tick(self, yahoo_symbol: str, timeframe: str) -> Candle | None:
+        pair = self._coinbase_pair(yahoo_symbol)
+        if not pair:
+            return None
+        url = f"https://api.exchange.coinbase.com/products/{pair}/ticker"
+        try:
+            resp = await self._http.get(url, headers={"User-Agent": "dhan-scanner-bot/1.0"})
+            if resp.status_code >= 400:
+                return None
+            data = resp.json()
+            if not isinstance(data, dict):
+                return None
+            price = float(data.get("price") or 0)
+            if price <= 0:
+                bid = float(data.get("bid") or 0)
+                ask = float(data.get("ask") or 0)
+                if bid > 0 and ask > 0:
+                    price = (bid + ask) / 2.0
+            if price <= 0:
+                return None
+            ckey = (yahoo_symbol, timeframe)
+            step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+            now_ts = int(time.time())
+            cur_bucket = now_ts - (now_ts % step)
+            prev_spot = self._spot_bars.get(ckey)
+            fallback_open: float | None = None
+            scan_cached = self._cache.get(ckey)
+            scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
+            if scan_bars:
+                last_scan = scan_bars[-1]
+                if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
+                    prev_spot = last_scan
+                elif last_scan.ts < cur_bucket:
+                    fallback_open = last_scan.close
+            return self._merge_spot_tick(
+                prev_spot,
+                fallback_open,
+                price,
+                timeframe,
+                now_ts=now_ts,
+            )
+        except Exception:
+            return None
+
     async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
         pair = self._binance_pair(yahoo_symbol) or f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
         url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit=150"
@@ -589,6 +665,15 @@ class PublicNSEFeed:
             if cached and (time.time() - cached[0]) < 3.5:
                 return cached[1]
 
+            if self._coinbase_pair(yahoo_symbol):
+                try:
+                    candles = await self._fetch_coinbase_crypto(yahoo_symbol, timeframe)
+                    self._last_good_candles[ckey] = candles
+                    self._cache[ckey] = (time.time(), candles)
+                    return candles
+                except Exception:
+                    pass
+
             if self._binance_pair(yahoo_symbol):
                 try:
                     candles = await self._fetch_binance_crypto(yahoo_symbol, timeframe)
@@ -656,6 +741,13 @@ class PublicNSEFeed:
         cached = self._live_cache.get(ckey)
         if cached and (now - cached[0]) < 0.9:
             return cached[1]
+
+        if self._coinbase_pair(yahoo_symbol):
+            bar = await self._fetch_coinbase_tick(yahoo_symbol, timeframe)
+            if bar is not None:
+                self._spot_bars[ckey] = bar
+                self._live_cache[ckey] = (time.time(), bar)
+                return bar
 
         pair = self._binance_pair(yahoo_symbol)
         if pair:
