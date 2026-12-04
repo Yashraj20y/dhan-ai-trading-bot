@@ -239,7 +239,7 @@ class PublicNSEFeed:
                 "Accept": "application/json,text/plain,*/*",
             },
         )
-        self._sem = asyncio.Semaphore(4)
+        self._sem = asyncio.Semaphore(12)
         self._cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
         self._live_cache: dict[tuple[str, str], tuple[float, Candle]] = {}
         self._last_good_candles: dict[tuple[str, str], list[Candle]] = {}
@@ -401,14 +401,20 @@ class PublicNSEFeed:
             raise DhanAPIError(f"Unsupported Coinbase pair for {yahoo_symbol}")
         granularity = _TIMEFRAME_SECONDS.get(timeframe, 300)
         url = f"https://api.exchange.coinbase.com/products/{pair}/candles?granularity={granularity}"
-        resp = await self._http.get(url, headers={"User-Agent": "dhan-scanner-bot/1.0"})
+        resp, live_tick = await asyncio.gather(
+            self._http.get(url, headers={"User-Agent": "dhan-scanner-bot/1.0"}),
+            self._fetch_coinbase_tick(yahoo_symbol, timeframe),
+            return_exceptions=True,
+        )
+        if isinstance(resp, Exception):
+            raise resp
         if resp.status_code >= 400:
             raise DhanAPIError(f"Coinbase feed error ({resp.status_code}) for {pair}")
         rows = resp.json()
         if not isinstance(rows, list) or not rows:
             raise DhanAPIError(f"Empty Coinbase candles for {pair}")
         rows_sorted = sorted(rows, key=lambda r: int(r[0]))[-150:]
-        return [
+        candles = [
             Candle(
                 ts=int(r[0]),
                 open=float(r[3]),
@@ -419,6 +425,32 @@ class PublicNSEFeed:
             )
             for r in rows_sorted
         ]
+        # Overlay current live spot price onto the current bucket because Coinbase /candles lags 1-4m
+        if isinstance(live_tick, Candle) and candles:
+            last = candles[-1]
+            if abs(live_tick.close - last.close) < max(last.close, 1e-6) * 0.05:
+                ckey = (yahoo_symbol, timeframe)
+                if live_tick.ts == last.ts:
+                    candles[-1] = Candle(
+                        ts=last.ts,
+                        open=last.open,
+                        high=max(last.high, live_tick.close),
+                        low=min(last.low, live_tick.close),
+                        close=live_tick.close,
+                        volume=last.volume,
+                    )
+                elif live_tick.ts > last.ts:
+                    open_px = last.close
+                    candles = (candles + [Candle(
+                        ts=live_tick.ts,
+                        open=open_px,
+                        high=max(open_px, live_tick.close),
+                        low=min(open_px, live_tick.close),
+                        close=live_tick.close,
+                        volume=0.0,
+                    )])[-150:]
+                self._spot_bars[ckey] = candles[-1]
+        return candles
 
     async def _fetch_coinbase_tick(self, yahoo_symbol: str, timeframe: str) -> Candle | None:
         pair = self._coinbase_pair(yahoo_symbol)
@@ -716,11 +748,20 @@ class PublicNSEFeed:
                     try:
                         paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
                         if paxg:
-                            spot_mid_gc = await self._fetch_swissquote_mid(yahoo_symbol)
-                            if spot_mid_gc:
-                                paxg = self._apply_basis(paxg, spot_mid_gc, prec=3)
-                                candles = self._apply_basis(candles, spot_mid_gc, prec=3)
-                            missing = [b for b in paxg if b.ts > candles[-1].ts]
+                            anchor = next((b for b in reversed(paxg) if b.ts <= candles[-1].ts), paxg[0])
+                            seam_offset = round(candles[-1].close - anchor.close, 3)
+                            missing = [
+                                Candle(
+                                    ts=b.ts,
+                                    open=round(b.open + seam_offset, 3),
+                                    high=round(b.high + seam_offset, 3),
+                                    low=round(b.low + seam_offset, 3),
+                                    close=round(b.close + seam_offset, 3),
+                                    volume=b.volume,
+                                )
+                                for b in paxg
+                                if b.ts > candles[-1].ts
+                            ]
                             if missing:
                                 candles = (candles + missing)[-250:]
                     except Exception:

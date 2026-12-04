@@ -1101,14 +1101,68 @@ async def test_coinbase_usd_spot_preferred_over_binance_usdt() -> None:
     feed = PublicNSEFeed(http=client)
     try:
         bars = await feed.fetch_candles("ETH-USD", "5m")
-        assert len(bars) == 60
-        assert bars[0].ts < bars[-1].ts
-        assert bars[-1].open == pytest.approx(1565.80 + 59 * 0.1, abs=1e-4)
-        assert bars[-1].close == pytest.approx(1566.20 + 59 * 0.1, abs=1e-4)
+        assert len(bars) == 61
+        assert bars[0].ts < bars[-2].ts < bars[-1].ts
+        assert bars[-2].open == pytest.approx(1565.80 + 59 * 0.1, abs=1e-4)
+        assert bars[-2].close == pytest.approx(1572.10, abs=1e-4)
+        assert bars[-1].close == pytest.approx(1566.45, abs=1e-4)
 
         tick = await feed.fetch_live_tick("ETH-USD", "1m")
         assert tick is not None
         assert tick.close == pytest.approx(1566.45, abs=1e-4)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_gold_paxg_gap_fill_connects_smoothly_without_cliff() -> None:
+    import time as _time
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    now_ts = int(_time.time())
+    cur_m = now_ts - (now_ts % 60)
+    yahoo_ts = [cur_m - (15 - i) * 60 for i in range(10)]  # ends 6m before now
+    paxg_ts = [cur_m - (15 - i) * 60 for i in range(16)]    # up to current minute
+
+    yahoo_payload = {
+        "chart": {
+            "result": [{
+                "meta": {"regularMarketPrice": 3717.4, "regularMarketTime": yahoo_ts[-1]},
+                "timestamp": yahoo_ts,
+                "indicators": {"quote": [{
+                    "open": [3710.0 + i * 0.8 for i in range(10)],
+                    "high": [3711.0 + i * 0.8 for i in range(10)],
+                    "low": [3709.5 + i * 0.8 for i in range(10)],
+                    "close": [3710.2 + i * 0.8 for i in range(10)],
+                    "volume": [100.0] * 10,
+                }]},
+            }],
+            "error": None,
+        }
+    }
+    paxg_rows = [
+        [ts * 1000, f"{3670.0 + i * 0.5:.2f}", f"{3671.0 + i * 0.5:.2f}", f"{3669.5 + i * 0.5:.2f}", f"{3670.4 + i * 0.5:.2f}", "50.0"]
+        for i, ts in enumerate(paxg_ts)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "finance.yahoo.com" in url:
+            return httpx.Response(200, json=yahoo_payload)
+        if "PAXGUSDT" in url:
+            return httpx.Response(200, json=paxg_rows)
+        if "swissquote.com" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 3708.20, "ask": 3708.44}]}])
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("GC=F", "1m")
+        assert bars[-1].close == pytest.approx(3708.32, abs=1e-3)
+        seam_idx = next(i for i, b in enumerate(bars) if b.ts == yahoo_ts[-1] + 60)
+        assert abs(bars[seam_idx].open - bars[seam_idx - 1].close) < 1.5
     finally:
         await client.aclose()
 
@@ -1165,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v9"
+        assert health["build"] == "live-chart-sync-v10"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()

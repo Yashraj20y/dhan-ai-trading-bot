@@ -304,6 +304,7 @@
 let latestSignals = [];
 let timerId = null;
 let isScanning = false;
+let pendingScan = false;
 let selectedSymbol = "BTC-USD";
 let tgSyncAttempted = false;
 
@@ -381,8 +382,12 @@ async function resetSignalLocks() {
 }
 
 async function scanMarket(manual = false) {
-  if (isScanning) return;
+  if (isScanning) {
+    pendingScan = true;
+    return;
+  }
   isScanning = true;
+  pendingScan = false;
   const btn = document.getElementById("scanBtn");
   const tf = document.getElementById("timeframe").value;
   if (btn) {
@@ -431,6 +436,10 @@ async function scanMarket(manual = false) {
     if (btn) {
       btn.disabled = false;
       btn.textContent = "Scan Market Now";
+    }
+    if (pendingScan) {
+      pendingScan = false;
+      setTimeout(() => scanMarket(false), 50);
     }
   }
 }
@@ -844,9 +853,16 @@ function renderDeepAI() {
       s.price = Number(cachedLive.close.toFixed(prec));
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     } else if (cacheIsFresh && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
-      tvCandles.push(cachedLive);
-      byTime[cachedLive.time] = cachedLive;
-      s.price = Number(cachedLive.close.toFixed(prec));
+      const pureBar = {
+        time: cachedLive.time,
+        open: cachedLive.open,
+        high: cachedLive.high,
+        low: cachedLive.low,
+        close: cachedLive.close,
+      };
+      tvCandles.push(pureBar);
+      byTime[pureBar.time] = pureBar;
+      s.price = Number(pureBar.close.toFixed(prec));
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     }
 
@@ -896,13 +912,16 @@ function renderDeepAI() {
     if (tvContainer) tvContainer.style.display = "none";
     svg.style.display = "block";
     const candles = rawCandles;
-    const allVals = candles.flatMap(k => [k.h, k.l]).concat(ema9, ema21);
-    if (s.stop_loss) allVals.push(s.stop_loss);
-    if (s.target_1) allVals.push(s.target_1);
-    if (s.target_3) allVals.push(s.target_3);
+    const allVals = candles
+      .flatMap(k => [Number(k.h), Number(k.l)])
+      .concat((ema9 || []).map(Number), (ema21 || []).map(Number))
+      .filter(v => Number.isFinite(v) && v > 0);
+    if (Number.isFinite(Number(s.stop_loss)) && Number(s.stop_loss) > 0) allVals.push(Number(s.stop_loss));
+    if (Number.isFinite(Number(s.target_1)) && Number(s.target_1) > 0) allVals.push(Number(s.target_1));
+    if (Number.isFinite(Number(s.target_3)) && Number(s.target_3) > 0) allVals.push(Number(s.target_3));
 
-    const minV = Math.min(...allVals);
-    const maxV = Math.max(...allVals);
+    const minV = allVals.length ? Math.min(...allVals) : (s.price * 0.99);
+    const maxV = allVals.length ? Math.max(...allVals) : (s.price * 1.01);
     const pad = Math.max((maxV - minV) * 0.08, s.price * 0.001);
     const lo = minV - pad, hi = maxV + pad;
     const W = 640, H = 370, ML = 14, MR = 86, MT = 14, MB = 14;
@@ -912,7 +931,11 @@ function renderDeepAI() {
     const bodyW = Math.max(2, Math.min(8, stepW * 0.62));
     const xAt = (i, count = n) => ML + (count <= 1 ? PW / 2 : ((i + 0.5) / count) * PW);
     const yAt = (v) => MT + PH - ((v - lo) / (hi - lo || 1)) * PH;
-    const pathOf = (arr) => arr.map((v, i) => `${i === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+    const pathOf = (arr) => arr
+      .map((v, i) => [Number(v), i])
+      .filter(([v]) => Number.isFinite(v) && v > 0)
+      .map(([v, i], idx) => `${idx === 0 ? "M" : "L"}${xAt(i, arr.length).toFixed(1)},${yAt(v).toFixed(1)}`)
+      .join(" ");
 
     let levelsSvg = "";
     const drawLevel = (val, label, color) => {
@@ -1227,6 +1250,10 @@ document.getElementById("signalFilter").addEventListener("change", renderSignals
 document.getElementById("marketFilter").addEventListener("change", renderSignals);
 tfEl.addEventListener("change", () => {
   localStorage.setItem("dhan_tf", tfEl.value);
+  const titleEl = document.getElementById("aiChartTitle");
+  if (titleEl && selectedSymbol) {
+    titleEl.textContent = `Loading ${selectedSymbol} (${tfEl.value})...`;
+  }
   restartAutoTimer();
   scanMarket();
 });
