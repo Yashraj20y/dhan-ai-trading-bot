@@ -529,6 +529,23 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   }
   const pfx = ccy(sig.symbol);
   sig.price = Number(candle.close.toFixed(precision));
+  const ltpEl = document.getElementById(`ltp-${sig.symbol}`);
+  if (ltpEl) {
+    ltpEl.textContent = `${pfx}${fmt(sig.price)}`;
+  }
+  const posLtpEl = document.getElementById(`pos-ltp-${sig.symbol}`);
+  if (posLtpEl) {
+    posLtpEl.textContent = `${pfx}${fmt(sig.price)}`;
+  }
+  const posPnlEl = document.getElementById(`pos-pnl-${sig.symbol}`);
+  if (posPnlEl) {
+    const entryPx = Number(posPnlEl.dataset.entry || 0);
+    const qty = Number(posPnlEl.dataset.qty || 1);
+    const dir = posPnlEl.dataset.side === "SELL" ? -1 : 1;
+    const upnl = (sig.price - entryPx) * qty * dir;
+    posPnlEl.className = upnl >= 0 ? "pos" : "neg";
+    posPnlEl.textContent = `${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}`;
+  }
   const titleEl = document.getElementById("aiChartTitle");
   if (titleEl) {
     const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
@@ -578,7 +595,7 @@ function startLiveChartStream(sig, precision) {
     } catch (_) {}
   }
 
-  liveTickTimer = setInterval(async () => {
+  const pollLiveCandle = async () => {
     if (selectedSymbol !== sig.symbol) return;
     if (liveWs && liveWs.readyState === WebSocket.OPEN) return;
     try {
@@ -589,7 +606,9 @@ function startLiveChartStream(sig, precision) {
         applyLiveCandleTick(sig.symbol, tf, payload.bar, payload.precision || precision);
       }
     } catch (_) {}
-  }, 1500);
+  };
+  if (!wsPair) pollLiveCandle();
+  liveTickTimer = setInterval(pollLiveCandle, 1200);
 }
 
 function fitChart() {
@@ -726,9 +745,13 @@ function renderDeepAI() {
       last.low = Math.min(last.low, cachedLive.low, cachedLive.close);
       last.close = cachedLive.close;
       byTime[last.time] = last;
+      s.price = Number(cachedLive.close.toFixed(prec));
+      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
     } else if (cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
       tvCandles.push(cachedLive);
       byTime[cachedLive.time] = cachedLive;
+      s.price = Number(cachedLive.close.toFixed(prec));
+      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price)} | ${s.market_regime}`;
     }
 
     lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
@@ -921,7 +944,7 @@ function renderSignals() {
       : `<button class="${s.action === "SELL" ? "btn-sell" : "btn-buy"}" onclick="placeTrade('${s.symbol}','${s.action}')">${s.action}</button>`;
     return `<tr class="clickable" onclick="selectSymbol('${s.symbol}')">
       <td><strong>${s.symbol}</strong><div class="muted">${s.display_name} (${s.source})</div></td>
-      <td>${pfx}${fmt(s.price)} <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
+      <td><span id="ltp-${s.symbol}">${pfx}${fmt(s.price)}</span> <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
       <td><span class="badge badge-${s.action}">${s.action}</span></td>
       <td>${s.confidence}%</td>
       <td><strong>${entryTxt}</strong></td>
@@ -967,8 +990,8 @@ async function refreshPortfolio() {
         <td><span class="badge badge-${pos.side}">${pos.side}</span></td>
         <td>${pos.quantity}</td>
         <td>${pfx}${fmt(pos.entry_price)}</td>
-        <td>${pfx}${fmt(ltp)}</td>
-        <td class="${cls}">${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}</td>
+        <td id="pos-ltp-${pos.symbol}">${pfx}${fmt(ltp)}</td>
+        <td id="pos-pnl-${pos.symbol}" data-entry="${pos.entry_price}" data-qty="${pos.quantity}" data-side="${pos.side}" class="${cls}">${upnl >= 0 ? "+" : ""}${pfx}${fmt(upnl)}</td>
         <td class="neg">${pfx}${fmt(pos.stop_loss)}</td>
         <td class="pos">${pfx}${fmt(pos.target_1)}</td>
         <td class="pos">${pfx}${fmt(pos.target_2)}</td>

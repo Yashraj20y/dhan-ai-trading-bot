@@ -65,6 +65,18 @@ _TIMEFRAME_SECONDS = {
     "1h": 3600,
 }
 
+# Swissquote real-time institutional BBO pairs (sub-second spot, zero Yahoo lag/429)
+_SWISSQUOTE_PAIR_MAP: dict[str, tuple[str, int]] = {
+    "GC=F": ("XAU/USD", 2),
+    "SI=F": ("XAG/USD", 3),
+    "EURUSD=X": ("EUR/USD", 4),
+    "GBPUSD=X": ("GBP/USD", 4),
+    "USDJPY=X": ("USD/JPY", 3),
+    "AUDUSD=X": ("AUD/USD", 4),
+    "USDCAD=X": ("USD/CAD", 4),
+    "USDCHF=X": ("USD/CHF", 4),
+}
+
 
 class DhanAPIError(Exception):
     """Raised when DhanHQ v2 API returns an error or network failure."""
@@ -218,54 +230,66 @@ class PublicNSEFeed:
         self._sem = asyncio.Semaphore(4)
         self._cache: dict[tuple[str, str], tuple[float, list[Candle]]] = {}
         self._live_cache: dict[tuple[str, str], tuple[float, Candle]] = {}
-        self._spot_gold_cache: tuple[float, float] | None = None
+        self._last_good_candles: dict[tuple[str, str], list[Candle]] = {}
+        self._spot_cache: dict[str, tuple[float, float]] = {}
+        self._spot_bars: dict[tuple[str, str], Candle] = {}
 
-    async def _fetch_spot_gold_mid(self) -> float | None:
-        """Fetch live institutional Spot Gold (XAU/USD) mid price to remove COMEX futures basis."""
+    async def _fetch_swissquote_mid(self, yahoo_symbol: str) -> float | None:
+        """Fetch live institutional Spot bid/ask mid price for Gold, Silver, and major Forex pairs."""
+        entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
+        if not entry:
+            return None
+        pair_path, prec = entry
         now = time.time()
-        if self._spot_gold_cache and (now - self._spot_gold_cache[0]) < 1.0:
-            return self._spot_gold_cache[1]
+        cached = self._spot_cache.get(yahoo_symbol)
+        if cached and (now - cached[0]) < 0.8:
+            return cached[1]
         try:
             resp = await self._http.get(
-                "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD",
+                f"https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/{pair_path}",
                 timeout=3.0,
             )
             if resp.status_code != 200:
-                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+                return cached[1] if cached else None
             payload = resp.json()
             if not isinstance(payload, list) or not payload:
-                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+                return cached[1] if cached else None
             profiles = payload[0].get("spreadProfilePrices") or []
             chosen = next((p for p in profiles if p.get("spreadProfile") == "standard"), None) or (profiles[0] if profiles else None)
             if not chosen:
-                return self._spot_gold_cache[1] if self._spot_gold_cache else None
+                return cached[1] if cached else None
             bid = float(chosen.get("bid") or 0.0)
             ask = float(chosen.get("ask") or 0.0)
             if bid > 0 and ask > 0:
-                mid = round((bid + ask) / 2.0, 2)
-                self._spot_gold_cache = (time.time(), mid)
+                mid = round((bid + ask) / 2.0, prec)
+                self._spot_cache[yahoo_symbol] = (time.time(), mid)
                 return mid
         except Exception:
             pass
-        return self._spot_gold_cache[1] if self._spot_gold_cache else None
+        return cached[1] if cached else None
+
+    async def _fetch_spot_gold_mid(self) -> float | None:
+        """Fetch live institutional Spot Gold (XAU/USD) mid price to remove COMEX futures basis."""
+        return await self._fetch_swissquote_mid("GC=F")
 
     @staticmethod
-    def _apply_basis(candles: list[Candle], spot_mid: float) -> list[Candle]:
+    def _apply_basis(candles: list[Candle], spot_mid: float, prec: int = 2) -> list[Candle]:
         if not candles or spot_mid <= 0:
             return candles
         last_close = candles[-1].close
         if last_close <= 0 or abs(spot_mid - last_close) >= last_close * 0.05:
             return candles
-        basis = round(spot_mid - last_close, 2)
-        if abs(basis) < 0.05:
+        basis = round(spot_mid - last_close, prec)
+        min_basis = 0.05 if prec <= 2 else (10.0 ** -prec)
+        if abs(basis) < min_basis:
             return candles
         shifted = [
             Candle(
                 ts=c.ts,
-                open=round(c.open + basis, 2),
-                high=round(c.high + basis, 2),
-                low=round(c.low + basis, 2),
-                close=round(c.close + basis, 2),
+                open=round(c.open + basis, prec),
+                high=round(c.high + basis, prec),
+                low=round(c.low + basis, prec),
+                close=round(c.close + basis, prec),
                 volume=c.volume,
             )
             for c in candles
@@ -280,6 +304,37 @@ class PublicNSEFeed:
             volume=last.volume,
         )
         return shifted
+
+    @staticmethod
+    def _merge_spot_tick(
+        prev_bar: Candle | None,
+        fallback_open: float | None,
+        price: float,
+        timeframe: str,
+        now_ts: int | None = None,
+    ) -> Candle:
+        """Build or update the active wall-clock timeframe candle with a live price tick."""
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        ts_val = int(now_ts if now_ts is not None else time.time())
+        bucket = ts_val - (ts_val % step)
+        if prev_bar is not None and prev_bar.ts == bucket:
+            return Candle(
+                ts=bucket,
+                open=prev_bar.open,
+                high=max(prev_bar.high, price),
+                low=min(prev_bar.low, price),
+                close=price,
+                volume=prev_bar.volume,
+            )
+        open_px = fallback_open if fallback_open is not None else (prev_bar.close if prev_bar is not None else price)
+        return Candle(
+            ts=bucket,
+            open=open_px,
+            high=max(open_px, price),
+            low=min(open_px, price),
+            close=price,
+            volume=0.0,
+        )
 
     async def close(self) -> None:
         if self._owns_http:
@@ -342,8 +397,14 @@ class PublicNSEFeed:
             for r in rows
         ]
 
-    async def _fetch_yahoo_chart(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
-        rng = _YAHOO_RANGE_MAP.get(timeframe, "5d")
+    async def _fetch_yahoo_chart(
+        self,
+        yahoo_symbol: str,
+        timeframe: str,
+        rng_override: str | None = None,
+    ) -> list[Candle]:
+        rng = rng_override or _YAHOO_RANGE_MAP.get(timeframe, "5d")
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
         last_err: Exception | None = None
         for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
             url = f"https://{host}/v8/finance/chart/{yahoo_symbol}?interval={timeframe}&range={rng}"
@@ -359,6 +420,7 @@ class PublicNSEFeed:
                     continue
 
                 chart = result_list[0]
+                meta = chart.get("meta") or {}
                 timestamps = chart.get("timestamp") or []
                 quote = (chart.get("indicators", {}).get("quote") or [{}])[0]
                 opens = quote.get("open") or []
@@ -387,48 +449,140 @@ class PublicNSEFeed:
                             volume=float(volumes[i] or 0.0) if i < len(volumes) else 0.0,
                         )
                     )
-                if candles:
-                    return self._bucket_candles(candles, timeframe)
+                bucketed = self._bucket_candles(candles, timeframe) if candles else []
+                reg_px_raw = meta.get("regularMarketPrice")
+                reg_ts_raw = meta.get("regularMarketTime")
+                if reg_px_raw is not None and reg_ts_raw is not None:
+                    try:
+                        reg_px = float(reg_px_raw)
+                        reg_ts = int(reg_ts_raw)
+                        if reg_px > 0 and reg_ts > 0:
+                            reg_bucket = reg_ts - (reg_ts % step)
+                            if not bucketed:
+                                bucketed.append(
+                                    Candle(ts=reg_bucket, open=reg_px, high=reg_px, low=reg_px, close=reg_px, volume=0.0)
+                                )
+                            elif reg_bucket > bucketed[-1].ts:
+                                prev_c = bucketed[-1].close
+                                bucketed.append(
+                                    Candle(
+                                        ts=reg_bucket,
+                                        open=prev_c,
+                                        high=max(prev_c, reg_px),
+                                        low=min(prev_c, reg_px),
+                                        close=reg_px,
+                                        volume=0.0,
+                                    )
+                                )
+                            elif reg_bucket == bucketed[-1].ts:
+                                last = bucketed[-1]
+                                bucketed[-1] = Candle(
+                                    ts=last.ts,
+                                    open=last.open,
+                                    high=max(last.high, reg_px),
+                                    low=min(last.low, reg_px),
+                                    close=reg_px,
+                                    volume=last.volume,
+                                )
+                    except (TypeError, ValueError):
+                        pass
+                if bucketed:
+                    return bucketed
             except Exception as exc:
                 last_err = exc
         if last_err:
             raise DhanAPIError(str(last_err))
         raise DhanAPIError(f"Failed to fetch candles for {yahoo_symbol}")
 
+    def _overlay_live_spot(
+        self,
+        candles: list[Candle],
+        yahoo_symbol: str,
+        timeframe: str,
+        spot_mid: float,
+    ) -> list[Candle]:
+        """Align historical candles to institutional spot and keep the forming candle at the live bucket."""
+        entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
+        prec = entry[1] if entry else 2
+        aligned = self._apply_basis(candles, spot_mid, prec=prec)
+        ckey = (yahoo_symbol, timeframe)
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        now_ts = int(time.time())
+        cur_bucket = now_ts - (now_ts % step)
+        existing_spot = self._spot_bars.get(ckey)
+
+        if aligned and aligned[-1].ts == cur_bucket:
+            last = aligned[-1]
+            hi = max(last.high, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
+            lo = min(last.low, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
+            live_bar = Candle(
+                ts=cur_bucket,
+                open=last.open,
+                high=round(hi, prec),
+                low=round(lo, prec),
+                close=round(spot_mid, prec),
+                volume=last.volume,
+            )
+            aligned[-1] = live_bar
+            self._spot_bars[ckey] = live_bar
+            return aligned
+
+        if aligned and aligned[-1].ts < cur_bucket:
+            live_bar = self._merge_spot_tick(
+                existing_spot if existing_spot and existing_spot.ts == cur_bucket else None,
+                aligned[-1].close,
+                round(spot_mid, prec),
+                timeframe,
+                now_ts=now_ts,
+            )
+            self._spot_bars[ckey] = live_bar
+            return aligned + [live_bar]
+
+        return aligned
+
     async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
         ckey = (yahoo_symbol, timeframe)
         now = time.time()
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 1.8:
+        if cached and (now - cached[0]) < 3.5:
             return cached[1]
 
         async with self._sem:
             cached = self._cache.get(ckey)
-            if cached and (time.time() - cached[0]) < 1.8:
+            if cached and (time.time() - cached[0]) < 3.5:
                 return cached[1]
 
             if self._binance_pair(yahoo_symbol):
                 try:
                     candles = await self._fetch_binance_crypto(yahoo_symbol, timeframe)
+                    self._last_good_candles[ckey] = candles
                     self._cache[ckey] = (time.time(), candles)
                     return candles
                 except Exception:
                     pass
 
-            candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
-            if yahoo_symbol == "GC=F":
-                spot_mid = await self._fetch_spot_gold_mid()
+            try:
+                candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
+                self._last_good_candles[ckey] = candles
+            except Exception:
+                if ckey in self._last_good_candles:
+                    candles = list(self._last_good_candles[ckey])
+                else:
+                    raise
+
+            if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
+                spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)
                 if spot_mid:
-                    candles = self._apply_basis(candles, spot_mid)
+                    candles = self._overlay_live_spot(candles, yahoo_symbol, timeframe, spot_mid)
             self._cache[ckey] = (time.time(), candles)
             return candles
 
     async def fetch_live_tick(self, yahoo_symbol: str, timeframe: str = "1m") -> Candle | None:
-        """Fetch only the latest live forming candle quickly (1.2s cache) for real-time chart updates."""
+        """Fetch only the latest live forming candle quickly (0.9s cache) for real-time chart updates."""
         ckey = (yahoo_symbol, timeframe)
         now = time.time()
         cached = self._live_cache.get(ckey)
-        if cached and (now - cached[0]) < 1.2:
+        if cached and (now - cached[0]) < 0.9:
             return cached[1]
 
         pair = self._binance_pair(yahoo_symbol)
@@ -448,20 +602,72 @@ class PublicNSEFeed:
                             close=float(r[4]),
                             volume=float(r[5]),
                         )
+                        self._spot_bars[ckey] = bar
                         self._live_cache[ckey] = (time.time(), bar)
                         return bar
             except Exception:
                 pass
 
+        if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
+            spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)
+            if spot_mid:
+                step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+                now_ts = int(time.time())
+                cur_bucket = now_ts - (now_ts % step)
+                prev_spot = self._spot_bars.get(ckey)
+                fallback_open: float | None = None
+                scan_cached = self._cache.get(ckey)
+                scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
+                if scan_bars:
+                    last_scan = scan_bars[-1]
+                    if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
+                        prev_spot = last_scan
+                    elif last_scan.ts < cur_bucket:
+                        fallback_open = last_scan.close
+                bar = self._merge_spot_tick(prev_spot, fallback_open, spot_mid, timeframe, now_ts=now_ts)
+                self._spot_bars[ckey] = bar
+                self._live_cache[ckey] = (time.time(), bar)
+                return bar
+
         try:
-            candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
-            if candles:
-                if yahoo_symbol == "GC=F":
-                    spot_mid = await self._fetch_spot_gold_mid()
-                    if spot_mid:
-                        candles = self._apply_basis(candles, spot_mid)
-                self._live_cache[ckey] = (time.time(), candles[-1])
-                return candles[-1]
+            # Lightweight 1m 1-day pull updates regularMarketPrice & active candle across 1m/5m/15m/1h without downloading 1mo
+            bars_1m = await self._fetch_yahoo_chart(yahoo_symbol, "1m", rng_override="1d")
+            if bars_1m:
+                tick_bar = bars_1m[-1]
+                step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+                cur_bucket = tick_bar.ts - (tick_bar.ts % step)
+                prev_spot = self._spot_bars.get(ckey)
+                fallback_open = None
+                scan_cached = self._cache.get(ckey)
+                scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
+                if scan_bars:
+                    last_scan = scan_bars[-1]
+                    if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
+                        prev_spot = last_scan
+                    elif last_scan.ts < cur_bucket:
+                        fallback_open = last_scan.close
+                if prev_spot is not None and prev_spot.ts == cur_bucket:
+                    bar = Candle(
+                        ts=cur_bucket,
+                        open=prev_spot.open,
+                        high=max(prev_spot.high, tick_bar.high, tick_bar.close),
+                        low=min(prev_spot.low, tick_bar.low, tick_bar.close),
+                        close=tick_bar.close,
+                        volume=max(prev_spot.volume, tick_bar.volume),
+                    )
+                else:
+                    open_px = fallback_open if fallback_open is not None else tick_bar.open
+                    bar = Candle(
+                        ts=cur_bucket,
+                        open=open_px,
+                        high=max(open_px, tick_bar.high, tick_bar.close),
+                        low=min(open_px, tick_bar.low, tick_bar.close),
+                        close=tick_bar.close,
+                        volume=tick_bar.volume,
+                    )
+                self._spot_bars[ckey] = bar
+                self._live_cache[ckey] = (time.time(), bar)
+                return bar
         except Exception:
             pass
-        return None
+        return self._spot_bars.get(ckey)

@@ -262,10 +262,41 @@ def create_app(
                         "reason": f"Active Open {open_pos.side} Position (Tracking until SL / Target 3)",
                     }
                 )
-                locked_signals[key] = active
-                if live_candle is not None:
-                    lock_bar_ts.setdefault(key, live_candle.ts)
-                _save_locks(locked_signals)
+            else:
+                active = active.model_copy(
+                    update={
+                        "entry_price": open_pos.entry_price,
+                        "stop_loss": open_pos.stop_loss,
+                        "target_1": open_pos.target_1,
+                        "target_2": open_pos.target_2,
+                        "target_3": open_pos.target_3,
+                    }
+                )
+            updated_open = active.model_copy(
+                update={
+                    "price": fresh.price,
+                    "change_pct": fresh.change_pct,
+                    "rsi": fresh.rsi,
+                    "adx": fresh.adx,
+                    "vwap": fresh.vwap,
+                    "volume_ratio": fresh.volume_ratio,
+                    "candle_pattern": fresh.candle_pattern,
+                    "market_regime": fresh.market_regime,
+                    "hist_win_rate": fresh.hist_win_rate,
+                    "hist_trades": fresh.hist_trades,
+                    "ema_fast": fresh.ema_fast,
+                    "ema_slow": fresh.ema_slow,
+                    "chart_closes": fresh.chart_closes,
+                    "chart_candles": fresh.chart_candles,
+                    "chart_ema_fast": fresh.chart_ema_fast,
+                    "chart_ema_slow": fresh.chart_ema_slow,
+                }
+            )
+            locked_signals[key] = updated_open
+            if live_candle is not None:
+                lock_bar_ts[key] = live_candle.ts
+            _save_locks(locked_signals)
+            return updated_open
 
         if active is not None:
             sl_hit = (active.action == "BUY" and active.stop_loss is not None and lo <= active.stop_loss) or (
@@ -292,13 +323,6 @@ def create_app(
                     notified_actions[key] = "WAIT"
                     cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
                     sl_cooldown[key] = (active.action, now_ts + cd_sec)
-                    if is_profit_trail:
-                        for lk in [k for k in locked_signals if k[0] == item.symbol]:
-                            locked_signals.pop(lk, None)
-                            lock_bar_ts.pop(lk, None)
-                            notified_actions[lk] = "WAIT"
-                            sl_cooldown[lk] = (active.action, now_ts + cd_sec)
-                        _save_locks(locked_signals)
                     if open_pos is None:
                         skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "SL")
                         if skey_warn not in reversal_warnings:
@@ -411,6 +435,9 @@ def create_app(
                                 f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
                                 f"Target 1 Hit — Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b>."
                             )
+                if new_sl != active.stop_loss and live_candle is not None:
+                    # Reset wick baseline to the trail bar so pre-trail candle wicks never falsely trigger the newly moved SL
+                    lock_bar_ts[key] = live_candle.ts
                 updated = active.model_copy(
                     update={
                         "stop_loss": new_sl,
@@ -478,9 +505,12 @@ def create_app(
         return None
 
     async def _run_background_loop() -> None:
+        cycle = 0
         while True:
             active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
-            tfs = [active_tf] + [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
+            other_tfs = [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
+            tfs = [active_tf] + ([other_tfs[cycle % len(other_tfs)]] if other_tfs else [])
+            cycle += 1
             for bg_tf in tfs:
                 try:
                     await app.state.run_scan_cycle(bg_tf)
@@ -488,7 +518,7 @@ def create_app(
                     raise
                 except Exception as exc:
                     logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(min(cfg.background_scan_sec, 3))
+            await asyncio.sleep(max(5, min(cfg.background_scan_sec, 8)))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -724,7 +754,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v6",
+            "build": "live-chart-sync-v7",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -863,7 +893,21 @@ def create_app(
         item = next((w for w in watchlist if w.symbol == sym), None)
         if item is None:
             raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not in watchlist.")
-        bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=timeframe)
+        bar = None
+        if cfg.has_dhan_credentials and item.dhan_security_id:
+            try:
+                d_bars = await dhan.fetch_intraday_candles(
+                    item.dhan_security_id,
+                    item.dhan_segment,
+                    item.dhan_instrument,
+                    timeframe=timeframe,
+                )
+                if d_bars:
+                    bar = d_bars[-1]
+            except Exception:
+                bar = None
+        if bar is None:
+            bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=timeframe)
         if bar is None:
             raise HTTPException(status_code=503, detail=f"Live tick unavailable for {sym}.")
         prec = 4 if (item.dhan_segment == "FX" and bar.close < 10.0) else (3 if item.dhan_segment == "FX" else 2)

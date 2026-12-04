@@ -861,3 +861,145 @@ def test_spot_gold_basis_alignment_shifts_futures_to_spot_mid() -> None:
     assert ignored[-1].close == 3629.72
 
 
+@pytest.mark.asyncio
+async def test_t2_trail_does_not_falsely_hit_sl_on_same_candle_wick(tmp_path: Path) -> None:
+    candles = _candles(_uptrend_with_pullbacks(63))
+    cfg = Settings(
+        trading_mode="paper",
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        telegram_bot_token="tok",
+        telegram_chat_id="chat",
+    )
+    fake_feed = _FakeFeed(candles)
+    fake_tg = _FakeTelegram()
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=fake_feed,  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+
+    first = await app.state.run_scan_cycle("5m")
+    btc = next(s for s in first if s.symbol == "BTC-USD")
+    assert btc.action == "BUY"
+    assert btc.entry_price is not None and btc.target_1 is not None and btc.target_2 is not None
+    t1_val = btc.target_1
+    t2_val = btc.target_2
+    fake_tg.messages.clear()
+
+    # Candle opens below T1 (pre-T2 low < T1) and rallies cleanly to T2 -> SL must trail to T1
+    t2_bar = Candle(
+        ts=candles[-1].ts + 300,
+        open=btc.entry_price + 0.05,
+        high=t2_val + 0.2,
+        low=btc.entry_price - 0.05,
+        close=t2_val + 0.1,
+        volume=1800.0,
+    )
+    fake_feed.candles = candles[:-1] + [t2_bar]
+    second = await app.state.run_scan_cycle("5m")
+    btc_t2 = next(s for s in second if s.symbol == "BTC-USD")
+    assert btc_t2.action == "BUY"
+    assert btc_t2.stop_loss == t1_val
+    assert any("Target 2 Hit" in m and "BTC-USD" in m for m in fake_tg.messages)
+    fake_tg.messages.clear()
+
+    # Next scan on the SAME 5m candle while LTP is still at T2: pre-T2 candle low MUST NOT trigger TRAILING SL HIT!
+    same_bar_still_up = Candle(
+        ts=t2_bar.ts,
+        open=t2_bar.open,
+        high=t2_val + 0.4,
+        low=t2_bar.low,
+        close=t2_val + 0.3,
+        volume=1900.0,
+    )
+    fake_feed.candles = candles[:-1] + [same_bar_still_up]
+    third = await app.state.run_scan_cycle("5m")
+    btc_still = next(s for s in third if s.symbol == "BTC-USD")
+    assert btc_still.action == "BUY"
+    assert btc_still.stop_loss == t1_val
+    assert not any("TRAILING SL HIT" in m for m in fake_tg.messages)
+
+    # Subsequent new candle pulling back below T1 genuinely triggers TRAILING SL HIT (PROFIT LOCKED)
+    next_bar_sl = Candle(
+        ts=t2_bar.ts + 300,
+        open=t2_val,
+        high=t2_val + 0.1,
+        low=t1_val - 0.2,
+        close=t1_val - 0.1,
+        volume=1700.0,
+    )
+    fake_feed.candles = candles[:-1] + [same_bar_still_up, next_bar_sl]
+    fourth = await app.state.run_scan_cycle("5m")
+    btc_closed = next(s for s in fourth if s.symbol == "BTC-USD")
+    assert btc_closed.action == "WAIT"
+    assert any("TRAILING SL HIT (PROFIT LOCKED): BTC-USD" in m for m in fake_tg.messages)
+
+
+@pytest.mark.asyncio
+async def test_swissquote_live_tick_works_for_forex_and_gold_without_yahoo(monkeypatch) -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    async def fake_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "swissquote.com" in url and "EUR/USD" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 1.0812, "ask": 1.0814}]}])
+        if "swissquote.com" in url and "XAU/USD" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 3645.2, "ask": 3645.8}]}])
+        return httpx.Response(429, text="Yahoo rate limit")
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(fake_handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        eur_tick = await feed.fetch_live_tick("EURUSD=X", "5m")
+        xau_tick = await feed.fetch_live_tick("GC=F", "15m")
+        assert eur_tick is not None and eur_tick.close == pytest.approx(1.0813, abs=1e-4)
+        assert xau_tick is not None and xau_tick.close == pytest.approx(3645.5, abs=0.01)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_yahoo_regular_market_price_used_when_quote_bar_missing() -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        payload = {
+            "chart": {
+                "result": [
+                    {
+                        "meta": {"regularMarketPrice": 1342.75, "regularMarketTime": 1_700_000_420},
+                        "timestamp": [1_700_000_100, 1_700_000_420],
+                        "indicators": {
+                            "quote": [
+                                {
+                                    "open": [1340.0, None],
+                                    "high": [1341.5, None],
+                                    "low": [1339.5, None],
+                                    "close": [1341.0, None],
+                                    "volume": [1000, None],
+                                }
+                            ]
+                        },
+                    }
+                ]
+            }
+        }
+        return httpx.Response(200, json=payload)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        tick = await feed.fetch_live_tick("RELIANCE.NS", "5m")
+        assert tick is not None
+        assert tick.close == 1342.75
+        assert tick.ts == 1_700_000_400
+    finally:
+        await client.aclose()
+
+
+
