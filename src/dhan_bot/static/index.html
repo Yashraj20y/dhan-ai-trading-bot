@@ -484,6 +484,7 @@ let tvPriceLines = [];
 let lastChartKey = "";
 let activeHoverMeta = { pfx: "$", byTime: {}, prevEma9: null, prevEma21: null, lastEma9: null, lastEma21: null };
 let lastSeriesTime = 0;
+let lastRenderedMaxTs = 0;
 let lastScanAt = 0;
 let lastWsTickMs = 0;
 let tableLiveTimer = null;
@@ -568,17 +569,13 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   if (!sig || sig.symbol !== symbol || sig.timeframe !== timeframe) return;
   const rawT = Number(bar.t);
   const stepSec = timeframe === "1m" ? 60 : (timeframe === "5m" ? 300 : (timeframe === "15m" ? 900 : 3600));
-  let t = rawT ? Math.floor(rawT / stepSec) * stepSec : 0;
-  if (!t) return;
-  if (t < lastSeriesTime) {
-    if ((lastSeriesTime - t) <= stepSec) {
-      t = lastSeriesTime;
-    } else {
-      return;
-    }
-  }
+  const t = rawT ? Math.floor(rawT / stepSec) * stepSec : 0;
+  // Never force stale previous-candle ticks forward onto a newly opened candle
+  if (!t || t < lastSeriesTime) return;
+  const isNewCandle = t > lastSeriesTime;
   const prevBar = activeHoverMeta.byTime[t];
-  const openPx = prevBar ? Number(prevBar.open) : Number(bar.o);
+  const prevLastBar = lastSeriesTime ? activeHoverMeta.byTime[lastSeriesTime] : null;
+  const openPx = prevBar ? Number(prevBar.open) : (isNewCandle && prevLastBar ? Number(prevLastBar.close) : Number(bar.o));
   const closePx = Number(bar.c);
   const candle = {
     time: t,
@@ -608,6 +605,9 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
     lastSeriesTime = Math.max(lastSeriesTime, t);
     liveBarCache[`${symbol}|${timeframe}`] = Object.assign({ updatedAt: Date.now() }, candle);
     activeHoverMeta.byTime[t] = candle;
+    if (isNewCandle && tvChart && tvChart.timeScale().scrollPosition() <= 3) {
+      tvChart.timeScale().scrollToRealTime();
+    }
   } catch (_) {
     return;
   }
@@ -645,12 +645,48 @@ function startLiveChartStream(sig, precision) {
   stopLiveChartStream();
   activeLiveKey = key;
 
+  const isLive24x7 = (sym) => {
+    const u = String(sym || "").toUpperCase();
+    return u.endsWith("-USD") || u.endsWith("USDT") || [
+      "XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "USDCAD", "USDCHF", "AUDUSD",
+    ].includes(u);
+  };
+  let rolloverTriggeredBucket = 0;
+
+  let livePollInFlight = false;
+  const pollLiveCandle = async (force = false) => {
+    if (selectedSymbol !== sig.symbol || livePollInFlight) return;
+    if (!force && liveWs && liveWs.readyState === WebSocket.OPEN && (Date.now() - lastWsTickMs) < 2200) return;
+    livePollInFlight = true;
+    try {
+      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`);
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (payload && payload.bar) {
+        applyLiveCandleTick(sig.symbol, tf, payload.bar, payload.precision || precision);
+      }
+    } catch (_) {} finally {
+      livePollInFlight = false;
+    }
+  };
+
   const updateClockOnly = () => {
     const cur = getSelectedSig();
     const titleEl = document.getElementById("aiChartTitle");
     if (!titleEl || !cur || cur.symbol !== sig.symbol) return;
     const stepSec = cur.timeframe === "1m" ? 60 : (cur.timeframe === "5m" ? 300 : (cur.timeframe === "15m" ? 900 : 3600));
-    const rem = Math.max(0, stepSec - (Math.floor(Date.now() / 1000) % stepSec));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const curBucket = Math.floor(nowSec / stepSec) * stepSec;
+    if (isLive24x7(cur.symbol) && lastSeriesTime > 0 && curBucket > lastSeriesTime && rolloverTriggeredBucket !== curBucket) {
+      rolloverTriggeredBucket = curBucket;
+      applyLiveCandleTick(cur.symbol, cur.timeframe, {
+        t: curBucket,
+        o: cur.price, h: cur.price, l: cur.price, c: cur.price,
+      }, pricePrec(cur.symbol, cur.price));
+      pollLiveCandle(true);
+      setTimeout(() => scanMarket(false), 1200);
+    }
+    const rem = Math.max(0, stepSec - (nowSec % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
     const ss = String(rem % 60).padStart(2, "0");
     titleEl.textContent = `LIVE • ${cur.symbol} (${cur.timeframe}) — ${ccy(cur.symbol)}${fmt(cur.price, cur.symbol)} | ${cur.market_regime} [${mm}:${ss}]`;
@@ -695,22 +731,6 @@ function startLiveChartStream(sig, precision) {
     } catch (_) {}
   }
 
-  let livePollInFlight = false;
-  const pollLiveCandle = async () => {
-    if (selectedSymbol !== sig.symbol || livePollInFlight) return;
-    if (liveWs && liveWs.readyState === WebSocket.OPEN && (Date.now() - lastWsTickMs) < 2200) return;
-    livePollInFlight = true;
-    try {
-      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`);
-      if (!res.ok) return;
-      const payload = await res.json();
-      if (payload && payload.bar) {
-        applyLiveCandleTick(sig.symbol, tf, payload.bar, payload.precision || precision);
-      }
-    } catch (_) {} finally {
-      livePollInFlight = false;
-    }
-  };
   pollLiveCandle();
   liveTickTimer = setInterval(pollLiveCandle, 1200);
 }
@@ -844,6 +864,7 @@ function renderDeepAI() {
 
     const cachedLive = liveBarCache[`${s.symbol}|${s.timeframe}`];
     const cacheIsFresh = cachedLive && (cachedLive.updatedAt || 0) > lastScanAt;
+    const cacheIsNewerBar = cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time);
     if (cacheIsFresh && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
       const last = tvCandles[tvCandles.length - 1];
       last.high = Math.max(last.high, cachedLive.high, cachedLive.close);
@@ -852,7 +873,7 @@ function renderDeepAI() {
       byTime[last.time] = last;
       s.price = Number(cachedLive.close.toFixed(prec));
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
-    } else if (cacheIsFresh && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time)) {
+    } else if (cacheIsNewerBar) {
       const pureBar = {
         time: cachedLive.time,
         open: cachedLive.open,
@@ -897,6 +918,7 @@ function renderDeepAI() {
     const chartKey = `${s.symbol}|${s.timeframe}`;
     if (chartKey !== lastChartKey) {
       lastChartKey = chartKey;
+      lastRenderedMaxTs = lastSeriesTime;
       tvChart.applyOptions({
         timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
       });
@@ -905,6 +927,11 @@ function renderDeepAI() {
         tvChart.timeScale().setVisibleLogicalRange({ from: total - 50, to: total + 5 });
       } else {
         tvChart.timeScale().fitContent();
+      }
+    } else if (lastSeriesTime > lastRenderedMaxTs) {
+      lastRenderedMaxTs = lastSeriesTime;
+      if (tvChart.timeScale().scrollPosition() <= 3) {
+        tvChart.timeScale().scrollToRealTime();
       }
     }
     startLiveChartStream(s, prec);
@@ -997,7 +1024,11 @@ function renderDeepAI() {
   }
 
   const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss, s.symbol)}` : "&mdash;";
-  const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price, s.symbol)}` : "&mdash;";
+  const isLimitOrder = s.entry_price !== null && s.entry_price !== undefined && (
+    (s.action === "BUY" && s.entry_price < s.price) || (s.action === "SELL" && s.entry_price > s.price)
+  );
+  const entryLabel = isLimitOrder ? `${s.action} LIMIT` : "Entry Zone";
+  const enTxt = s.entry_price !== null ? `${pfx}${fmt(s.entry_price, s.symbol)}${isLimitOrder ? " (Limit)" : ""}` : "&mdash;";
   const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1, s.symbol)}` : "&mdash;";
   const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2, s.symbol)}` : "&mdash;";
   const t3Txt = s.target_3 !== null ? `${pfx}${fmt(s.target_3, s.symbol)}` : "&mdash;";
@@ -1015,7 +1046,7 @@ function renderDeepAI() {
     </div>
     <div class="conf-bar"><div class="conf-fill" style="width:${s.confidence}%;background:${barCol};"></div></div>
     <div class="ai-metrics">
-      <div class="ai-stat"><div class="k">Entry Zone</div><div class="v">${enTxt}</div></div>
+      <div class="ai-stat"><div class="k">${entryLabel}</div><div class="v">${enTxt}</div></div>
       <div class="ai-stat"><div class="k">Stop-Loss</div><div class="v neg">${slTxt}</div></div>
       <div class="ai-stat"><div class="k">VWAP Anchor</div><div class="v">${pfx}${fmt(s.vwap || s.price, s.symbol)}</div></div>
       <div class="ai-stat"><div class="k">Target 1 (1:1)</div><div class="v pos">${t1Txt}</div></div>
@@ -1053,7 +1084,12 @@ function renderSignals() {
     const pfx = ccy(s.symbol);
     const chgCls = s.change_pct >= 0 ? "pos" : "neg";
     const isWait = s.action === "WAIT";
-    const entryTxt = s.entry_price !== null && s.entry_price !== undefined ? `${pfx}${fmt(s.entry_price, s.symbol)}` : "&mdash;";
+    const isLimit = s.entry_price !== null && s.entry_price !== undefined && (
+      (s.action === "BUY" && s.entry_price < s.price) || (s.action === "SELL" && s.entry_price > s.price)
+    );
+    const entryTxt = s.entry_price !== null && s.entry_price !== undefined
+      ? `${pfx}${fmt(s.entry_price, s.symbol)}${isLimit ? '<div class="muted" style="font-size:10px;">LIMIT ORDER</div>' : ""}`
+      : "&mdash;";
     const slTxt = s.stop_loss !== null ? `${pfx}${fmt(s.stop_loss, s.symbol)}` : "&mdash;";
     const t1Txt = s.target_1 !== null ? `${pfx}${fmt(s.target_1, s.symbol)}` : "&mdash;";
     const t2Txt = s.target_2 !== null ? `${pfx}${fmt(s.target_2, s.symbol)}` : "&mdash;";

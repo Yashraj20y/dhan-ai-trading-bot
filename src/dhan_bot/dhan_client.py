@@ -687,14 +687,24 @@ class PublicNSEFeed:
 
     async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
         ckey = (yahoo_symbol, timeframe)
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        is_24x7 = bool(
+            self._coinbase_pair(yahoo_symbol)
+            or self._binance_pair(yahoo_symbol)
+            or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
+            or yahoo_symbol in _KRAKEN_FX_MAP
+        )
         now = time.time()
+        cur_bucket = int(now) - (int(now) % step)
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 3.5:
+        if cached and (now - cached[0]) < 3.5 and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket):
             return cached[1]
 
         async with self._sem:
+            now_inner = time.time()
+            cur_bucket_inner = int(now_inner) - (int(now_inner) % step)
             cached = self._cache.get(ckey)
-            if cached and (time.time() - cached[0]) < 3.5:
+            if cached and (now_inner - cached[0]) < 3.5 and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket_inner):
                 return cached[1]
 
             if self._coinbase_pair(yahoo_symbol):
@@ -778,9 +788,17 @@ class PublicNSEFeed:
     async def fetch_live_tick(self, yahoo_symbol: str, timeframe: str = "1m") -> Candle | None:
         """Fetch only the latest live forming candle quickly (0.9s cache) for real-time chart updates."""
         ckey = (yahoo_symbol, timeframe)
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        is_24x7 = bool(
+            self._coinbase_pair(yahoo_symbol)
+            or self._binance_pair(yahoo_symbol)
+            or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
+            or yahoo_symbol in _KRAKEN_FX_MAP
+        )
         now = time.time()
+        cur_bucket = int(now) - (int(now) % step)
         cached = self._live_cache.get(ckey)
-        if cached and (now - cached[0]) < 0.9:
+        if cached and (now - cached[0]) < 0.9 and (not is_24x7 or cached[1].ts >= cur_bucket):
             return cached[1]
 
         if self._coinbase_pair(yahoo_symbol):

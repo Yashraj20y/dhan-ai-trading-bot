@@ -305,8 +305,8 @@ def analyze_symbol(
     fast_p, slow_p, macro_p = (5, 13, 50) if is_scalp else (9, 21, 50)
     rsi_p, atr_p, adx_p = (9, 10, 10) if is_scalp else (14, 14, 14)
     macd_cfg = (6, 13, 5) if is_scalp else (12, 26, 9)
-    adx_min = 14.0 if is_scalp else 17.0
-    adx_trend_min = 16.0 if is_scalp else 18.0
+    adx_min = 16.0 if is_scalp else 18.0
+    adx_trend_min = 17.5 if is_scalp else 19.0
 
     closes = [c.close for c in candles]
     ema_fast = compute_ema(closes, fast_p)
@@ -387,39 +387,44 @@ def analyze_symbol(
         and scalp_bear_ok
     )
 
-    # Anti-chasing guard: keep wider tolerance only on fresh EMA crossovers/breakouts; block late exhausted chases
-    not_overextended = abs(price - fast_now) <= atr * (2.2 if is_scalp else 2.1)
+    # Anti-chasing guard: allow wider extension only on genuine fresh volume-confirmed breakouts (as a Pullback Limit setup)
+    not_overextended = abs(price - fast_now) <= atr * (1.60 if is_scalp else 1.75)
     fresh_cross_window = abs(fast_prev - slow_prev) <= atr * (0.45 if is_scalp else 0.55) or bullish_cross or bearish_cross
+    vol_breakout = avg_vol > 0 and volume_ratio >= 1.65
     early_not_overextended = abs(price - fast_now) <= (
-        max(atr * 3.8, price * 0.012) if fresh_cross_window else max(atr * 2.1, price * 0.006)
+        max(atr * 3.5, price * 0.01) if (fresh_cross_window and vol_breakout) else max(atr * 1.65, price * 0.005)
     )
     bar_rng = max(cur_bar.high - cur_bar.low, price * 1e-6)
     bar_body = abs(cur_bar.close - cur_bar.open)
-    solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close > prev_bar.close
-    solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.40 and cur_bar.close < prev_bar.close
-    early_adx_min = 11.5 if is_scalp else 14.0
-    early_bull_rsi_max = 80.0 if fresh_cross_window else 68.0
-    early_bear_rsi_min = 20.0 if fresh_cross_window else 32.0
+    solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close > prev_bar.close
+    solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close < prev_bar.close
+    early_adx_min = 13.5 if is_scalp else 15.0
+    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (72.0 if vol_breakout else 67.0)
+    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (28.0 if vol_breakout else 33.0)
+    macro_bull_ok = price > macro_now and fast_now > macro_now * 0.999
+    macro_bear_ok = price < macro_now and fast_now < macro_now * 1.001
     early_bull = (
-        price > fast_now
+        macro_bull_ok
+        and price > fast_now
         and fast_now >= slow_now
         and solid_bull_bar
         and macd_hist > macd_prev
         and (macd_hist > 0 or price >= vwap)
         and 44.0 <= rsi <= early_bull_rsi_max
         and htf_bias != "BEAR"
-        and adx >= early_adx_min
+        and (adx >= early_adx_min or (fresh_cross_window and vol_breakout))
         and early_not_overextended
     )
     early_bear = (
-        price < fast_now
+        macro_bear_ok
+        and price < fast_now
         and fast_now <= slow_now
         and solid_bear_bar
         and macd_hist < macd_prev
         and (macd_hist < 0 or price <= vwap)
         and early_bear_rsi_min <= rsi <= 56.0
         and htf_bias != "BULL"
-        and adx >= early_adx_min
+        and (adx >= early_adx_min or (fresh_cross_window and vol_breakout))
         and early_not_overextended
     )
 
@@ -475,11 +480,11 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(84, int(73 + max(0.0, adx - early_adx_min)))
         reason = f"Early Fast SELL: Breakdown Below EMA{fast_p}/{slow_p} + Falling MACD (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bull_score >= 4 and fast_now > slow_now and price > fast_now and macd_hist > 0 and 42.0 <= rsi <= 85.0 and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
+    elif bull_score >= 4 and macro_bull_ok and fast_now > slow_now and price > fast_now and macd_hist > 0 and (44.0 <= rsi <= (84.0 if adx >= 28.0 else 68.0)) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
         action = "BUY"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed BUY Trend: EMA{fast_p}>{slow_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bear_score >= 4 and fast_now < slow_now and price < fast_now and macd_hist < 0 and 0.0 <= rsi <= 58.0 and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
+    elif bear_score >= 4 and macro_bear_ok and fast_now < slow_now and price < fast_now and macd_hist < 0 and ((0.0 if adx >= 28.0 else 32.0) <= rsi <= 56.0) and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
         action = "SELL"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed SELL Trend: EMA{fast_p}<{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
@@ -500,13 +505,13 @@ def analyze_symbol(
         max_atr_mult = 2.5 if is_scalp else 3.2
     elif is_fx:
         min_risk_pct = 0.0010 if is_scalp else 0.0015
-        max_atr_mult = 2.0 if is_scalp else 2.6
+        max_atr_mult = 2.2 if is_scalp else 2.6
     elif is_commodity:
         min_risk_pct = 0.0025 if is_scalp else 0.0040
         max_atr_mult = 2.2 if is_scalp else 2.8
     else:
         min_risk_pct = 0.0020 if is_scalp else 0.0030
-        max_atr_mult = 2.0 if is_scalp else 2.6
+        max_atr_mult = 2.1 if is_scalp else 2.6
     tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 2.0, 3.0)
 
     if action == "WAIT":
@@ -516,23 +521,27 @@ def analyze_symbol(
         target_2 = None
         target_3 = None
     elif action == "SELL":
-        entry_price = round(price, prec)
         recent_high = max(c.high for c in candles[-swing_bars:])
-        raw_risk = max(recent_high - price, atr * (1.5 if is_scalp else 1.8))
-        risk = max(min(raw_risk, atr * max_atr_mult), price * min_risk_pct)
-        stop_loss = round(price + risk, prec)
-        target_1 = round(price - risk * tp_mults[0], prec)
-        target_2 = round(price - risk * tp_mults[1], prec)
-        target_3 = round(price - risk * tp_mults[2], prec)
+        limit_zone = round(min(fast_now - atr * 0.20, recent_high - atr * 0.55), prec)
+        # On stretched impulse spikes (> 1.40 ATR below EMA fast), place an early Sell Limit retest entry
+        entry_price = round(max(price, limit_zone), prec) if (fast_now - price) > atr * 1.40 else round(price, prec)
+        raw_risk = max(recent_high - entry_price, atr * (1.5 if is_scalp else 1.8))
+        risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
+        stop_loss = round(entry_price + risk, prec)
+        target_1 = round(entry_price - risk * tp_mults[0], prec)
+        target_2 = round(entry_price - risk * tp_mults[1], prec)
+        target_3 = round(entry_price - risk * tp_mults[2], prec)
     else:
-        entry_price = round(price, prec)
         recent_low = min(c.low for c in candles[-swing_bars:])
-        raw_risk = max(price - recent_low, atr * (1.5 if is_scalp else 1.8))
-        risk = max(min(raw_risk, atr * max_atr_mult), price * min_risk_pct)
-        stop_loss = round(price - risk, prec)
-        target_1 = round(price + risk * tp_mults[0], prec)
-        target_2 = round(price + risk * tp_mults[1], prec)
-        target_3 = round(price + risk * tp_mults[2], prec)
+        limit_zone = round(max(fast_now + atr * 0.20, recent_low + atr * 0.55), prec)
+        # On stretched impulse spikes (> 1.40 ATR above EMA fast), place an early Buy Limit pullback entry
+        entry_price = round(min(price, limit_zone), prec) if (price - fast_now) > atr * 1.40 else round(price, prec)
+        raw_risk = max(entry_price - recent_low, atr * (1.5 if is_scalp else 1.8))
+        risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
+        stop_loss = round(entry_price - risk, prec)
+        target_1 = round(entry_price + risk * tp_mults[0], prec)
+        target_2 = round(entry_price + risk * tp_mults[1], prec)
+        target_3 = round(entry_price + risk * tp_mults[2], prec)
 
     lookback = candles[-30:]
     support_level = round(min(c.low for c in lookback), prec)

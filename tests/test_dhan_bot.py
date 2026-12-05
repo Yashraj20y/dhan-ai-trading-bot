@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v10"
+        assert health["build"] == "live-chart-sync-v11"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1228,6 +1228,76 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
         assert data["prices"]["XAUUSD"] == pytest.approx(2650.125, abs=1e-4)
         assert data["prices"]["EURUSD"] == pytest.approx(1.08615, abs=1e-6)
         assert "RELIANCE" not in data["prices"]
+
+
+@pytest.mark.asyncio
+async def test_pullback_limit_entry_avoids_chasing_and_preserved_by_server(tmp_path: Path) -> None:
+    # Flat consolidation followed by sharp volume breakout > 1.40 ATR above EMA5 -> early BUY LIMIT retest
+    closes = [100.0 + (0.05 if i % 2 == 0 else -0.05) for i in range(60)] + [100.35, 100.95]
+    candles_flat = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=c - (0.45 if i >= 60 else (0.02 if i % 2 == 0 else -0.02)),
+            high=max(c, c - (0.45 if i >= 60 else 0)) + 0.05,
+            low=min(c, c - (0.45 if i >= 60 else 0)) - 0.05,
+            close=c,
+            volume=2200.0 if i >= 60 else 900.0,
+        )
+        for i, c in enumerate(closes)
+    ]
+    sig = analyze_symbol("ETH-USD", "Ethereum", "1m", candles_flat, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action == "BUY"
+    assert sig.entry_price is not None and sig.entry_price < sig.price
+
+    live_bar = Candle(
+        ts=candles_flat[-1].ts + 60,
+        open=candles_flat[-1].close,
+        high=candles_flat[-1].close + 0.04,
+        low=sig.entry_price + 0.05,
+        close=candles_flat[-1].close - 0.15,
+        volume=1400.0,
+    )
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_FakeFeed(candles_flat + [live_bar]))  # type: ignore[arg-type]
+    res = await app.state.run_scan_cycle("1m")
+    eth = next(s for s in res if s.symbol == "ETH-USD")
+    assert eth.action == "BUY"
+    assert eth.entry_price == sig.entry_price
+    assert eth.entry_price < eth.price
+    assert "LIMIT" in eth.reason
+
+
+@pytest.mark.asyncio
+async def test_24x7_cache_invalidates_immediately_on_candle_bucket_rollover(monkeypatch) -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    fake_now = [1_796_374_558.0]  # 2s before 1m rollover (bucket 1_796_374_500 -> 1_796_374_560)
+    monkeypatch.setattr("dhan_bot.dhan_client.time.time", lambda: fake_now[0])
+
+    calls = {"ticker": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "ticker" in url:
+            calls["ticker"] += 1
+            px = "1566.10" if calls["ticker"] == 1 else "1567.80"
+            return httpx.Response(200, json={"price": px})
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        t1 = await feed.fetch_live_tick("ETH-USD", "1m")
+        assert t1 is not None and t1.ts == 1_796_374_500
+        # Advance just 2.5s across minute rollover: must NOT wait for cache TTL and must open next minute bucket!
+        fake_now[0] = 1_796_374_560.5
+        t2 = await feed.fetch_live_tick("ETH-USD", "1m")
+        assert t2 is not None and t2.ts == 1_796_374_560
+        assert calls["ticker"] == 2
+    finally:
+        await client.aclose()
+
 
 
 

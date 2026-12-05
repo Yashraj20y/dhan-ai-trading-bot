@@ -607,6 +607,15 @@ def create_app(
             ):
                 sig = live_sig.model_copy(update={"reason": f"Early Live Entry: {live_sig.reason}"})
         prec = price_precision(item.symbol, item.dhan_segment, live_bar.close)
+        closed_price = sig.price
+        is_limit_setup = (
+            sig.action in ("BUY", "SELL")
+            and sig.entry_price is not None
+            and (
+                (sig.action == "BUY" and sig.entry_price < closed_price)
+                or (sig.action == "SELL" and sig.entry_price > closed_price)
+            )
+        )
         sig.price = round(live_bar.close, prec)
         # Ensure the live forming candle is always present at the end of chart_candles
         live_chart_bar = {
@@ -660,12 +669,20 @@ def create_app(
                 "chart_ema_slow": updated_ema_slow,
             }
         )
-        # Anchor fresh signal entry right at live spot price without shrinking SL; block stale signals already past T1
-        if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None and sig.price != sig.entry_price:
+        # Preserve early Pullback LIMIT entry zones; only re-anchor immediate market entries to live price
+        if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None:
             is_buy = sig.action == "BUY"
             orig_risk = abs(sig.entry_price - sig.stop_loss)
-            past_t1 = sig.target_1 is not None and (
-                (is_buy and live_bar.close >= sig.target_1) or (not is_buy and live_bar.close <= sig.target_1)
+            missed_limit_runaway = sig.target_2 is not None and (
+                (is_buy and live_bar.close >= sig.target_2) or (not is_buy and live_bar.close <= sig.target_2)
+            )
+            past_t1 = (
+                missed_limit_runaway
+                if is_limit_setup
+                else (
+                    sig.target_1 is not None
+                    and ((is_buy and live_bar.close >= sig.target_1) or (not is_buy and live_bar.close <= sig.target_1))
+                )
             )
             still_valid = (live_bar.close > sig.stop_loss and not past_t1) if is_buy else (live_bar.close < sig.stop_loss and not past_t1)
             if past_t1 and (item.symbol, timeframe) not in locked_signals:
@@ -681,7 +698,27 @@ def create_app(
                         "reason": "Price already extended past T1 — waiting for clean pullback entry",
                     }
                 )
-            elif still_valid and orig_risk > 0:
+            elif is_limit_setup:
+                if (item.symbol, timeframe) not in locked_signals and not past_t1:
+                    sl_broken = (is_buy and live_bar.close <= sig.stop_loss) or (not is_buy and live_bar.close >= sig.stop_loss)
+                    if sl_broken:
+                        sig = sig.model_copy(
+                            update={
+                                "action": "WAIT",
+                                "confidence": 42,
+                                "entry_price": None,
+                                "stop_loss": None,
+                                "target_1": None,
+                                "target_2": None,
+                                "target_3": None,
+                                "reason": "Pullback broke SL before limit trigger — setup invalidated",
+                            }
+                        )
+                    elif (is_buy and sig.price > sig.entry_price) or (not is_buy and sig.price < sig.entry_price):
+                        sig = sig.model_copy(
+                            update={"reason": f"{sig.action} LIMIT @ {sig.entry_price}: {sig.reason}"}
+                        )
+            elif sig.price != sig.entry_price and still_valid and orig_risk > 0:
                 risk = max(abs(sig.price - sig.stop_loss), orig_risk)
                 tp_mults = (0.75, 1.35, 2.0) if timeframe == "1m" else (1.0, 2.0, 3.0)
                 sign = 1 if is_buy else -1
@@ -770,7 +807,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v10",
+            "build": "live-chart-sync-v11",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -834,10 +871,15 @@ def create_app(
                             header = f"🔄 <b>REVERSAL: {s.symbol} → {s.action} ({timeframe})</b>"
                         else:
                             header = f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>"
+                        is_limit_order = s.entry_price is not None and (
+                            (s.action == "BUY" and s.entry_price < s.price)
+                            or (s.action == "SELL" and s.entry_price > s.price)
+                        )
+                        entry_tag = f"{pfx}{s.entry_price} ({s.action} LIMIT)" if is_limit_order else f"{pfx}{s.entry_price}"
                         sent = await tg.send_message(
                             f"{header}\n"
                             f"Conf: <b>{s.confidence}%</b> | Regime: {s.market_regime}\n"
-                            f"Entry: <b>{pfx}{s.entry_price}</b> | LTP: {pfx}{s.price}\n"
+                            f"Entry: <b>{entry_tag}</b> | LTP: {pfx}{s.price}\n"
                             f"SL: {pfx}{s.stop_loss}\n"
                             f"T1: {pfx}{s.target_1} | T2: {pfx}{s.target_2} | T3: {pfx}{s.target_3}\n"
                             f"<i>{s.reason}</i>"
