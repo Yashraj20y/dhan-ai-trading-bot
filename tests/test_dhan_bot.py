@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v11"
+        assert health["build"] == "live-chart-sync-v12"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1253,8 +1253,8 @@ async def test_pullback_limit_entry_avoids_chasing_and_preserved_by_server(tmp_p
         ts=candles_flat[-1].ts + 60,
         open=candles_flat[-1].close,
         high=candles_flat[-1].close + 0.04,
-        low=sig.entry_price + 0.05,
-        close=candles_flat[-1].close - 0.15,
+        low=sig.entry_price + 0.02,
+        close=sig.entry_price + 0.04,
         volume=1400.0,
     )
     cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)

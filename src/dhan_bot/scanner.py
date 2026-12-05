@@ -398,9 +398,9 @@ def analyze_symbol(
     bar_body = abs(cur_bar.close - cur_bar.open)
     solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close > prev_bar.close
     solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close < prev_bar.close
-    early_adx_min = 13.5 if is_scalp else 15.0
-    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (72.0 if vol_breakout else 67.0)
-    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (28.0 if vol_breakout else 33.0)
+    early_adx_min = 15.0 if is_scalp else 17.5
+    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (70.0 if vol_breakout else 66.0)
+    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (30.0 if vol_breakout else 34.0)
     macro_bull_ok = price > macro_now and fast_now > macro_now * 0.999
     macro_bear_ok = price < macro_now and fast_now < macro_now * 1.001
     early_bull = (
@@ -408,9 +408,10 @@ def analyze_symbol(
         and price > fast_now
         and fast_now >= slow_now
         and solid_bull_bar
+        and macd_hist > 0
         and macd_hist > macd_prev
-        and (macd_hist > 0 or price >= vwap)
-        and 44.0 <= rsi <= early_bull_rsi_max
+        and price >= vwap * 0.9995
+        and 45.0 <= rsi <= early_bull_rsi_max
         and htf_bias != "BEAR"
         and (adx >= early_adx_min or (fresh_cross_window and vol_breakout))
         and early_not_overextended
@@ -420,9 +421,10 @@ def analyze_symbol(
         and price < fast_now
         and fast_now <= slow_now
         and solid_bear_bar
+        and macd_hist < 0
         and macd_hist < macd_prev
-        and (macd_hist < 0 or price <= vwap)
-        and early_bear_rsi_min <= rsi <= 56.0
+        and price <= vwap * 1.0005
+        and early_bear_rsi_min <= rsi <= 55.0
         and htf_bias != "BULL"
         and (adx >= early_adx_min or (fresh_cross_window and vol_breakout))
         and early_not_overextended
@@ -522,10 +524,11 @@ def analyze_symbol(
         target_3 = None
     elif action == "SELL":
         recent_high = max(c.high for c in candles[-swing_bars:])
-        limit_zone = round(min(fast_now - atr * 0.20, recent_high - atr * 0.55), prec)
-        # On stretched impulse spikes (> 1.40 ATR below EMA fast), place an early Sell Limit retest entry
-        entry_price = round(max(price, limit_zone), prec) if (fast_now - price) > atr * 1.40 else round(price, prec)
-        raw_risk = max(recent_high - entry_price, atr * (1.5 if is_scalp else 1.8))
+        limit_zone = round(min(fast_now - atr * 0.25, price + atr * 0.38), prec)
+        # On extended impulse (> 1.15 ATR), propose an early high-fill Sell Limit retest so entries are not missed
+        entry_price = round(max(price, limit_zone), prec) if (fast_now - price) > atr * 1.15 else round(price, prec)
+        # Add 0.35 ATR liquidity-sweep buffer behind swing high so wicks do not prematurely tag SL
+        raw_risk = max((recent_high - entry_price) + atr * 0.35, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
         stop_loss = round(entry_price + risk, prec)
         target_1 = round(entry_price - risk * tp_mults[0], prec)
@@ -533,10 +536,11 @@ def analyze_symbol(
         target_3 = round(entry_price - risk * tp_mults[2], prec)
     else:
         recent_low = min(c.low for c in candles[-swing_bars:])
-        limit_zone = round(max(fast_now + atr * 0.20, recent_low + atr * 0.55), prec)
-        # On stretched impulse spikes (> 1.40 ATR above EMA fast), place an early Buy Limit pullback entry
-        entry_price = round(min(price, limit_zone), prec) if (price - fast_now) > atr * 1.40 else round(price, prec)
-        raw_risk = max(entry_price - recent_low, atr * (1.5 if is_scalp else 1.8))
+        limit_zone = round(max(fast_now + atr * 0.25, price - atr * 0.38), prec)
+        # On extended impulse (> 1.15 ATR), propose an early high-fill Buy Limit pullback so entries are not missed
+        entry_price = round(min(price, limit_zone), prec) if (price - fast_now) > atr * 1.15 else round(price, prec)
+        # Add 0.35 ATR liquidity-sweep buffer below swing low so wicks do not prematurely tag SL
+        raw_risk = max((entry_price - recent_low) + atr * 0.35, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
         stop_loss = round(entry_price - risk, prec)
         target_1 = round(entry_price + risk * tp_mults[0], prec)

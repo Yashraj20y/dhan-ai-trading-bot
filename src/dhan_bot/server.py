@@ -590,8 +590,8 @@ def create_app(
             )
             live_rng = max(live_bar.high - live_bar.low, 0.0)
             live_body = abs(live_bar.close - live_bar.open)
-            min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00015 if item.dhan_segment == "COMMODITY" else 0.00025)
-            min_body = max(live_rng * 0.28, live_bar.close * min_pct)
+            min_pct = 0.00012 if item.dhan_segment == "FX" else (0.00025 if item.dhan_segment == "COMMODITY" else 0.00045)
+            min_body = max(live_rng * 0.45, live_bar.close * min_pct)
             if (
                 live_sig.action == "BUY"
                 and live_bar.close > live_bar.open
@@ -807,7 +807,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v11",
+            "build": "live-chart-sync-v12",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
