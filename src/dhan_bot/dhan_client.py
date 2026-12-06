@@ -259,17 +259,17 @@ class PublicNSEFeed:
         try:
             resp = await self._http.get(
                 f"https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/{pair_path}",
-                timeout=3.0,
+                timeout=3.5,
             )
             if resp.status_code != 200:
-                return cached[1] if cached else None
+                return cached[1] if (cached and (now - cached[0]) < 30.0) else None
             payload = resp.json()
             if not isinstance(payload, list) or not payload:
-                return cached[1] if cached else None
+                return cached[1] if (cached and (now - cached[0]) < 30.0) else None
             profiles = payload[0].get("spreadProfilePrices") or []
             chosen = next((p for p in profiles if p.get("spreadProfile") == "standard"), None) or (profiles[0] if profiles else None)
             if not chosen:
-                return cached[1] if cached else None
+                return cached[1] if (cached and (now - cached[0]) < 30.0) else None
             bid = float(chosen.get("bid") or 0.0)
             ask = float(chosen.get("ask") or 0.0)
             if bid > 0 and ask > 0:
@@ -278,7 +278,7 @@ class PublicNSEFeed:
                 return mid
         except Exception:
             pass
-        return cached[1] if cached else None
+        return cached[1] if (cached and (now - cached[0]) < 30.0) else None
 
     async def _fetch_spot_gold_mid(self) -> float | None:
         """Fetch live institutional Spot Gold (XAU/USD) mid price to remove COMEX futures basis."""
@@ -425,6 +425,32 @@ class PublicNSEFeed:
             )
             for r in rows_sorted
         ]
+        # Fill any 1-5m lag gap at the tail of Coinbase /candles using real-time Binance bars
+        now_ts = int(time.time())
+        cur_bucket = now_ts - (now_ts % granularity)
+        if candles and candles[-1].ts < cur_bucket:
+            try:
+                b_bars = await self._fetch_binance_crypto(yahoo_symbol, timeframe, limit=25)
+                if b_bars:
+                    anchor = next((b for b in reversed(b_bars) if b.ts <= candles[-1].ts), None)
+                    if anchor is not None and abs(candles[-1].close - anchor.close) < max(candles[-1].close, 1e-6) * 0.05:
+                        seam = candles[-1].close - anchor.close
+                        missing = [
+                            Candle(
+                                ts=b.ts,
+                                open=b.open + seam,
+                                high=b.high + seam,
+                                low=b.low + seam,
+                                close=b.close + seam,
+                                volume=b.volume,
+                            )
+                            for b in b_bars
+                            if candles[-1].ts < b.ts <= cur_bucket
+                        ]
+                        if missing:
+                            candles = (candles + missing)[-150:]
+            except Exception:
+                pass
         # Overlay current live spot price onto the current bucket because Coinbase /candles lags 1-4m
         if isinstance(live_tick, Candle) and candles:
             last = candles[-1]
@@ -437,7 +463,7 @@ class PublicNSEFeed:
                         high=max(last.high, live_tick.close),
                         low=min(last.low, live_tick.close),
                         close=live_tick.close,
-                        volume=last.volume,
+                        volume=max(last.volume, live_tick.volume),
                     )
                 elif live_tick.ts > last.ts:
                     open_px = last.close
@@ -447,7 +473,7 @@ class PublicNSEFeed:
                         high=max(open_px, live_tick.close),
                         low=min(open_px, live_tick.close),
                         close=live_tick.close,
-                        volume=0.0,
+                        volume=live_tick.volume,
                     )])[-150:]
                 self._spot_bars[ckey] = candles[-1]
         return candles
@@ -457,48 +483,68 @@ class PublicNSEFeed:
         if not pair:
             return None
         url = f"https://api.exchange.coinbase.com/products/{pair}/ticker"
+        price = 0.0
         try:
             resp = await self._http.get(url, headers={"User-Agent": "dhan-scanner-bot/1.0"})
-            if resp.status_code >= 400:
-                return None
-            data = resp.json()
-            if not isinstance(data, dict):
-                return None
-            price = float(data.get("price") or 0)
-            if price <= 0:
-                bid = float(data.get("bid") or 0)
-                ask = float(data.get("ask") or 0)
-                if bid > 0 and ask > 0:
-                    price = (bid + ask) / 2.0
-            if price <= 0:
-                return None
-            ckey = (yahoo_symbol, timeframe)
-            step = _TIMEFRAME_SECONDS.get(timeframe, 300)
-            now_ts = int(time.time())
-            cur_bucket = now_ts - (now_ts % step)
-            prev_spot = self._spot_bars.get(ckey)
-            fallback_open: float | None = None
-            scan_cached = self._cache.get(ckey)
-            scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
-            if scan_bars:
-                last_scan = scan_bars[-1]
-                if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
-                    prev_spot = last_scan
-                elif last_scan.ts < cur_bucket:
-                    fallback_open = last_scan.close
-            return self._merge_spot_tick(
-                prev_spot,
-                fallback_open,
-                price,
-                timeframe,
-                now_ts=now_ts,
-            )
+            if resp.status_code < 400:
+                data = resp.json()
+                if isinstance(data, dict):
+                    price = float(data.get("price") or 0)
+                    if price <= 0:
+                        bid = float(data.get("bid") or 0)
+                        ask = float(data.get("ask") or 0)
+                        if bid > 0 and ask > 0:
+                            price = (bid + ask) / 2.0
         except Exception:
-            return None
+            price = 0.0
 
-    async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str) -> list[Candle]:
+        vol = 0.0
+        if price <= 0:
+            try:
+                b_bars = await self._fetch_binance_crypto(yahoo_symbol, timeframe, limit=10)
+                if b_bars:
+                    ckey = (yahoo_symbol, timeframe)
+                    scan_cached = self._cache.get(ckey)
+                    scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
+                    seam = 0.0
+                    if scan_bars:
+                        anchor = next((b for b in reversed(b_bars) if b.ts <= scan_bars[-1].ts), None)
+                        if anchor is not None and abs(scan_bars[-1].close - anchor.close) < max(scan_bars[-1].close, 1e-6) * 0.05:
+                            seam = scan_bars[-1].close - anchor.close
+                    price = b_bars[-1].close + seam
+                    vol = b_bars[-1].volume
+            except Exception:
+                return None
+        if price <= 0:
+            return None
+        ckey = (yahoo_symbol, timeframe)
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        now_ts = int(time.time())
+        cur_bucket = now_ts - (now_ts % step)
+        prev_spot = self._spot_bars.get(ckey)
+        fallback_open: float | None = None
+        scan_cached = self._cache.get(ckey)
+        scan_bars = scan_cached[1] if scan_cached else self._last_good_candles.get(ckey)
+        if scan_bars:
+            last_scan = scan_bars[-1]
+            if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
+                prev_spot = last_scan
+            elif last_scan.ts < cur_bucket:
+                fallback_open = last_scan.close
+        bar = self._merge_spot_tick(
+            prev_spot,
+            fallback_open,
+            price,
+            timeframe,
+            now_ts=now_ts,
+        )
+        if vol > 0 and bar.volume == 0.0:
+            bar = Candle(ts=bar.ts, open=bar.open, high=bar.high, low=bar.low, close=bar.close, volume=vol)
+        return bar
+
+    async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str, limit: int = 150) -> list[Candle]:
         pair = self._binance_pair(yahoo_symbol) or f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
-        url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit=150"
+        url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit={limit}"
         resp = await self._http.get(url)
         if resp.status_code >= 400:
             raise DhanAPIError(f"Binance data feed error ({resp.status_code}) for {pair}")
@@ -656,7 +702,7 @@ class PublicNSEFeed:
         cur_bucket = now_ts - (now_ts % step)
         existing_spot = self._spot_bars.get(ckey)
 
-        if aligned and aligned[-1].ts == cur_bucket:
+        if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
             hi = max(last.high, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
             lo = min(last.low, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
@@ -685,6 +731,15 @@ class PublicNSEFeed:
 
         return aligned
 
+    @staticmethod
+    def _is_nse_open_ist() -> bool:
+        """Return True during Indian equity market hours (Mon-Fri 09:00-15:45 IST)."""
+        ist = datetime.utcnow() + timedelta(hours=5, minutes=30)
+        if ist.weekday() >= 5:
+            return False
+        mins = ist.hour * 60 + ist.minute
+        return (9 * 60) <= mins <= (15 * 60 + 45)
+
     async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
         ckey = (yahoo_symbol, timeframe)
         step = _TIMEFRAME_SECONDS.get(timeframe, 300)
@@ -694,17 +749,18 @@ class PublicNSEFeed:
             or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
             or yahoo_symbol in _KRAKEN_FX_MAP
         )
+        cache_ttl = 2.0 if is_24x7 else (10.0 if self._is_nse_open_ist() else 60.0)
         now = time.time()
         cur_bucket = int(now) - (int(now) % step)
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < 3.5 and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket):
+        if cached and (now - cached[0]) < cache_ttl and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket):
             return cached[1]
 
         async with self._sem:
             now_inner = time.time()
             cur_bucket_inner = int(now_inner) - (int(now_inner) % step)
             cached = self._cache.get(ckey)
-            if cached and (now_inner - cached[0]) < 3.5 and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket_inner):
+            if cached and (now_inner - cached[0]) < cache_ttl and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket_inner):
                 return cached[1]
 
             if self._coinbase_pair(yahoo_symbol):

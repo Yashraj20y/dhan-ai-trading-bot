@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v12"
+        assert health["build"] == "live-chart-sync-v13"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1297,6 +1297,147 @@ async def test_24x7_cache_invalidates_immediately_on_candle_bucket_rollover(monk
         assert calls["ticker"] == 2
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_coinbase_lag_gap_filled_by_binance_with_real_volume(monkeypatch) -> None:
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    base_ts = 1_796_374_200
+    cur_m = base_ts + 62 * 60
+    monkeypatch.setattr("dhan_bot.dhan_client.time.time", lambda: float(cur_m + 12))
+
+    # Coinbase /candles stops 3 minutes early (at cur_m - 180)
+    cb_rows_desc = [
+        [base_ts + i * 60, 44900.0 + i, 44915.0 + i, 44902.0 + i, 44910.0 + i, 12.5]
+        for i in reversed(range(60))
+    ]
+    # Binance has continuous 1m bars up to cur_m with real volume
+    b_rows = [
+        [(base_ts + i * 60) * 1000, f"{44912.0 + i:.2f}", f"{44925.0 + i:.2f}", f"{44910.0 + i:.2f}", f"{44920.0 + i:.2f}", "18.4"]
+        for i in range(45, 63)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "api.exchange.coinbase.com/products/BTC-USD/candles" in url:
+            return httpx.Response(200, json=cb_rows_desc)
+        if "api.exchange.coinbase.com/products/BTC-USD/ticker" in url:
+            return httpx.Response(200, json={"price": "44975.00"})
+        if "data-api.binance.vision" in url:
+            return httpx.Response(200, json=b_rows)
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("BTC-USD", "1m")
+        assert bars[-1].ts == cur_m
+        assert all((bars[i].ts - bars[i - 1].ts) == 60 for i in range(1, len(bars)))
+        assert bars[-2].volume == pytest.approx(18.4, abs=1e-3)
+        assert bars[-1].close == pytest.approx(44975.00, abs=1e-2)
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_1m_early_live_entry_triggers_even_when_tick_volume_is_zero(tmp_path: Path) -> None:
+    # Sideways base followed by 1st breakout close + forming live 1m bar whose volume=0.0 (live tick feed)
+    closes = [100.0 + (0.06 if i % 2 == 0 else -0.06) for i in range(60)] + [100.32]
+    closed_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=c - (0.32 if i == 60 else (0.02 if i % 2 == 0 else -0.02)),
+            high=max(c, c - (0.32 if i == 60 else 0)) + 0.05,
+            low=min(c, c - (0.32 if i == 60 else 0)) - 0.05,
+            close=c,
+            volume=1800.0 if i == 60 else 900.0,
+        )
+        for i, c in enumerate(closes)
+    ]
+    live_tick_zero_vol = Candle(
+        ts=closed_bars[-1].ts + 60,
+        open=100.32,
+        high=100.90,
+        low=100.30,
+        close=100.85,
+        volume=0.0,
+    )
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_FakeFeed(closed_bars + [live_tick_zero_vol]))  # type: ignore[arg-type]
+    res = await app.state.run_scan_cycle("1m")
+    btc = next(s for s in res if s.symbol == "BTC-USD")
+    assert btc.action == "BUY"
+
+
+@pytest.mark.asyncio
+async def test_telegram_alert_retried_and_exit_not_lost_on_transient_failure(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.notifier import TelegramNotifier
+
+    attempts = {"count": 0}
+
+    async def tg_handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 0.1}})
+        return httpx.Response(200, json={"ok": True})
+
+    tg_cfg = Settings(telegram_bot_token="bot123", telegram_chat_id="999")
+    tg_client = httpx.AsyncClient(transport=httpx.MockTransport(tg_handler))
+    notifier = TelegramNotifier(tg_cfg, http=tg_client)
+    try:
+        ok = await notifier.send_message("test alert")
+        assert ok is True
+        assert attempts["count"] == 2
+    finally:
+        await tg_client.aclose()
+
+    # Also verify server keeps unsent exit alerts in queue and catches intervening 1m SL wicks between scans
+    class _FlakyTg(_FakeTelegram):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_next_sl = True
+
+        async def send_message(self, text: str) -> bool:
+            if self.fail_next_sl and "STOP-LOSS HIT: ETH-USD" in text:
+                self.fail_next_sl = False
+                return False
+            self.messages.append(text)
+            return True
+
+    candles = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=p - 0.15,
+            high=p * 1.006,
+            low=p * 0.994,
+            close=p,
+            volume=1600.0 if i >= 60 else 1000.0,
+        )
+        for i, p in enumerate(_uptrend_with_pullbacks(63))
+    ]
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    fake_feed = _FakeFeed(candles)
+    flaky_tg = _FlakyTg()
+    app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=fake_feed, notifier=flaky_tg)  # type: ignore[arg-type]
+
+    first = await app.state.run_scan_cycle("1m")
+    eth = next(s for s in first if s.symbol == "ETH-USD")
+    assert eth.action == "BUY" and eth.stop_loss is not None
+    flaky_tg.messages.clear()
+
+    # Intervening bar t+1 hits SL, while scan runs later on bar t+2 (bounced price)
+    sl_wick_bar = Candle(ts=candles[-1].ts + 60, open=eth.price, high=eth.price, low=eth.stop_loss - 0.5, close=eth.price, volume=1500.0)
+    later_bar = Candle(ts=candles[-1].ts + 120, open=eth.price, high=eth.price + 0.3, low=eth.price - 0.1, close=eth.price + 0.2, volume=1400.0)
+    fake_feed.candles = candles + [sl_wick_bar, later_bar]
+
+    # Scan fails first attempt to send STOP-LOSS HIT -> must retain in queue and deliver on subsequent scan!
+    await app.state.run_scan_cycle("1m")
+    assert not any("STOP-LOSS HIT: ETH-USD" in m for m in flaky_tg.messages)
+    await app.state.run_scan_cycle("1m")
+    assert any("STOP-LOSS HIT: ETH-USD" in m for m in flaky_tg.messages)
 
 
 

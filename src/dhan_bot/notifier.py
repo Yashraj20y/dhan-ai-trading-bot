@@ -1,5 +1,6 @@
 """Async Telegram alert notifier for new signals, reversals, and SL/Target hits."""
 
+import asyncio
 import logging
 
 import httpx
@@ -16,6 +17,7 @@ class TelegramNotifier:
         self.settings = settings
         self._owns_http = http is None
         self._http = http or httpx.AsyncClient(timeout=10.0)
+        self.last_error: str | None = None
 
     async def close(self) -> None:
         if self._owns_http:
@@ -29,27 +31,44 @@ class TelegramNotifier:
         )
 
     async def send_message(self, text: str) -> bool:
-        """Send a plain/HTML message to Telegram. Returns True if sent."""
+        """Send a plain/HTML message to Telegram with retry on rate-limits/transient failures."""
         if not self.is_configured:
             return False
 
         token = self.settings.telegram_bot_token.strip()
         chat_id = self.settings.telegram_chat_id.strip()
         url = f"https://api.telegram.org/bot{token}/sendMessage"
-        try:
-            resp = await self._http.post(
-                url,
-                json={
-                    "chat_id": chat_id,
-                    "text": text,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-            )
-            if resp.status_code >= 400:
-                logger.warning("Telegram send failed (%s): %s", resp.status_code, resp.text)
+        payload = {
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        }
+        for attempt in range(3):
+            try:
+                resp = await self._http.post(url, json=payload)
+                if resp.status_code == 429 and attempt < 2:
+                    retry_after = 1.0
+                    try:
+                        retry_after = float((resp.json().get("parameters") or {}).get("retry_after") or 1.0)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(min(max(retry_after, 0.25), 2.5))
+                    continue
+                if resp.status_code >= 500 and attempt < 2:
+                    await asyncio.sleep(0.35)
+                    continue
+                if resp.status_code >= 400:
+                    self.last_error = f"HTTP {resp.status_code}: {resp.text[:160]}"
+                    logger.warning("Telegram send failed (%s): %s", resp.status_code, resp.text)
+                    return False
+                self.last_error = None
+                return True
+            except Exception as exc:
+                self.last_error = str(exc)
+                if attempt < 2:
+                    await asyncio.sleep(0.35)
+                    continue
+                logger.warning("Telegram request error: %s", exc)
                 return False
-            return True
-        except Exception as exc:
-            logger.warning("Telegram request error: %s", exc)
-            return False
+        return False

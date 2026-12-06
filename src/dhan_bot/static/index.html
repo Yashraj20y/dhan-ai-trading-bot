@@ -603,6 +603,7 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
       tvEma21Series.update({ time: t, value: e21 });
     }
     lastSeriesTime = Math.max(lastSeriesTime, t);
+    lastRenderedMaxTs = Math.max(lastRenderedMaxTs, t);
     liveBarCache[`${symbol}|${timeframe}`] = Object.assign({ updatedAt: Date.now() }, candle);
     activeHoverMeta.byTime[t] = candle;
     if (isNewCandle && tvChart && tvChart.timeScale().scrollPosition() <= 3) {
@@ -728,10 +729,19 @@ function startLiveChartStream(sig, precision) {
           }, precision);
         } catch (_) {}
       };
-    } catch (_) {}
+      liveWs.onerror = () => {
+        try { if (liveWs) liveWs.close(); } catch (_) {}
+        liveWs = null;
+      };
+      liveWs.onclose = () => {
+        liveWs = null;
+      };
+    } catch (_) {
+      liveWs = null;
+    }
   }
 
-  pollLiveCandle();
+  pollLiveCandle(true);
   liveTickTimer = setInterval(pollLiveCandle, 1200);
 }
 
@@ -863,16 +873,18 @@ function renderDeepAI() {
     });
 
     const cachedLive = liveBarCache[`${s.symbol}|${s.timeframe}`];
-    const cacheIsFresh = cachedLive && (cachedLive.updatedAt || 0) > lastScanAt;
+    const cacheIsFresh = cachedLive && (cachedLive.updatedAt || 0) >= (lastScanAt - 2500);
     const cacheIsNewerBar = cachedLive && (!tvCandles.length || cachedLive.time > tvCandles[tvCandles.length - 1].time);
-    if (cacheIsFresh && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
+    if (cachedLive && tvCandles.length && cachedLive.time === tvCandles[tvCandles.length - 1].time) {
       const last = tvCandles[tvCandles.length - 1];
-      last.high = Math.max(last.high, cachedLive.high, cachedLive.close);
-      last.low = Math.min(last.low, cachedLive.low, cachedLive.close);
-      last.close = cachedLive.close;
+      last.high = Math.max(last.high, cachedLive.high, cacheIsFresh ? cachedLive.close : last.close);
+      last.low = Math.min(last.low, cachedLive.low, cacheIsFresh ? cachedLive.close : last.close);
+      if (cacheIsFresh) {
+        last.close = cachedLive.close;
+        s.price = Number(cachedLive.close.toFixed(prec));
+        document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
+      }
       byTime[last.time] = last;
-      s.price = Number(cachedLive.close.toFixed(prec));
-      document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     } else if (cacheIsNewerBar) {
       const pureBar = {
         time: cachedLive.time,
@@ -1276,9 +1288,9 @@ function restartAutoTimer() {
     tableLiveTimer = null;
   }
   if (document.getElementById("autoRefresh").checked) {
-    const ms = tfEl.value === "1m" ? 5000 : 10000;
+    const ms = tfEl.value === "1m" ? 4000 : (tfEl.value === "5m" ? 7000 : 10000);
     timerId = setInterval(scanMarket, ms);
-    tableLiveTimer = setInterval(refreshLiveTablePrices, 2500);
+    tableLiveTimer = setInterval(refreshLiveTablePrices, 2000);
   }
 }
 

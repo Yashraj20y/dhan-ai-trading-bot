@@ -144,28 +144,36 @@ def create_app(
 
     # Lock active BUY/SELL signals per (symbol, timeframe) until SL, Target 3, or confirmed opposite signal.
     locked_signals: dict[tuple[str, str], ScanSignal] = _load_locks()
-    notified_actions.update({k: sig.action for k, sig in locked_signals.items() if sig.action in ("BUY", "SELL")})
+    if tg.is_configured:
+        notified_actions.update({k: sig.action for k, sig in locked_signals.items() if sig.action in ("BUY", "SELL")})
     lock_bar_ts: dict[tuple[str, str], int] = {}
     sl_cooldown: dict[tuple[str, str], tuple[str, float]] = {}
     last_trade_directions: dict[tuple[str, str], str] = {}
     pending_alerts: list[str] = []
     scan_lock = asyncio.Lock()
 
+    def _clear_sig_warnings(symbol: str, timeframe: str) -> None:
+        prefix = f"sig:{symbol}:{timeframe}:"
+        for w in [w for w in reversal_warnings if isinstance(w[0], str) and w[0].startswith(prefix)]:
+            reversal_warnings.discard(w)
+
     def _apply_signal_lock(
         item: WatchlistItem,
         timeframe: str,
         fresh: ScanSignal,
         live_candle=None,
+        candles: list | None = None,
     ) -> ScanSignal:
         key = (item.symbol, timeframe)
         active = locked_signals.get(key)
         open_pos = next((p for p in store.state.open_positions if p.symbol == item.symbol), None)
-        # Only use candle high/low wicks on bars AFTER entry; pre-entry wicks on the entry bar must not trigger false SL/T3 hits.
+        # Only use candle high/low wicks on bars AFTER entry; check all intervening bars so rapid 1m SL/T3 hits are never missed.
         if live_candle is not None and (active is not None or open_pos is not None):
             entry_ts = lock_bar_ts.setdefault(key, live_candle.ts)
-            if live_candle.ts > entry_ts:
-                hi = max(fresh.price, live_candle.high)
-                lo = min(fresh.price, live_candle.low)
+            post_bars = [c for c in (candles or [live_candle]) if c.ts > entry_ts]
+            if post_bars:
+                hi = max(fresh.price, *(c.high for c in post_bars))
+                lo = min(fresh.price, *(c.low for c in post_bars))
             else:
                 hi = fresh.price
                 lo = fresh.price
@@ -233,6 +241,8 @@ def create_app(
             if open_sl_hit or open_t3_hit:
                 locked_signals.pop(key, None)
                 lock_bar_ts.pop(key, None)
+                notified_actions[key] = "WAIT"
+                _clear_sig_warnings(item.symbol, timeframe)
                 _save_locks(locked_signals)
                 if open_sl_hit:
                     cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
@@ -339,6 +349,7 @@ def create_app(
                                     f"Signal <b>{active.action}</b> @ {active.entry_price} hit SL ({active.stop_loss}) "
                                     f"at LTP {fresh.price}. Wait before re-entry!"
                                 )
+                    _clear_sig_warnings(item.symbol, timeframe)
                     if fresh.action == active.action:
                         fresh = fresh.model_copy(
                             update={
@@ -358,6 +369,7 @@ def create_app(
                         )
                 elif trend_broken:
                     notified_actions[key] = "WAIT"
+                    _clear_sig_warnings(item.symbol, timeframe)
                     # If fresh is already a confirmed opposite BUY/SELL, run_scan_cycle sends the unified CHANGE SIGNAL alert.
                     if fresh.action == "WAIT":
                         skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "EXIT")
@@ -396,6 +408,7 @@ def create_app(
                                 f"Signal <b>{active.action}</b> @ {active.entry_price} reached T3 ({active.target_3}) "
                                 f"at LTP {fresh.price}. Resetting for next setup!"
                             )
+                    _clear_sig_warnings(item.symbol, timeframe)
                     if fresh.action == active.action:
                         fresh = fresh.model_copy(
                             update={
@@ -464,6 +477,7 @@ def create_app(
                 return updated
 
         if fresh.action in ("BUY", "SELL"):
+            _clear_sig_warnings(item.symbol, timeframe)
             locked_signals[key] = fresh
             if live_candle is not None:
                 lock_bar_ts[key] = live_candle.ts
@@ -509,7 +523,12 @@ def create_app(
         while True:
             active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
             other_tfs = [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
-            tfs = [active_tf] + ([other_tfs[cycle % len(other_tfs)]] if other_tfs else [])
+            # Always keep 1m monitored frequently alongside active_tf so fast 1m entries and exits are never missed
+            if active_tf != "1m" and "1m" in other_tfs:
+                extra = "1m" if (cycle % 2 == 0) else next((tf for tf in other_tfs if tf != "1m"), "1m")
+                tfs = [active_tf, extra]
+            else:
+                tfs = [active_tf] + ([other_tfs[cycle % len(other_tfs)]] if other_tfs else [])
             cycle += 1
             for bg_tf in tfs:
                 try:
@@ -518,7 +537,7 @@ def create_app(
                     raise
                 except Exception as exc:
                     logger.warning("Background scan (%s) error: %s", bg_tf, exc)
-            await asyncio.sleep(max(3, min(cfg.background_scan_sec, 4)))
+            await asyncio.sleep(max(2, min(cfg.background_scan_sec, 3)))
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -578,11 +597,22 @@ def create_app(
         live_bar = candles[-1]
         prev_closed = candles[-2]
         if sig.action == "WAIT" and len(candles) >= 53:
+            eval_candles = list(candles)
+            if live_bar.volume <= 0 and prev_closed.volume > 0:
+                # Tick feeds without tick volume should not falsely fail volume checks during live forming bars
+                eval_candles[-1] = live_bar.__class__(
+                    ts=live_bar.ts,
+                    open=live_bar.open,
+                    high=live_bar.high,
+                    low=live_bar.low,
+                    close=live_bar.close,
+                    volume=prev_closed.volume,
+                )
             live_sig = analyze_symbol(
                 item.symbol,
                 item.display_name,
                 timeframe,
-                candles,
+                eval_candles,
                 source=source,
                 dhan_security_id=item.dhan_security_id,
                 dhan_segment=item.dhan_segment,
@@ -590,8 +620,8 @@ def create_app(
             )
             live_rng = max(live_bar.high - live_bar.low, 0.0)
             live_body = abs(live_bar.close - live_bar.open)
-            min_pct = 0.00012 if item.dhan_segment == "FX" else (0.00025 if item.dhan_segment == "COMMODITY" else 0.00045)
-            min_body = max(live_rng * 0.45, live_bar.close * min_pct)
+            min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00018 if item.dhan_segment == "COMMODITY" else 0.00028)
+            min_body = max(live_rng * 0.40, live_bar.close * min_pct)
             if (
                 live_sig.action == "BUY"
                 and live_bar.close > live_bar.open
@@ -764,7 +794,7 @@ def create_app(
                     "reason": "Live candle rallying above fast EMA/SL — SELL blocked",
                 }
             )
-        return _apply_signal_lock(item, timeframe, sig, live_candle=live_bar)
+        return _apply_signal_lock(item, timeframe, sig, live_candle=live_bar, candles=candles)
 
     async def _scan_item(item: WatchlistItem, timeframe: str, errors: list[str]) -> ScanSignal | None:
         # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
@@ -807,11 +837,12 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v12",
+            "build": "live-chart-sync-v13",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
             "telegram_configured": tg.is_configured,
+            "last_telegram_error": getattr(tg, "last_error", None),
             "pin_required": bool(cfg.dashboard_pin.strip()),
             "background_scanner": cfg.enable_background_scanner,
             "last_background_scan_ts": app.state.last_background_scan_ts,
@@ -831,36 +862,39 @@ def create_app(
                         locked_signals.pop(lk, None)
                         lock_bar_ts.pop(lk, None)
                         notified_actions[lk] = "WAIT"
+                        _clear_sig_warnings(lk[0], lk[1])
                     if "SL" in ct.reason or "Stop-Loss" in ct.reason:
                         for tf_k in ("1m", "5m", "15m", "1h"):
                             sl_cooldown[(ct.symbol, tf_k)] = (ct.side, time.time() + cd_sec)
                 _save_locks(locked_signals)
+
+            # Queue milestone & closed-trade messages first so they are never lost if Telegram is temporarily offline or busy
+            exited_symbols = {
+                p.symbol
+                for p in store.state.open_positions
+                if (p.id, "EXIT") in reversal_warnings
+                or (p.id, "BUY") in reversal_warnings
+                or (p.id, "SELL") in reversal_warnings
+            }
+            for msg in milestone_events:
+                if any(f": {sym}<" in msg for sym in exited_symbols):
+                    continue
+                pending_alerts.append(msg)
+            for ct in closed_trades:
+                emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
+                pending_alerts.append(
+                    f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
+                    f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
+                    f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
+                )
 
             # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
             if tg.is_configured:
                 alerts_to_send = list(pending_alerts)
                 pending_alerts.clear()
                 for msg in alerts_to_send:
-                    await tg.send_message(msg)
-                # Suppress contradictory ADJUST THE TRAIL alerts for open positions already flagged EXIT/REVERSAL
-                exited_symbols = {
-                    p.symbol
-                    for p in store.state.open_positions
-                    if (p.id, "EXIT") in reversal_warnings
-                    or (p.id, "BUY") in reversal_warnings
-                    or (p.id, "SELL") in reversal_warnings
-                }
-                for msg in milestone_events:
-                    if any(f": {sym}<" in msg for sym in exited_symbols):
-                        continue
-                    await tg.send_message(msg)
-                for ct in closed_trades:
-                    emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
-                    await tg.send_message(
-                        f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
-                        f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
-                        f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
-                    )
+                    if not await tg.send_message(msg):
+                        pending_alerts.append(msg)
                 for s in signals:
                     skey = (s.symbol, timeframe)
                     if s.action in ("BUY", "SELL") and notified_actions.get(skey) != s.action:
@@ -900,8 +934,8 @@ def create_app(
                                 notified_actions[skey] = "WAIT"
                         else:
                             notified_actions[skey] = "WAIT"
-            elif len(pending_alerts) > 20:
-                del pending_alerts[:-20]
+            if len(pending_alerts) > 30:
+                del pending_alerts[:-30]
 
             signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
             app.state.last_background_scan_ts = time.time()
@@ -1099,6 +1133,12 @@ def create_app(
             },
         )
         if tg.is_configured:
+            if pending_alerts:
+                queued = list(pending_alerts)
+                pending_alerts.clear()
+                for msg in queued:
+                    if not await tg.send_message(msg):
+                        pending_alerts.append(msg)
             if not req.send_test:
                 return {"connected": True, "message": "Telegram settings synced."}
             sent = await tg.send_message(
