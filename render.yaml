@@ -19,3 +19,15 @@ services:
         sync: false
       - key: TELEGRAM_CHAT_ID
         sync: false
+      - key: CLOUD_ENABLED
+        sync: false
+      - key: CLOUD_PROVIDER
+        value: metaapi
+      - key: CLOUD_ALLOW_LIVE_TRADING
+        value: "false"
+      - key: METAAPI_TOKEN
+        sync: false
+      - key: METAAPI_ACCOUNT_ID
+        sync: false
+      - key: METAAPI_REGION
+        sync: false

@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v16"
+        assert health["build"] == "live-chart-sync-v17"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1883,6 +1883,21 @@ async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path
     )
     try:
         with TestClient(app) as tc:
+            # 0) If METAAPI_TOKEN is missing on server and UI, returns clear 400 so UI can prompt 1-time token
+            r0 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "mt5_login": "50123456",
+                    "mt5_password": "secret-pass-99",
+                    "mt5_server": "Exness-MT5Trial7",
+                    "verify": True,
+                },
+            )
+            assert r0.status_code == 400
+            assert "MetaApi Auth Token" in r0.json()["detail"]
+
             # 1) First-time connect using MT5 login + password + server while cloud container is still starting (504 -> deploying=True cleanly)
             state["deploying_once"] = True
             r1 = tc.post(
@@ -1947,6 +1962,10 @@ async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path
                 },
             )
             assert r3.status_code == 200 and r3.json()["connected"] is True
+
+            st = tc.get("/api/cloud/status").json()
+            assert st["metaapi_token_configured"] is True
+            assert st["metaapi_account_id"] == "auto-uuid-555"
     finally:
         await trader.close()
 

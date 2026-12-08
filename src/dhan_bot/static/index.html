@@ -187,7 +187,7 @@
       <button class="btn-ghost" onclick="toggleMt5Box()">Close</button>
     </div>
     <p class="muted" style="margin:4px 0 8px;">
-      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect your MT5 Login ID &amp; Password via <strong>MetaApi Cloud</strong> (every trade shows live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API) directly from Render!
+      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect using only your <strong>MT5 Login ID, Master Password &amp; Broker Server</strong> (every trade shows live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API).
       If your broker only shows <strong>Gold (XAUUSD)</strong>, missing crypto symbols are safely skipped.
     </p>
     <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking 24/7 Cloud Auto-Trade status...</div>
@@ -215,20 +215,16 @@
     </div>
     <div id="metaapiFields" class="form-grid" style="margin-top:8px;">
       <div class="muted" style="grid-column:1 / -1;font-size:12px;">
-        <strong>Auto-Connect with MT5 Login &amp; Password:</strong> Enter your MT5 Login ID, Password &amp; Broker Server below (requires your 1-time <a href="https://app.metaapi.cloud/token" target="_blank" rel="noopener" style="color:var(--accent);">MetaApi Auth Token</a> unless already saved on Render).
+        Enter your <strong>MT5 Login ID</strong>, <strong>Master Password</strong>, and <strong>Broker Server</strong> below (Account ID is handled automatically).
       </div>
       <input id="mt5LoginCloud" placeholder="MT5 Login ID (e.g. 50123456)" oninput="autoEnableCloud()" />
       <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (sent once)" oninput="autoEnableCloud()" />
       <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
-      <input id="metaapiToken" type="password" placeholder="MetaApi Auth Token (1-time setup)" oninput="autoEnableCloud()" />
-      <input id="metaapiAccountId" placeholder="MetaApi Account ID (Auto-filled on connect)" />
-      <select id="metaapiRegion">
-        <option value="">Auto Region (MetaApi Default)</option>
-        <option value="new-york">new-york</option>
-        <option value="london">london</option>
-        <option value="singapore">singapore</option>
-        <option value="vint-hill">vint-hill</option>
-      </select>
+      <div id="metaapiTokenRow" style="display:none;grid-column:1 / -1;">
+        <input id="metaapiToken" type="password" placeholder="1-time MetaApi Bridge Token (or set METAAPI_TOKEN on Render Env)" oninput="autoEnableCloud()" style="width:100%;" />
+      </div>
+      <input id="metaapiAccountId" type="hidden" value="" />
+      <input id="metaapiRegion" type="hidden" value="" />
     </div>
     <div id="oandaFields" class="form-grid" style="margin-top:8px;display:none;">
       <input id="oandaToken" type="password" placeholder="OANDA Personal Access Token" oninput="autoEnableCloud()" />
@@ -473,7 +469,7 @@ async function refreshCloudStatus() {
       document.getElementById("metaapiRegion").value = d.metaapi_region;
     }
     if (d.metaapi_token_configured) {
-      document.getElementById("metaapiToken").placeholder = "MetaApi Token Already Saved (leave blank to keep)";
+      document.getElementById("metaapiTokenRow").style.display = "none";
     }
     if (d.oanda_token_configured) {
       document.getElementById("oandaToken").placeholder = "OANDA Token Already Saved (leave blank to keep)";
@@ -485,9 +481,9 @@ async function refreshCloudStatus() {
       const miss = (d.missing_symbols || []).join(", ");
       el.textContent = `24/7 Cloud ON (${String(d.provider || "").toUpperCase()} ${String(d.trade_mode || "demo").toUpperCase()} | Balance: ${d.balance} ${d.currency}) | Active: ${avail}` + (miss ? ` | Skipped: ${miss}` : "");
     } else if (d.metaapi_token_configured && !d.metaapi_account_id && !d.last_error) {
-      el.textContent = "MetaApi Token ready on server — enter MT5 Login ID, Password & Broker Server below and click Save & Connect.";
+      el.textContent = "Server bridge ready — enter MT5 Login ID, Master Password & Broker Server below and click Save & Connect.";
     } else {
-      el.textContent = d.last_error ? `Cloud Note: ${d.last_error}` : "24/7 Cloud Auto-Trade ready — enter MT5 Login/Password/Server + MetaApi Token (or OANDA Free Demo) below.";
+      el.textContent = d.last_error ? `Cloud Note: ${d.last_error}` : "24/7 Mobile Auto-Trade ready — enter MT5 Login ID, Master Password & Broker Server below (or switch to Free OANDA).";
     }
   } catch (err) {
     if (el) el.textContent = err.message;
@@ -531,7 +527,15 @@ async function saveCloudSettings() {
     body: JSON.stringify(payload),
   });
   const body = await res.json();
-  if (!res.ok) return notify("Cloud Auto-Trade error: " + (body.detail || res.statusText));
+  if (!res.ok) {
+    const detail = String(body.detail || res.statusText || "");
+    if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
+      document.getElementById("metaapiTokenRow").style.display = "block";
+      document.getElementById("metaapiToken").focus();
+    }
+    return notify("Cloud Auto-Trade error: " + detail);
+  }
+  document.getElementById("metaapiTokenRow").style.display = "none";
   document.getElementById("mt5PasswordCloud").value = "";
   if (body.metaapi_account_id) {
     document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
