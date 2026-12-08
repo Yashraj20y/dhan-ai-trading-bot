@@ -521,6 +521,8 @@ async function saveCloudSettings() {
   };
   const storageCfg = Object.assign({}, payload);
   delete storageCfg.mt5_password;
+  const statusEl = document.getElementById("cloudStatusMsg");
+  if (statusEl) statusEl.textContent = "Connecting 24/7 Cloud Auto-Trade...";
   const res = await apiFetch("/api/cloud/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -531,6 +533,7 @@ async function saveCloudSettings() {
     const detail = String(body.detail || res.statusText || "");
     storageCfg.cloud_enabled = false;
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
+    if (statusEl) statusEl.innerHTML = `<span class="neg">Not Connected: ${detail}</span>`;
     if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
       document.getElementById("metaapiTokenRow").style.display = "block";
       document.getElementById("metaapiToken").focus();
@@ -550,6 +553,10 @@ async function saveCloudSettings() {
   localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   notify(body.message);
   await refreshCloudStatus();
+  if (body.deploying) {
+    if (statusEl) statusEl.textContent = body.message;
+    setTimeout(() => refreshCloudStatus(), 15000);
+  }
 }
 
 async function refreshMt5Status() {
@@ -777,6 +784,7 @@ let tvEma9Series = null;
 let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
+let lastPriceLinesKey = "";
 let activeHoverMeta = { pfx: "$", byTime: {}, prevEma9: null, prevEma21: null, lastEma9: null, lastEma21: null };
 let lastSeriesTime = 0;
 let lastRenderedMaxTs = 0;
@@ -1194,35 +1202,56 @@ function renderDeepAI() {
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     }
 
-    lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
+    const prevSeriesTime = lastSeriesTime;
+    const newLastTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
+    const chartKey = `${s.symbol}|${s.timeframe}`;
+    const sameChart = (chartKey === lastChartKey) && prevSeriesTime > 0 && newLastTime >= prevSeriesTime && (newLastTime - prevSeriesTime) <= stepSec * 3;
+    lastSeriesTime = newLastTime;
     const prevEma9 = tvEma9.length >= 2 ? tvEma9[tvEma9.length - 2].value : (tvEma9.length ? tvEma9[0].value : null);
     const prevEma21 = tvEma21.length >= 2 ? tvEma21[tvEma21.length - 2].value : (tvEma21.length ? tvEma21[0].value : null);
     const lastEma9 = tvEma9.length ? tvEma9[tvEma9.length - 1].value : null;
     const lastEma21 = tvEma21.length ? tvEma21[tvEma21.length - 1].value : null;
     activeHoverMeta = { sym: s.symbol, pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
-    tvCandleSeries.setData(tvCandles);
-    tvEma9Series.setData(tvEma9);
-    tvEma21Series.setData(tvEma21);
 
-    tvPriceLines.forEach(pl => tvCandleSeries.removePriceLine(pl));
-    tvPriceLines = [];
-    const addLvl = (val, title, color, style = LightweightCharts.LineStyle.Dashed) => {
-      if (val === null || val === undefined) return;
-      tvPriceLines.push(tvCandleSeries.createPriceLine({
-        price: Number(val), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title,
-      }));
-    };
-    addLvl(s.stop_loss, "SL", "#ea3943");
-    addLvl(s.entry_price, "ENTRY", "#93a3c8");
-    addLvl(s.target_1, "T1", "#16c784");
-    addLvl(s.target_2, "T2", "#16c784");
-    addLvl(s.target_3, "T3", "#2ef2a4");
-    if (s.action === "WAIT") {
-      addLvl(s.support_level, "SUP", "#38bdf8", LightweightCharts.LineStyle.Dotted);
-      addLvl(s.resistance_level, "RES", "#f59e0b", LightweightCharts.LineStyle.Dotted);
+    if (sameChart) {
+      for (const bar of tvCandles) {
+        if (bar.time >= prevSeriesTime) tvCandleSeries.update(bar);
+      }
+      for (const p of tvEma9) {
+        if (p.time >= prevSeriesTime) tvEma9Series.update(p);
+      }
+      for (const p of tvEma21) {
+        if (p.time >= prevSeriesTime) tvEma21Series.update(p);
+      }
+    } else {
+      tvCandleSeries.setData(tvCandles);
+      tvEma9Series.setData(tvEma9);
+      tvEma21Series.setData(tvEma21);
+      lastPriceLinesKey = "";
     }
 
-    const chartKey = `${s.symbol}|${s.timeframe}`;
+    const linesKey = `${chartKey}|${s.action}|${s.stop_loss}|${s.entry_price}|${s.target_1}|${s.target_2}|${s.target_3}|${s.support_level}|${s.resistance_level}`;
+    if (linesKey !== lastPriceLinesKey) {
+      lastPriceLinesKey = linesKey;
+      tvPriceLines.forEach(pl => tvCandleSeries.removePriceLine(pl));
+      tvPriceLines = [];
+      const addLvl = (val, title, color, style = LightweightCharts.LineStyle.Dashed) => {
+        if (val === null || val === undefined) return;
+        tvPriceLines.push(tvCandleSeries.createPriceLine({
+          price: Number(val), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title,
+        }));
+      };
+      addLvl(s.stop_loss, "SL", "#ea3943");
+      addLvl(s.entry_price, "ENTRY", "#93a3c8");
+      addLvl(s.target_1, "T1", "#16c784");
+      addLvl(s.target_2, "T2", "#16c784");
+      addLvl(s.target_3, "T3", "#2ef2a4");
+      if (s.action === "WAIT") {
+        addLvl(s.support_level, "SUP", "#38bdf8", LightweightCharts.LineStyle.Dotted);
+        addLvl(s.resistance_level, "RES", "#f59e0b", LightweightCharts.LineStyle.Dotted);
+      }
+    }
+
     if (chartKey !== lastChartKey) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
@@ -1595,7 +1624,7 @@ function restartAutoTimer() {
     tableLiveTimer = null;
   }
   if (document.getElementById("autoRefresh").checked) {
-    const ms = tfEl.value === "1m" ? 4000 : (tfEl.value === "5m" ? 7000 : 10000);
+    const ms = tfEl.value === "1m" ? 12000 : (tfEl.value === "5m" ? 15000 : 20000);
     timerId = setInterval(scanMarket, ms);
     tableLiveTimer = setInterval(refreshLiveTablePrices, 2000);
   }
