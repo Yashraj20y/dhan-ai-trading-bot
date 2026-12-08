@@ -49,6 +49,27 @@ def _metaapi_err_text(resp: httpx.Response) -> str:
     return resp.text[:200]
 
 
+def _metaapi_trade_rejection(resp: httpx.Response) -> str | None:
+    """Return broker rejection details when MetaApi `/trade` fails or returns an error code."""
+    if resp.status_code >= 400:
+        return f"HTTP {resp.status_code}: {_metaapi_err_text(resp)}"
+    try:
+        data = resp.json()
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    scode = str(data.get("stringCode") or "").strip().upper()
+    ncode = data.get("numericCode")
+    ok_scodes = {"", "TRADE_RETCODE_DONE", "TRADE_RETCODE_PLACED", "TRADE_RETCODE_DONE_PARTIAL"}
+    if scode and scode not in ok_scodes:
+        msg = str(data.get("message") or scode)[:160]
+        return f"{scode}: {msg}" if msg != scode else scode
+    if isinstance(ncode, int) and ncode not in (0, 10008, 10009, 10010):
+        return f"Code {ncode}: {str(data.get('message') or scode or 'rejected')[:160]}"
+    return None
+
+
 def _metaapi_match_symbol(bot_symbol: str, broker_symbols: list[str]) -> str | None:
     sym_u = bot_symbol.strip().upper()
     by_upper = {s.upper(): s for s in broker_symbols}
@@ -367,10 +388,36 @@ class CloudTrader:
             raise CloudTraderError(f"MetaApi positions error ({pos_resp.status_code}): {pos_resp.text[:160]}")
         raw_positions = pos_resp.json() if isinstance(pos_resp.json(), list) else []
 
+        raw_orders: list[dict[str, Any]] = []
+        ord_resp = await self._http.get(f"{base}/orders", headers=headers)
+        if ord_resp.status_code < 400 and isinstance(ord_resp.json(), list):
+            raw_orders = ord_resp.json()
+
         allowed = set(parse_mt5_symbols(self.settings.cloud_symbols))
         sig_by_sym = {s.symbol.upper(): s for s in signals if s.symbol.upper() in allowed}
         events: list[dict[str, Any]] = []
         active_syms: set[str] = set()
+        trade_errors: list[str] = []
+
+        for ord_item in raw_orders:
+            broker_sym = str(ord_item.get("symbol") or "")
+            bot_sym = _metaapi_reverse_symbol(broker_sym)
+            comment = str(ord_item.get("comment") or "")
+            if not comment.startswith("dhan_"):
+                continue
+            ord_id = str(ord_item.get("id") or "")
+            otype = str(ord_item.get("type") or "").upper()
+            side = "BUY" if "BUY" in otype else "SELL"
+            sig = sig_by_sym.get(bot_sym)
+            if sig is not None and ord_id and sig.action in ("BUY", "SELL") and sig.action != side:
+                cancel_res = await self._http.post(
+                    f"{base}/trade",
+                    headers=headers,
+                    json={"actionType": "ORDER_CANCEL", "orderId": ord_id},
+                )
+                if cancel_res.status_code < 400:
+                    continue
+            active_syms.add(bot_sym)
 
         for pos in raw_positions:
             broker_sym = str(pos.get("symbol") or "")
@@ -397,6 +444,8 @@ class CloudTrader:
                     self._audit("cloud_closed", ev)
                     events.append(ev)
                     active_syms.discard(bot_sym)
+                else:
+                    trade_errors.append(f"{broker_sym} close rejected ({_metaapi_err_text(close_res)})")
                 continue
 
             if sig.action == side and sig.stop_loss is not None:
@@ -410,10 +459,10 @@ class CloudTrader:
                     mod_payload: dict[str, Any] = {
                         "actionType": "POSITION_MODIFY",
                         "positionId": pos_id,
-                        "stopLoss": sig.stop_loss,
+                        "stopLoss": round(float(sig.stop_loss), 5),
                     }
                     if cur_tp > 0:
-                        mod_payload["takeProfit"] = cur_tp
+                        mod_payload["takeProfit"] = round(float(cur_tp), 5)
                     mod_res = await self._http.post(f"{base}/trade", headers=headers, json=mod_payload)
                     if mod_res.status_code < 400:
                         ev = {"action": "TRAIL_SL", "provider": "metaapi", "symbol": broker_sym, "new_sl": sig.stop_loss}
@@ -446,14 +495,15 @@ class CloudTrader:
                 ),
                 "symbol": broker_sym,
                 "volume": float(self.settings.cloud_lot_size),
-                "stopLoss": float(sig.stop_loss),
-                "takeProfit": float(sig.target_3),
+                "stopLoss": round(float(sig.stop_loss), 5),
+                "takeProfit": round(float(sig.target_3), 5),
                 "comment": f"dhan_{sig.timeframe}_{sig.action}",
             }
             if is_limit:
-                payload["openPrice"] = float(sig.entry_price)
+                payload["openPrice"] = round(float(sig.entry_price), 5)
             trade_res = await self._http.post(f"{base}/trade", headers=headers, json=payload)
-            if trade_res.status_code < 400:
+            rej = _metaapi_trade_rejection(trade_res)
+            if rej is None:
                 self._executed_keys.add(sig_key)
                 open_count += 1
                 ev = {
@@ -467,6 +517,17 @@ class CloudTrader:
                 }
                 self._audit("cloud_order", ev)
                 events.append(ev)
+            else:
+                err_txt = f"{broker_sym} {sig.action} failed ({rej})"
+                logger.warning("MetaApi trade rejected: %s", err_txt)
+                self._audit("cloud_order_rejected", {"symbol": broker_sym, "action": sig.action, "error": rej})
+                trade_errors.append(err_txt)
+
+        if trade_errors:
+            combined = "; ".join(trade_errors[:3])
+            self.last_error = combined
+            if not events:
+                raise CloudTraderError(combined)
         return events
 
     async def _sync_oanda(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:

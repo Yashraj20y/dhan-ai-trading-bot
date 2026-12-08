@@ -55,7 +55,7 @@ class Settings(BaseSettings):
     cloud_allow_live_trading: bool = False
     cloud_lot_size: float = Field(default=0.01, gt=0.0)
     cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
-    cloud_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    cloud_timeframe: Literal["sync", "1m", "5m", "15m", "1h"] = "5m"
     cloud_max_open_positions: int = Field(default=3, ge=1)
     # MetaApi (MT5 Cloud -> visible live in MT5 Mobile App)
     metaapi_token: str = ""

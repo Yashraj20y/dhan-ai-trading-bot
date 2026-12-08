@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v23"
+        assert health["build"] == "live-chart-sync-v24"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1660,6 +1660,7 @@ async def test_cloud_metaapi_mt5_gold_auto_trade_trail_and_reverse_and_safety(tm
     import json as _json
     import httpx
     from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+    from dhan_bot.dhan_client import WatchlistItem
     from dhan_bot.scanner import ScanSignal
 
     state: dict = {"positions": [], "requests": [], "trade_mode": "ACCOUNT_TRADE_MODE_DEMO"}
@@ -2062,6 +2063,113 @@ def test_historical_candles_never_jump_on_live_spot_ticks() -> None:
     out_gold_2 = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3784.50)
     assert out_gold_1[0].close == out_gold_2[0].close
     assert out_gold_2[-1].close == 3784.50
+
+
+@pytest.mark.asyncio
+async def test_cloud_sync_timeframe_and_trade_rejection_visibility(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+    from dhan_bot.dhan_client import WatchlistItem
+    from dhan_bot.scanner import ScanSignal
+
+    state: dict = {"positions": [], "orders": [], "reject_next": True, "requests": []}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/account-information"):
+            return httpx.Response(200, json={
+                "login": 777002, "broker": "DemoBroker", "server": "Demo-01",
+                "balance": 5000.0, "equity": 5000.0, "currency": "USD",
+                "tradeAllowed": True, "type": "ACCOUNT_TRADE_MODE_DEMO",
+            })
+        if url.endswith("/symbols"):
+            return httpx.Response(200, json=["XAUUSDm"])
+        if url.endswith("/positions"):
+            return httpx.Response(200, json=list(state["positions"]))
+        if url.endswith("/orders"):
+            return httpx.Response(200, json=list(state["orders"]))
+        if url.endswith("/trade"):
+            body = _json.loads(request.content.decode("utf-8"))
+            state["requests"].append(body)
+            if state["reject_next"]:
+                state["reject_next"] = False
+                return httpx.Response(200, json={"numericCode": 10016, "stringCode": "TRADE_RETCODE_INVALID_STOPS", "message": "Invalid stops"})
+            return httpx.Response(200, json={"numericCode": 0, "stringCode": "TRADE_RETCODE_DONE"})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        cloud_symbols="XAUUSD",
+        cloud_lot_size=0.01,
+        cloud_timeframe="sync",
+        metaapi_token="tok-123",
+        metaapi_account_id="acc-uuid",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    fake_tg = _FakeTelegram()
+    # Clean 1m Gold breakout bars so run_scan_cycle("1m") reliably emits BUY
+    g_closes = [3790.0 + (0.2 if i % 2 == 0 else -0.2) for i in range(60)] + [3793.2]
+    gold_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=c - (3.2 if i == 60 else (0.1 if i % 2 == 0 else -0.1)),
+            high=max(c, c - (3.2 if i == 60 else 0)) + 0.3,
+            low=min(c, c - (3.2 if i == 60 else 0)) - 0.3,
+            close=c,
+            volume=1800.0 if i == 60 else 900.0,
+        )
+        for i, c in enumerate(g_closes)
+    ] + [
+        Candle(ts=1_700_000_000 + 61 * 60, open=3793.2, high=3795.0, low=3793.0, close=3794.8, volume=950.0)
+    ]
+
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(gold_bars),  # type: ignore[arg-type]
+        notifier=fake_tg,  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+        cloud_trader=trader,
+    )
+    app.state.active_timeframe = "1m"
+    try:
+        # 1) Rejected /trade must raise CloudTraderError and NEVER cache _executed_keys
+        sig = ScanSignal(
+            symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+            price=3795.0, change_pct=0.2, action="BUY", confidence=88,
+            entry_price=3795.0, stop_loss=3790.0, target_1=3800.0, target_2=3805.0, target_3=3810.0,
+            ema_fast=3792.0, ema_slow=3789.0, rsi=58.0, atr=3.0, adx=25.0, reason="Strong BUY",
+        )
+        with pytest.raises(CloudTraderError, match="TRADE_RETCODE_INVALID_STOPS"):
+            await trader.sync_signals([sig])
+        assert not trader._executed_keys
+
+        # 2) Subsequent valid pass with same signal succeeds cleanly (not blocked by failed attempt)
+        evs = await trader.sync_signals([sig])
+        assert len(evs) == 1 and evs[0]["action"] == "BUY"
+
+        # 3) Server run_scan_cycle("1m") honors cloud_timeframe="sync" when active_timeframe=="1m"
+        state["reject_next"] = False
+        app.state.watchlist[:] = [WatchlistItem(symbol="XAUUSD", display_name="Gold", yahoo_symbol="GC=F", dhan_segment="COMMODITY", dhan_instrument="FUTCOM")]
+        trader._executed_keys.clear()
+        scanned = await app.state.run_scan_cycle("1m")
+        assert scanned[0].action == "BUY"
+        assert len(state["requests"]) >= 3
+        assert app.state.last_cloud_error is None
+
+        # 4) Existing pending BUY limit order prevents duplicate order even with empty _executed_keys
+        trader._executed_keys.clear()
+        state["orders"] = [{"id": "ord-1", "symbol": "XAUUSDm", "type": "ORDER_TYPE_BUY_LIMIT", "comment": "dhan_1m_BUY"}]
+        reqs_before = len(state["requests"])
+        dup_evs = await trader.sync_signals([sig])
+        assert dup_evs == [] and len(state["requests"]) == reqs_before
+    finally:
+        await trader.close()
 
 
 

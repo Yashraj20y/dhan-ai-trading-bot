@@ -92,7 +92,7 @@ class CloudSettingsRequest(BaseModel):
     cloud_allow_live_trading: bool = False
     cloud_lot_size: float = Field(default=0.01, gt=0.0)
     cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
-    cloud_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    cloud_timeframe: Literal["sync", "1m", "5m", "15m", "1h"] = "5m"
     metaapi_token: str = ""
     metaapi_account_id: str = ""
     metaapi_region: str = ""
@@ -626,6 +626,7 @@ def create_app(
     app.state.last_cloud_error = None
     app.state.last_cloud_info = None
     app.state.cloud_trader = cloud
+    last_cloud_tg_err: tuple[str, float] = ("", 0.0)
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
 
@@ -889,7 +890,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v23",
+            "build": "live-chart-sync-v24",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -899,6 +900,8 @@ def create_app(
             "cloud_provider": cfg.cloud_provider if (cfg.cloud_enabled and cloud.is_configured) else None,
             "cloud_configured": cloud.is_configured,
             "cloud_connected": bool((getattr(app.state, "last_cloud_info", None) or {}).get("connected")),
+            "cloud_timeframe": cfg.cloud_timeframe,
+            "cloud_allow_live_trading": cfg.cloud_allow_live_trading,
             "last_cloud_error": getattr(app.state, "last_cloud_error", None),
             "telegram_configured": tg.is_configured,
             "last_telegram_error": getattr(tg, "last_error", None),
@@ -967,10 +970,22 @@ def create_app(
                     logger.warning("MT5 auto-trade error: %s", exc)
 
             # Optional 24/7 Cloud/Mobile automated execution (MetaApi MT5 Cloud or OANDA v20)
-            if cfg.cloud_enabled and cloud.is_configured and timeframe == cfg.cloud_timeframe:
+            nonlocal last_cloud_tg_err
+            target_cloud_tf = (
+                getattr(app.state, "active_timeframe", cfg.scan_timeframe)
+                if cfg.cloud_timeframe == "sync"
+                else cfg.cloud_timeframe
+            )
+            if cfg.cloud_enabled and cloud.is_configured and timeframe == target_cloud_tf:
                 try:
                     cloud_events = await cloud.sync_signals(signals)
-                    app.state.last_cloud_error = None
+                    app.state.last_cloud_error = cloud.last_error
+                    if not app.state.last_cloud_error:
+                        app.state.last_cloud_info = {
+                            **(getattr(app.state, "last_cloud_info", None) or {}),
+                            "connected": True,
+                            "provider": cfg.cloud_provider,
+                        }
                     for ev in cloud_events:
                         details = (
                             f"Price: {ev['price']} | SL: {ev['sl']} | TP: {ev['tp']}"
@@ -981,12 +996,16 @@ def create_app(
                             f"☁️ <b>CLOUD AUTO-TRADE ({html_escape(str(ev.get('provider', '')).upper())}): {html_escape(str(ev.get('action')))} {html_escape(str(ev.get('symbol')))}</b>\n"
                             + (html_escape(details) if details else "Position updated")
                         )
-                except CloudTraderError as exc:
-                    app.state.last_cloud_error = str(exc)
-                    logger.warning("Cloud auto-trade error: %s", exc)
-                except Exception as exc:
-                    app.state.last_cloud_error = str(exc)
-                    logger.warning("Cloud auto-trade request failed: %s", exc)
+                except (CloudTraderError, Exception) as exc:
+                    err_str = str(exc)
+                    app.state.last_cloud_error = err_str
+                    logger.warning("Cloud auto-trade error: %s", err_str)
+                    now_ts = time.time()
+                    if err_str != last_cloud_tg_err[0] or (now_ts - last_cloud_tg_err[1]) > 300:
+                        last_cloud_tg_err = (err_str, now_ts)
+                        pending_alerts.append(
+                            f"⚠️ <b>CLOUD AUTO-TRADE ISSUE</b>\n{html_escape(err_str)}"
+                        )
 
             # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
             if tg.is_configured:
