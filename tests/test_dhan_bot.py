@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v29"
+        assert health["build"] == "live-chart-sync-v30"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2348,6 +2348,88 @@ async def test_metaapi_post_timeout_recovers_created_account(tmp_path: Path) -> 
         assert res["metaapi_account_id"] == "acct-timeout-ok"
         assert state["post_count"] == 1
         assert state["get_count"] >= 2
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_undeployed_metaapi_account_never_hits_client_api_preventing_429(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+
+    state = {"client_api_hits": 0, "ready": False}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "mt-client-api" in url:
+            state["client_api_hits"] += 1
+            if not state["ready"]:
+                return httpx.Response(429, json={"message": "too many unexisting or undeployed trading accounts"})
+            if url.endswith("/account-information"):
+                return httpx.Response(200, json={"login": 50123456, "balance": 1000.0, "currency": "USD", "tradeAllowed": True})
+            if url.endswith("/symbols"):
+                return httpx.Response(200, json=["XAUUSD"])
+        if "users/current/accounts/acct-deploy-1" in url:
+            if not state["ready"]:
+                return httpx.Response(200, json={"_id": "acct-deploy-1", "region": "new-york", "state": "DEPLOYING", "connectionStatus": "DISCONNECTED"})
+            return httpx.Response(200, json={"_id": "acct-deploy-1", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "CONNECTED"})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        metaapi_token="tok-123",
+        metaapi_account_id="acct-deploy-1",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        for _ in range(5):
+            with pytest.raises(CloudTraderError, match="waiting cleanly without hitting broker API"):
+                await trader.verify_connection()
+        assert state["client_api_hits"] == 0
+
+        state["ready"] = True
+        conn = await trader.verify_connection()
+        assert conn["connected"] is True
+        assert state["client_api_hits"] == 2
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_429_triggers_cooldown_without_spamming(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+
+    hits = {"client": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "mt-client-api" in url:
+            hits["client"] += 1
+            return httpx.Response(429, json={"message": "too many unexisting or undeployed trading accounts"})
+        if "users/current/accounts/acct-429" in url:
+            return httpx.Response(200, json={"_id": "acct-429", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "CONNECTED"})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        metaapi_token="tok-123",
+        metaapi_account_id="acct-429",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        with pytest.raises(CloudTraderError, match="429"):
+            await trader.verify_connection()
+        assert hits["client"] == 1
+        with pytest.raises(CloudTraderError, match="cooldown"):
+            await trader.verify_connection()
+        assert hits["client"] == 1
     finally:
         await trader.close()
 

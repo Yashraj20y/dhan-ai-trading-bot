@@ -468,7 +468,7 @@ function toggleCloudProviderFields() {
 
 let cloudDeployTimer = null;
 
-function scheduleCloudVerifyRetry(delayMs = 3500, attempt = 1) {
+function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
   if (cloudDeployTimer) clearTimeout(cloudDeployTimer);
   cloudDeployTimer = setTimeout(async () => {
     cloudDeployTimer = null;
@@ -503,10 +503,22 @@ function scheduleCloudVerifyRetry(delayMs = 3500, attempt = 1) {
         await scanMarket(false);
         return;
       }
-      const stillWarming = body.deploying || (c.metaapi_account_id && !String(body.last_error || "").includes("disabled"));
-      if (stillWarming && attempt < 12) {
-        if (stEl) stEl.textContent = `Connecting real MT5 terminal... verifying (${attempt}/12)`;
-        scheduleCloudVerifyRetry(3500, attempt + 1);
+      const errStr = String(body.last_error || body.detail || "").toLowerCase();
+      if (errStr.includes("not found") || errStr.includes("does not exist")) {
+        c.metaapi_account_id = "";
+        localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
+        await refreshCloudStatus();
+        return;
+      }
+      const waitLonger = errStr.includes("429") || errStr.includes("cooldown");
+      const stillWarming = body.deploying || waitLonger || (c.metaapi_account_id && !errStr.includes("disabled"));
+      if (stillWarming && attempt < 10) {
+        if (stEl) {
+          stEl.textContent = waitLonger
+            ? "MetaApi rate-limit cooldown active — auto-retrying safely in ~15s..."
+            : `Waiting for MetaApi broker deploy... check (${attempt}/10)`;
+        }
+        scheduleCloudVerifyRetry(waitLonger ? 16000 : 5000, attempt + 1);
       } else {
         await refreshCloudStatus();
       }
@@ -639,8 +651,11 @@ async function saveCloudSettings() {
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
     notify(body.message);
     if (body.deploying) {
-      if (statusEl) statusEl.textContent = "MT5 login accepted — verifying real broker connection every 3s...";
-      scheduleCloudVerifyRetry(3500, 1);
+      if (statusEl) statusEl.textContent = "MT5 login accepted — waiting cleanly for broker deploy (check every 5s)...";
+      scheduleCloudVerifyRetry(5000, 1);
+    } else if (String(body.last_error || "").includes("429") || String(body.message || "").includes("429")) {
+      if (statusEl) statusEl.textContent = "MetaApi rate-limit cooldown active — auto-retrying safely shortly...";
+      scheduleCloudVerifyRetry(16000, 1);
     } else {
       await refreshCloudStatus();
       await scanMarket(false);
@@ -838,7 +853,7 @@ async function scanMarket(manual = false) {
               if (stEl) stEl.innerHTML = `<span class="neg">Auto-Sync Issue: ${detail}</span>`;
               notify("Mobile Auto-Trade not connected: " + detail);
             } else if (syncData.deploying) {
-              scheduleCloudVerifyRetry(3500, 1);
+              scheduleCloudVerifyRetry(5000, 1);
             }
           }
         } catch (syncErr) {
@@ -898,7 +913,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v29";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v30";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {

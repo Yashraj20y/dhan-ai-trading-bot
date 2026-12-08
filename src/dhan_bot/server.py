@@ -894,7 +894,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v29",
+            "build": "live-chart-sync-v30",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1004,8 +1004,10 @@ def create_app(
                     err_str = str(exc)
                     app.state.last_cloud_error = err_str
                     logger.warning("Cloud auto-trade error: %s", err_str)
+                    low_err = err_str.lower()
+                    transient_startup = "terminal starting" in low_err or "auto-deploying" in low_err or "cooldown" in low_err
                     now_ts = time.time()
-                    if err_str != last_cloud_tg_err[0] or (now_ts - last_cloud_tg_err[1]) > 300:
+                    if not transient_startup and (err_str != last_cloud_tg_err[0] or (now_ts - last_cloud_tg_err[1]) > 300):
                         last_cloud_tg_err = (err_str, now_ts)
                         pending_alerts.append(
                             f"⚠️ <b>CLOUD AUTO-TRADE ISSUE</b>\n{html_escape(err_str)}"
@@ -1448,6 +1450,8 @@ def create_app(
                 info.update(conn)
             except CloudTraderError as exc:
                 info["last_error"] = str(exc)
+                info["metaapi_account_id"] = cfg.metaapi_account_id
+                info["cloud_configured"] = cloud.is_configured
         elif app.state.last_cloud_info:
             info.update(app.state.last_cloud_info)
         return info

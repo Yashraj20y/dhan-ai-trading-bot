@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -121,6 +122,9 @@ class CloudTrader:
         self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(55.0, connect=15.0))
         self._executed_keys: set[tuple[str, str, str, float]] = set()
         self._symbol_map: dict[str, str] = {}
+        self._metaapi_verified_ids: set[str] = set()
+        self._metaapi_wait_deploy_ids: set[str] = set()
+        self._metaapi_429_until: float = 0.0
         self.audit_file: Path = settings.data_dir / "cloud_trades.jsonl"
         self.last_error: str | None = None
 
@@ -401,18 +405,9 @@ class CloudTrader:
         self.settings.metaapi_account_id = account_id
         self.settings.metaapi_region = resolved_region
 
-        try:
-            conn = await self._verify_metaapi()
-            return {
-                **conn,
-                "provisioned": True,
-                "metaapi_account_id": account_id,
-                "metaapi_region": resolved_region,
-                "mt5_server": server_clean,
-                "state": state,
-                "connection_status": conn_status or "CONNECTED",
-            }
-        except CloudTraderError:
+        if state != "DEPLOYED" or conn_status != "CONNECTED":
+            self._metaapi_verified_ids.discard(account_id)
+            self._metaapi_wait_deploy_ids.add(account_id)
             self.last_error = f"MetaApi provisioning state: {state} ({conn_status})"
             return {
                 "connected": False,
@@ -426,16 +421,123 @@ class CloudTrader:
                 "connection_status": conn_status,
                 "message": (
                     f"MT5 Login #{login_clean} ({server_clean}) linked! "
-                    "Starting real broker terminal — auto-verifying connection every 3s..."
+                    f"MetaApi cloud terminal is {state}/{conn_status} — auto-checking cleanly..."
                 ),
             }
 
-    async def _verify_metaapi(self) -> dict[str, Any]:
-        base = self._metaapi_base()
+        self._metaapi_wait_deploy_ids.discard(account_id)
+        try:
+            conn = await self._verify_metaapi(skip_prov_check=True)
+            return {
+                **conn,
+                "provisioned": True,
+                "metaapi_account_id": account_id,
+                "metaapi_region": resolved_region,
+                "mt5_server": server_clean,
+                "state": state,
+                "connection_status": conn_status or "CONNECTED",
+            }
+        except CloudTraderError as exc:
+            self._metaapi_verified_ids.discard(account_id)
+            self._metaapi_wait_deploy_ids.add(account_id)
+            self.last_error = str(exc) if "429" in str(exc) else f"MetaApi provisioning state: {state} ({conn_status})"
+            return {
+                "connected": False,
+                "deploying": "429" not in str(exc),
+                "provisioned": True,
+                "provider": "metaapi",
+                "metaapi_account_id": account_id,
+                "metaapi_region": resolved_region,
+                "mt5_server": server_clean,
+                "state": state,
+                "connection_status": conn_status,
+                "last_error": self.last_error,
+                "message": (
+                    str(exc)
+                    if "429" in str(exc)
+                    else f"MT5 Login #{login_clean} ({server_clean}) linked! Starting real broker terminal — auto-verifying..."
+                ),
+            }
+
+    async def _check_metaapi_account_ready(self, acct_id: str, headers: dict[str, str]) -> None:
+        now = time.monotonic()
+        if now < self._metaapi_429_until:
+            rem = max(1, int(self._metaapi_429_until - now))
+            raise CloudTraderError(
+                f"MetaApi rate-limit cooldown ({rem}s remaining) — paused client calls cleanly so MetaApi unlocks."
+            )
+        if acct_id in self._metaapi_verified_ids and acct_id not in self._metaapi_wait_deploy_ids:
+            return
+        detail_resp = await self._req(
+            "GET",
+            f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{acct_id}",
+            "MetaApi account readiness",
+            headers=headers,
+        )
+        if detail_resp.status_code == 429:
+            self._metaapi_429_until = time.monotonic() + 65.0
+            raise CloudTraderError("MetaApi rate-limit cooldown (65s) — pausing automatically so MetaApi unlocks.")
+        if detail_resp.status_code == 404:
+            err_json = self._safe_json(detail_resp, None)
+            if isinstance(err_json, dict) and err_json:
+                self._metaapi_verified_ids.discard(acct_id)
+                self._metaapi_wait_deploy_ids.discard(acct_id)
+                self.settings.metaapi_account_id = ""
+                raise CloudTraderError(
+                    "MetaApi Account ID not found on server (deleted or wrong workspace). Re-enter MT5 Login & Server and click Save & Connect."
+                )
+            return
+        if detail_resp.status_code >= 400:
+            return
+        acct_obj = self._safe_json(detail_resp, {})
+        if not isinstance(acct_obj, dict) or not acct_obj:
+            return
+        region = str(acct_obj.get("region") or "").strip().lower()
+        if region:
+            self.settings.metaapi_region = region
+        state = str(acct_obj.get("state") or "").upper()
+        conn_status = str(acct_obj.get("connectionStatus") or "").upper()
+        if state == "UNDEPLOYED":
+            await self._req(
+                "POST",
+                f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{acct_id}/deploy",
+                "MetaApi auto-deploy",
+                headers=headers,
+            )
+            self._metaapi_verified_ids.discard(acct_id)
+            self._metaapi_wait_deploy_ids.add(acct_id)
+            raise CloudTraderError("MetaApi account was UNDEPLOYED — auto-deploying terminal now (~20s).")
+        if (state and state != "DEPLOYED") or (conn_status and conn_status != "CONNECTED"):
+            self._metaapi_verified_ids.discard(acct_id)
+            self._metaapi_wait_deploy_ids.add(acct_id)
+            raise CloudTraderError(
+                f"MetaApi terminal starting ({state or 'DEPLOYING'}/{conn_status or 'CONNECTING'}) — waiting cleanly without hitting broker API."
+            )
+        self._metaapi_wait_deploy_ids.discard(acct_id)
+
+    async def _verify_metaapi(self, *, skip_prov_check: bool = False) -> dict[str, Any]:
+        acct_id = self.settings.metaapi_account_id.strip()
         headers = self._metaapi_headers()
+        if not skip_prov_check and acct_id:
+            await self._check_metaapi_account_ready(acct_id, headers)
+        elif time.monotonic() < self._metaapi_429_until:
+            rem = max(1, int(self._metaapi_429_until - time.monotonic()))
+            raise CloudTraderError(f"MetaApi rate-limit cooldown ({rem}s remaining) — paused client calls cleanly.")
+
+        base = self._metaapi_base()
         acct_resp = await self._req("GET", f"{base}/account-information", "MetaApi account check", headers=headers)
         if acct_resp.status_code >= 400:
-            raise CloudTraderError(f"MetaApi account error ({acct_resp.status_code}): {_metaapi_err_text(acct_resp)}")
+            err_msg = _metaapi_err_text(acct_resp)
+            low_err = err_msg.lower()
+            if acct_resp.status_code == 429:
+                self._metaapi_verified_ids.discard(acct_id)
+                self._metaapi_wait_deploy_ids.add(acct_id)
+                self._metaapi_429_until = time.monotonic() + 65.0
+            elif acct_resp.status_code in (404, 504) or "undeployed" in low_err or "unexisting" in low_err or "notfound" in low_err:
+                self._metaapi_verified_ids.discard(acct_id)
+                if acct_id:
+                    self._metaapi_wait_deploy_ids.add(acct_id)
+            raise CloudTraderError(f"MetaApi account error ({acct_resp.status_code}): {err_msg}")
         acct = self._safe_json(acct_resp)
         if not isinstance(acct, dict):
             raise CloudTraderError(f"MetaApi returned invalid account response ({acct_resp.status_code}).")
@@ -459,6 +561,8 @@ class CloudTrader:
             else:
                 missing.append(bs)
 
+        self._metaapi_verified_ids.add(acct_id)
+        self._metaapi_wait_deploy_ids.discard(acct_id)
         self.last_error = None
         return {
             "connected": True,
