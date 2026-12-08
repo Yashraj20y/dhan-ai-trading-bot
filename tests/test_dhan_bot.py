@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v21"
+        assert health["build"] == "live-chart-sync-v22"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2032,6 +2032,36 @@ async def test_gold_1m_short_yahoo_backfills_leading_and_trailing_paxg_bars(tmp_
         assert not app.state.last_scan_errors
     finally:
         await client.aclose()
+
+
+def test_historical_candles_never_jump_on_live_spot_ticks() -> None:
+    import time as _time
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    now_ts = int(_time.time())
+    cur_m = now_ts - (now_ts % 60)
+    fx_bars = [
+        Candle(ts=cur_m - 120, open=1.08700, high=1.08720, low=1.08690, close=1.08710, volume=10.0),
+        Candle(ts=cur_m - 60, open=1.08710, high=1.08725, low=1.08705, close=1.08720, volume=10.0),
+    ]
+    feed = PublicNSEFeed()
+    out_fx_1 = feed._overlay_live_spot(fx_bars, "EURUSD=X", "1m", 1.08735)
+    out_fx_2 = feed._overlay_live_spot(fx_bars, "EURUSD=X", "1m", 1.08705)
+    # FX Spot history must stay exact across live spot ticks (never shift historical bars!)
+    assert out_fx_1[0].close == 1.08710
+    assert out_fx_2[0].close == 1.08710
+    assert out_fx_1[-1].close == 1.08735
+    assert out_fx_2[-1].close == 1.08705
+
+    # Gold futures basis stays locked once anchored so historical candles never wiggle up/down on live ticks
+    gc_bars = [
+        Candle(ts=cur_m - 120, open=3805.0, high=3806.0, low=3804.0, close=3805.5, volume=50.0),
+        Candle(ts=cur_m - 60, open=3805.5, high=3806.5, low=3805.0, close=3806.0, volume=50.0),
+    ]
+    out_gold_1 = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3782.00)
+    out_gold_2 = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3784.50)
+    assert out_gold_1[0].close == out_gold_2[0].close
+    assert out_gold_2[-1].close == 3784.50
 
 
 

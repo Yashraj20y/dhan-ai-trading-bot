@@ -245,6 +245,7 @@ class PublicNSEFeed:
         self._last_good_candles: dict[tuple[str, str], list[Candle]] = {}
         self._spot_cache: dict[str, tuple[float, float]] = {}
         self._spot_bars: dict[tuple[str, str], Candle] = {}
+        self._basis_cache: dict[str, tuple[int, float]] = {}
 
     async def _fetch_swissquote_mid(self, yahoo_symbol: str) -> float | None:
         """Fetch live institutional Spot bid/ask mid price for Gold, Silver, and major Forex pairs."""
@@ -696,23 +697,56 @@ class PublicNSEFeed:
         timeframe: str,
         spot_mid: float,
     ) -> list[Candle]:
-        """Align historical candles to institutional spot and keep the forming candle at the live bucket."""
+        """Align futures basis stably without shifting spot history on ticks, and update the forming live candle."""
         entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
         prec = entry[1] if entry else 2
-        aligned = self._apply_basis(candles, spot_mid, prec=prec)
         ckey = (yahoo_symbol, timeframe)
         step = _TIMEFRAME_SECONDS.get(timeframe, 300)
         now_ts = int(time.time())
         cur_bucket = now_ts - (now_ts % step)
+
+        # Only COMEX futures (GC=F/SI=F) carry futures-vs-spot basis; lock basis across ticks so past bars never wiggle
+        if yahoo_symbol in ("GC=F", "SI=F") and candles:
+            ref_bar = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
+            cached_b = self._basis_cache.get(yahoo_symbol)
+            basis_val: float | None = None
+            if cached_b and (ref_bar.ts - cached_b[0]) < 3600:
+                est_spot = ref_bar.close + cached_b[1]
+                if abs(spot_mid - est_spot) < max(spot_mid * 0.008, 15.0):
+                    basis_val = cached_b[1]
+            if basis_val is None and ref_bar.close > 0 and abs(spot_mid - ref_bar.close) < ref_bar.close * 0.08:
+                basis_val = round(spot_mid - ref_bar.close, prec)
+                self._basis_cache[yahoo_symbol] = (ref_bar.ts, basis_val)
+            if basis_val and abs(basis_val) >= (0.05 if prec <= 2 else (10.0 ** -prec)):
+                aligned = [
+                    Candle(
+                        ts=c.ts,
+                        open=round(c.open + basis_val, prec),
+                        high=round(c.high + basis_val, prec),
+                        low=round(c.low + basis_val, prec),
+                        close=round(c.close + basis_val, prec),
+                        volume=c.volume,
+                    )
+                    for c in candles
+                ]
+            else:
+                aligned = list(candles)
+        else:
+            aligned = list(candles)
+
         existing_spot = self._spot_bars.get(ckey)
 
         if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
-            hi = max(last.high, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
-            lo = min(last.low, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
+            prev_close = aligned[-2].close if len(aligned) >= 2 else last.open
+            open_px = existing_spot.open if (existing_spot and existing_spot.ts == cur_bucket) else (
+                prev_close if yahoo_symbol in ("GC=F", "SI=F") else last.open
+            )
+            hi = max(last.high, open_px, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
+            lo = min(last.low, open_px, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
             live_bar = Candle(
                 ts=cur_bucket,
-                open=last.open,
+                open=round(open_px, prec),
                 high=round(hi, prec),
                 low=round(lo, prec),
                 close=round(spot_mid, prec),

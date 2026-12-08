@@ -219,7 +219,7 @@
         Enter your <strong>MT5 Login ID</strong>, <strong>Master Password</strong>, and <strong>Broker Server</strong> below (Account ID is handled automatically).
       </div>
       <input id="mt5LoginCloud" placeholder="MT5 Login ID (e.g. 50123456)" oninput="autoEnableCloud()" />
-      <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (sent once)" oninput="autoEnableCloud()" />
+      <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (saved in phone browser)" oninput="autoEnableCloud()" />
       <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
       <div id="metaapiTokenRow" style="display:none;grid-column:1 / -1;">
         <input id="metaapiToken" type="password" placeholder="1-time MetaApi Bridge Token (or set METAAPI_TOKEN on Render Env)" oninput="autoEnableCloud()" style="width:100%;" />
@@ -409,6 +409,7 @@ let cloudSyncAttempted = false;
       if (c.metaapi_account_id) document.getElementById("metaapiAccountId").value = c.metaapi_account_id;
       if (c.metaapi_region !== undefined) document.getElementById("metaapiRegion").value = c.metaapi_region;
       if (c.mt5_login) document.getElementById("mt5LoginCloud").value = c.mt5_login;
+      if (c.mt5_password) document.getElementById("mt5PasswordCloud").value = c.mt5_password;
       if (c.mt5_server) document.getElementById("mt5ServerCloud").value = c.mt5_server;
       if (c.oanda_api_token) document.getElementById("oandaToken").value = c.oanda_api_token;
       if (c.oanda_account_id) document.getElementById("oandaAccountId").value = c.oanda_account_id;
@@ -520,7 +521,7 @@ async function saveCloudSettings() {
     verify: true,
   };
   const storageCfg = Object.assign({}, payload);
-  delete storageCfg.mt5_password;
+  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   const statusEl = document.getElementById("cloudStatusMsg");
   if (statusEl) statusEl.textContent = "Connecting 24/7 Cloud Auto-Trade...";
   const res = await apiFetch("/api/cloud/settings", {
@@ -541,7 +542,6 @@ async function saveCloudSettings() {
     return notify("Cloud Auto-Trade error: " + detail);
   }
   document.getElementById("metaapiTokenRow").style.display = "none";
-  document.getElementById("mt5PasswordCloud").value = "";
   if (body.metaapi_account_id) {
     document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
     storageCfg.metaapi_account_id = body.metaapi_account_id;
