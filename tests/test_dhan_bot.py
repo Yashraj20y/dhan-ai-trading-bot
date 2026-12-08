@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v33"
+        assert health["build"] == "live-chart-sync-v34"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2478,6 +2478,43 @@ def test_cloud_clear_saved_wipes_stale_metaapi_account_id(tmp_path: Path) -> Non
         assert cfg.metaapi_account_id == ""
         assert cfg.metaapi_token == ""
         assert cfg.cloud_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_metaapi_updates_password_and_redeploys_disconnected_existing_account(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    calls: list[tuple[str, str, dict | None]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        body = _json.loads(request.content.decode("utf-8")) if request.content else None
+        calls.append((request.method, url, body))
+        if url.endswith("/users/current/accounts?query=116822911") and request.method == "GET":
+            return httpx.Response(200, json=[{"_id": "stuck-116", "login": "116822911", "server": "MetaQuotes-Demo", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "DISCONNECTED"}])
+        if url.endswith("/users/current/accounts/stuck-116") and request.method == "GET":
+            return httpx.Response(200, json={"_id": "stuck-116", "login": "116822911", "server": "MetaQuotes-Demo", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "DISCONNECTED"})
+        if url.endswith("/users/current/accounts/stuck-116") and request.method == "PUT":
+            assert body is not None and body["password"] == "LbDd@oK1"
+            return httpx.Response(204)
+        if url.endswith("/users/current/accounts/stuck-116/redeploy") and request.method == "POST":
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False, metaapi_token="tok-116")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        res = await trader.provision_metaapi_account("116822911", "LbDd@oK1", "MetaQuotes-Demo")
+        assert res["deploying"] is True
+        assert res["metaapi_account_id"] == "stuck-116"
+        methods = [(m, u.split("/")[-1]) for m, u, _ in calls]
+        assert ("PUT", "stuck-116") in methods
+        assert ("POST", "redeploy") in methods
+    finally:
+        await trader.close()
 
 
 

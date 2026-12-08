@@ -304,6 +304,7 @@ class CloudTrader:
         listed, matched_acct = await self._lookup_account(headers, login_clean, server_clean, strict=True)
 
         account_id = str((matched_acct or {}).get("_id") or (matched_acct or {}).get("id") or "").strip()
+        reused_existing = bool(account_id)
         if not account_id:
             payload: dict[str, Any] = {
                 "login": login_clean,
@@ -393,7 +394,26 @@ class CloudTrader:
         conn_status = str(acct_obj.get("connectionStatus") or "DISCONNECTED").upper()
         resolved_region = str(acct_obj.get("region") or region_clean or self.settings.metaapi_region or "new-york").strip().lower()
 
-        if state not in ("DEPLOYED", "DEPLOYING"):
+        if reused_existing and (state != "DEPLOYED" or conn_status != "CONNECTED"):
+            upd_resp = await self._req(
+                "PUT",
+                f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}",
+                "MetaApi password sync",
+                headers=headers,
+                json={"name": f"DhanBot MT5 {login_clean}", "password": password, "server": server_clean},
+            )
+            if upd_resp.status_code >= 400 and upd_resp.status_code != 404:
+                raise CloudTraderError(f"MetaApi account update failed ({upd_resp.status_code}): {_metaapi_err_text(upd_resp)}")
+            redep_resp = await self._req(
+                "POST",
+                f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}/redeploy",
+                "MetaApi redeploy",
+                headers=headers,
+            )
+            if redep_resp.status_code < 400:
+                state = "DEPLOYING"
+                conn_status = "CONNECTING"
+        elif state not in ("DEPLOYED", "DEPLOYING"):
             await self._req(
                 "POST",
                 f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}/deploy",

@@ -522,11 +522,11 @@ function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
       }
       const waitLonger = errStr.includes("429") || errStr.includes("cooldown");
       const stillWarming = body.deploying || waitLonger || (c.metaapi_account_id && !errStr.includes("disabled"));
-      if (stillWarming && attempt < 10) {
+      if (stillWarming && attempt < 15) {
         if (stEl) {
           stEl.textContent = waitLonger
             ? "MetaApi rate-limit cooldown active — auto-retrying safely in ~15s..."
-            : `Waiting for MetaApi broker deploy... check (${attempt}/10)`;
+            : `Waiting for MetaApi broker deploy... check (${attempt}/15)`;
         }
         scheduleCloudVerifyRetry(waitLonger ? 16000 : 5000, attempt + 1);
       } else {
@@ -978,7 +978,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v33";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v34";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
