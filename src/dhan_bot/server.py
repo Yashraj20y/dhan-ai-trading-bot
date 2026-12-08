@@ -889,15 +889,17 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v19",
+            "build": "live-chart-sync-v20",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
             "mt5_supported": mt5 is not None or is_mt5_available(),
             "mt5_enabled": cfg.mt5_enabled,
-            "cloud_enabled": cfg.cloud_enabled,
-            "cloud_provider": cfg.cloud_provider if cfg.cloud_enabled else None,
+            "cloud_enabled": cfg.cloud_enabled and cloud.is_configured,
+            "cloud_provider": cfg.cloud_provider if (cfg.cloud_enabled and cloud.is_configured) else None,
             "cloud_configured": cloud.is_configured,
+            "cloud_connected": bool((getattr(app.state, "last_cloud_info", None) or {}).get("connected")),
+            "last_cloud_error": getattr(app.state, "last_cloud_error", None),
             "telegram_configured": tg.is_configured,
             "last_telegram_error": getattr(tg, "last_error", None),
             "pin_required": bool(cfg.dashboard_pin.strip()),
@@ -1069,9 +1071,11 @@ def create_app(
             "dhan_connected": dhan_connected,
             "dhan_client_id": cfg.dhan_client_id if cfg.has_dhan_credentials else None,
             "dhan_balance": dhan_balance,
-            "cloud_enabled": cfg.cloud_enabled,
-            "cloud_provider": cfg.cloud_provider if cfg.cloud_enabled else None,
+            "cloud_enabled": cfg.cloud_enabled and cloud.is_configured,
+            "cloud_provider": cfg.cloud_provider if (cfg.cloud_enabled and cloud.is_configured) else None,
             "cloud_configured": cloud.is_configured,
+            "cloud_connected": bool((getattr(app.state, "last_cloud_info", None) or {}).get("connected")),
+            "last_cloud_error": getattr(app.state, "last_cloud_error", None),
             "telegram_configured": tg.is_configured,
             "background_scanner": cfg.enable_background_scanner,
             "scan_errors": app.state.last_scan_errors,
@@ -1487,6 +1491,8 @@ def create_app(
                     req.metaapi_region,
                 )
             except CloudTraderError as exc:
+                if not cloud.is_configured:
+                    cfg.cloud_enabled = False
                 _save_cloud_env()
                 app.state.last_cloud_error = str(exc)
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1516,6 +1522,9 @@ def create_app(
                     **conn,
                 }
             except CloudTraderError as exc:
+                if not cloud.is_configured:
+                    cfg.cloud_enabled = False
+                    _save_cloud_env()
                 app.state.last_cloud_error = str(exc)
                 raise HTTPException(status_code=400, detail=f"Saved, but Cloud connect failed: {exc}") from exc
         return {"connected": False, "message": "Cloud Auto-Trade disabled."}

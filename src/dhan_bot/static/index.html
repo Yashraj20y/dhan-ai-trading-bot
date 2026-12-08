@@ -101,7 +101,6 @@
       .ai-metrics { grid-template-columns: repeat(2, 1fr); }
       .controls { gap: 6px; }
       select, input, button { padding: 7px 9px; font-size: 12px; }
-      .chart-box { height: 260px; }
     }
     .ai-card { min-width: 0; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
     .ai-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
@@ -114,6 +113,7 @@
     .chart-btns { display: flex; gap: 5px; align-items: center; }
     .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
     .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
+    @media (max-width: 640px) { .chart-box { height: 260px; } }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
@@ -145,7 +145,6 @@
         <option value="GOLD_FX">Gold &amp; Forex</option>
         <option value="NSE">NSE Stocks &amp; Index</option>
       </select>
-      <select id="chartSymbolSelect" onchange="selectSymbol(this.value)" title="Chart Pair" style="max-width:130px;"></select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
       <button class="btn-ghost" onclick="toggleMt5Box()">Mobile / MT5 Auto-Trade</button>
@@ -522,7 +521,6 @@ async function saveCloudSettings() {
   };
   const storageCfg = Object.assign({}, payload);
   delete storageCfg.mt5_password;
-  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   const res = await apiFetch("/api/cloud/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -531,6 +529,8 @@ async function saveCloudSettings() {
   const body = await res.json();
   if (!res.ok) {
     const detail = String(body.detail || res.statusText || "");
+    storageCfg.cloud_enabled = false;
+    localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
     if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
       document.getElementById("metaapiTokenRow").style.display = "block";
       document.getElementById("metaapiToken").focus();
@@ -703,7 +703,6 @@ async function scanMarket(manual = false) {
     lastScanAt = scanReqStartedAt;
     latestSignals = data.signals || [];
     appScanErrors = data.scan_errors || [];
-    renderChartPairs();
     renderSignals();
     renderDeepAI();
     renderStatus(data);
@@ -731,7 +730,14 @@ async function scanMarket(manual = false) {
 
 function renderStatus(data) {
   const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
-  const cloudBadge = data.cloud_enabled ? ` | Mobile Cloud: ${String(data.cloud_provider || "").toUpperCase()} ON` : "";
+  let cloudBadge = "";
+  if (data.cloud_connected) {
+    cloudBadge = ` | Mobile Cloud: ${String(data.cloud_provider || "").toUpperCase()} Connected`;
+  } else if (data.cloud_enabled && data.cloud_configured) {
+    cloudBadge = ` | Mobile Cloud: Starting...`;
+  } else if (data.last_cloud_error) {
+    cloudBadge = ` | Mobile Cloud OFF (Setup Needed)`;
+  }
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
@@ -758,30 +764,9 @@ function ccy(sym) {
 
 let appScanErrors = [];
 
-function renderChartPairs() {
-  const sel = document.getElementById("chartSymbolSelect");
-  if (!latestSignals.length) return;
-  const order = ["XAUUSD", "BTC-USD", "ETH-USD", "SOL-USD", "EURUSD", "GBPUSD", "USDJPY", "USDINR", "NIFTY50", "BANKNIFTY"];
-  const sorted = [...latestSignals].sort((a, b) => {
-    const ia = order.indexOf(a.symbol), ib = order.indexOf(b.symbol);
-    if (ia !== -1 && ib !== -1) return ia - ib;
-    if (ia !== -1) return -1;
-    if (ib !== -1) return 1;
-    return a.symbol.localeCompare(b.symbol);
-  });
-  if (!sorted.some(s => s.symbol === selectedSymbol)) {
-    selectedSymbol = sorted[0].symbol;
-  }
-  if (sel) {
-    sel.innerHTML = sorted.map(s => `<option value="${s.symbol}">${s.symbol}</option>`).join("");
-    sel.value = selectedSymbol;
-  }
-}
-
 function selectSymbol(sym) {
   selectedSymbol = sym;
   localStorage.setItem("dhan_sym", sym);
-  renderChartPairs();
   renderDeepAI();
   document.getElementById("deepAiPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -1241,12 +1226,15 @@ function renderDeepAI() {
     if (chartKey !== lastChartKey) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
+      const isCompact = (tvContainer.clientWidth || 640) < 480;
+      const showBars = isCompact ? 34 : 52;
+      const rOff = isCompact ? 3 : 8;
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: rOff, barSpacing: isCompact ? 6 : 9 },
       });
       const total = tvCandles.length;
-      if (total > 50) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: total - 50, to: total + 5 });
+      if (total > showBars) {
+        tvChart.timeScale().setVisibleLogicalRange({ from: total - showBars, to: total + rOff });
       } else {
         tvChart.timeScale().fitContent();
       }
