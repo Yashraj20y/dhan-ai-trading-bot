@@ -101,8 +101,9 @@
       .ai-metrics { grid-template-columns: repeat(2, 1fr); }
       .controls { gap: 6px; }
       select, input, button { padding: 7px 9px; font-size: 12px; }
+      .chart-box { height: 260px; }
     }
-    .ai-card { background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .ai-card { min-width: 0; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
     .ai-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
     .ai-stat { background: rgba(11,16,32,0.65); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
     .ai-stat .k { font-size: 11px; color: var(--muted); }
@@ -110,11 +111,8 @@
     .ai-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
     .ai-list li { margin-bottom: 4px; }
     .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-    .chart-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
-    .chart-btns button, .chart-btns select { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
-    .pair-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
-    .pair-chip { background: rgba(11,16,32,0.75); border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 4px 10px; font-size: 11px; white-space: nowrap; cursor: pointer; }
-    .pair-chip.active { border-color: var(--blue); background: rgba(76,141,255,0.20); color: var(--text); font-weight: 700; }
+    .chart-btns { display: flex; gap: 5px; align-items: center; }
+    .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
     .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
@@ -147,6 +145,7 @@
         <option value="GOLD_FX">Gold &amp; Forex</option>
         <option value="NSE">NSE Stocks &amp; Index</option>
       </select>
+      <select id="chartSymbolSelect" onchange="selectSymbol(this.value)" title="Chart Pair" style="max-width:130px;"></select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
       <button class="btn-ghost" onclick="toggleMt5Box()">Mobile / MT5 Auto-Trade</button>
@@ -304,13 +303,11 @@
             <div class="muted" id="aiHoverOhlc" style="margin-top:2px;">Blue: EMA9 | Amber: EMA21 | Dashed: SL / Entry / T1-T3</div>
           </div>
           <div class="chart-btns">
-            <select id="chartSymbolSelect" onchange="selectSymbol(this.value)" title="Select Pair"></select>
             <button class="btn-ghost" onclick="zoomChart(0.7)" title="Zoom In">Zoom +</button>
             <button class="btn-ghost" onclick="zoomChart(1.35)" title="Zoom Out">Zoom -</button>
             <button class="btn-ghost" onclick="fitChart()" title="Reset Zoom">Fit All</button>
           </div>
         </div>
-        <div id="quickPairChips" class="pair-chips"></div>
         <div class="chart-box">
           <div id="aiTvChart" style="width:100%;height:100%;"></div>
           <svg id="aiSvg" viewBox="0 0 640 370" style="width:100%;height:100%;display:none;background:#070b17;"></svg>
@@ -324,7 +321,7 @@
 
   <div class="panel">
     <div class="panel-head">
-      <h2>Live Market Scanner <span id="pairCountBadge" class="muted" style="font-weight:500;"></span></h2>
+      <h2>Live Market Scanner (Signals &amp; T1/T2/T3 Locked Per Closed Candle)</h2>
       <div class="controls">
         <input id="customSymbol" placeholder="Add NSE symbol (e.g. TATAMOTORS)" />
         <input id="customSecId" placeholder="Dhan Security ID (optional)" style="width:180px" />
@@ -392,7 +389,7 @@ let latestSignals = [];
 let timerId = null;
 let isScanning = false;
 let pendingScan = false;
-let selectedSymbol = localStorage.getItem("dhan_sym") || "XAUUSD";
+let selectedSymbol = localStorage.getItem("dhan_sym") || "BTC-USD";
 let tgSyncAttempted = false;
 let cloudSyncAttempted = false;
 
@@ -763,7 +760,6 @@ let appScanErrors = [];
 
 function renderChartPairs() {
   const sel = document.getElementById("chartSymbolSelect");
-  const chipsEl = document.getElementById("quickPairChips");
   if (!latestSignals.length) return;
   const order = ["XAUUSD", "BTC-USD", "ETH-USD", "SOL-USD", "EURUSD", "GBPUSD", "USDJPY", "USDINR", "NIFTY50", "BANKNIFTY"];
   const sorted = [...latestSignals].sort((a, b) => {
@@ -777,15 +773,8 @@ function renderChartPairs() {
     selectedSymbol = sorted[0].symbol;
   }
   if (sel) {
-    sel.innerHTML = sorted.map(s => `<option value="${s.symbol}">${s.symbol} — ${s.display_name} (${s.action})</option>`).join("");
+    sel.innerHTML = sorted.map(s => `<option value="${s.symbol}">${s.symbol}</option>`).join("");
     sel.value = selectedSymbol;
-  }
-  if (chipsEl) {
-    chipsEl.innerHTML = sorted.map(s => {
-      const active = s.symbol === selectedSymbol ? "active" : "";
-      const tag = s.action === "WAIT" ? "" : ` · ${s.action}`;
-      return `<button type="button" class="pair-chip ${active}" onclick="selectSymbol('${s.symbol}')">${s.symbol}${tag}</button>`;
-    }).join("");
   }
 }
 
@@ -1414,11 +1403,6 @@ function renderSignals() {
       (mkt === "NSE" && !isCrypto && !isGoldFx);
     return sigOk && mktOk;
   });
-  const countBadge = document.getElementById("pairCountBadge");
-  if (countBadge) {
-    const errNote = appScanErrors.length ? ` | Note: ${appScanErrors[0]}` : "";
-    countBadge.textContent = `(${rows.length} / ${latestSignals.length} Pairs${errNote})`;
-  }
   const body = document.getElementById("scanBody");
   if (!rows.length) {
     const resetBtn = latestSignals.length
