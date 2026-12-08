@@ -113,7 +113,6 @@
     .chart-btns { display: flex; gap: 5px; align-items: center; }
     .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
     .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
-    @media (max-width: 640px) { .chart-box { height: 260px; } }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
@@ -541,70 +540,81 @@ async function refreshCloudStatus() {
 }
 
 async function saveCloudSettings() {
-  const mt5Login = document.getElementById("mt5LoginCloud").value.trim();
-  const mt5Password = document.getElementById("mt5PasswordCloud").value;
-  const mt5Server = document.getElementById("mt5ServerCloud").value.trim();
-  const prov = document.getElementById("cloudProvider").value;
-  let enabled = document.getElementById("cloudEnabled").value === "true";
-  const explicitOff = !enabled && !(prov === "metaapi" && (mt5Login || mt5Password || mt5Server));
-  if (!enabled && prov === "metaapi" && (mt5Login || mt5Password || mt5Server)) {
-    enabled = true;
-    document.getElementById("cloudEnabled").value = "true";
-  }
-  const payload = {
-    cloud_enabled: enabled,
-    cloud_provider: prov,
-    cloud_allow_live_trading: document.getElementById("cloudAllowLive").value === "true",
-    cloud_lot_size: Number(document.getElementById("cloudLot").value || 0.01),
-    cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "XAUUSD",
-    cloud_timeframe: document.getElementById("cloudTimeframe").value,
-    metaapi_token: document.getElementById("metaapiToken").value.trim(),
-    metaapi_account_id: document.getElementById("metaapiAccountId").value.trim(),
-    metaapi_region: document.getElementById("metaapiRegion").value,
-    mt5_login: mt5Login,
-    mt5_password: mt5Password,
-    mt5_server: mt5Server,
-    oanda_api_token: document.getElementById("oandaToken").value.trim(),
-    oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
-    oanda_env: document.getElementById("oandaEnv").value,
-    verify: true,
-  };
-  const storageCfg = Object.assign({}, payload, { explicit_off: explicitOff });
-  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   const statusEl = document.getElementById("cloudStatusMsg");
-  if (statusEl) statusEl.textContent = "Connecting 24/7 Cloud Auto-Trade...";
-  const res = await apiFetch("/api/cloud/settings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await res.json();
-  if (!res.ok) {
-    const detail = String(body.detail || res.statusText || "");
-    if (statusEl) statusEl.innerHTML = `<span class="neg">Not Connected: ${detail}</span>`;
-    if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
-      document.getElementById("metaapiTokenRow").style.display = "block";
-      document.getElementById("metaapiToken").focus();
+  try {
+    const mt5Login = document.getElementById("mt5LoginCloud").value.trim();
+    const mt5Password = document.getElementById("mt5PasswordCloud").value;
+    const mt5Server = document.getElementById("mt5ServerCloud").value.trim();
+    const metaapiTok = document.getElementById("metaapiToken").value.trim();
+    const oandaTok = document.getElementById("oandaToken").value.trim();
+    const prov = document.getElementById("cloudProvider").value;
+    let enabled = document.getElementById("cloudEnabled").value === "true";
+    const hasAnyInput = prov === "metaapi"
+      ? Boolean(mt5Login || mt5Password || mt5Server || metaapiTok)
+      : Boolean(oandaTok || document.getElementById("oandaAccountId").value.trim());
+    const explicitOff = !enabled && !hasAnyInput;
+    if (!enabled && hasAnyInput) {
+      enabled = true;
+      document.getElementById("cloudEnabled").value = "true";
     }
-    return notify("Cloud Auto-Trade error: " + detail);
-  }
-  if (body.metaapi_account_id) {
-    document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
-    storageCfg.metaapi_account_id = body.metaapi_account_id;
-  }
-  if (body.metaapi_region) {
-    document.getElementById("metaapiRegion").value = body.metaapi_region;
-    storageCfg.metaapi_region = body.metaapi_region;
-  }
-  storageCfg.explicit_off = explicitOff;
-  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
-  notify(body.message);
-  await refreshCloudStatus();
-  if (body.deploying) {
-    if (statusEl) statusEl.textContent = body.message;
-    scheduleCloudVerifyRetry(15000, 1);
-  } else {
-    await scanMarket(false);
+    const payload = {
+      cloud_enabled: enabled,
+      cloud_provider: prov,
+      cloud_allow_live_trading: document.getElementById("cloudAllowLive").value === "true",
+      cloud_lot_size: Number(document.getElementById("cloudLot").value || 0.01),
+      cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "XAUUSD",
+      cloud_timeframe: document.getElementById("cloudTimeframe").value,
+      metaapi_token: metaapiTok,
+      metaapi_account_id: document.getElementById("metaapiAccountId").value.trim(),
+      metaapi_region: document.getElementById("metaapiRegion").value,
+      mt5_login: mt5Login,
+      mt5_password: mt5Password,
+      mt5_server: mt5Server,
+      oanda_api_token: oandaTok,
+      oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
+      oanda_env: document.getElementById("oandaEnv").value,
+      verify: true,
+    };
+    const storageCfg = Object.assign({}, payload, { explicit_off: explicitOff });
+    localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
+    if (statusEl) statusEl.textContent = "Connecting 24/7 Cloud Auto-Trade...";
+    const res = await apiFetch("/api/cloud/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      const detail = String(body.detail || res.statusText || "");
+      if (statusEl) statusEl.innerHTML = `<span class="neg">Not Connected: ${detail}</span>`;
+      if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
+        document.getElementById("metaapiTokenRow").style.display = "block";
+        document.getElementById("metaapiToken").focus();
+      }
+      return notify("Cloud Auto-Trade error: " + detail);
+    }
+    if (body.metaapi_account_id) {
+      document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
+      storageCfg.metaapi_account_id = body.metaapi_account_id;
+    }
+    if (body.metaapi_region) {
+      document.getElementById("metaapiRegion").value = body.metaapi_region;
+      storageCfg.metaapi_region = body.metaapi_region;
+    }
+    storageCfg.explicit_off = explicitOff;
+    localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
+    notify(body.message);
+    await refreshCloudStatus();
+    if (body.deploying) {
+      if (statusEl) statusEl.textContent = body.message;
+      scheduleCloudVerifyRetry(15000, 1);
+    } else {
+      await scanMarket(false);
+    }
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (statusEl) statusEl.innerHTML = `<span class="neg">Connect Error: ${msg}</span>`;
+    notify("Connect error: " + msg);
   }
 }
 
@@ -828,9 +838,9 @@ function renderStatus(data) {
     cloudBadge = ` | Mobile Auto-Trade: OFF (Tap Mobile/MT5)`;
   }
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
-  const dhanText = data.dhan_connected
+  const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`;
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v25";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
@@ -1284,33 +1294,21 @@ function renderDeepAI() {
       document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
     }
 
-    const prevSeriesTime = lastSeriesTime;
-    const newLastTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
     const chartKey = `${s.symbol}|${s.timeframe}`;
-    const sameChart = (chartKey === lastChartKey) && prevSeriesTime > 0 && newLastTime >= prevSeriesTime && (newLastTime - prevSeriesTime) <= stepSec * 3;
-    lastSeriesTime = newLastTime;
+    const isSameChart = (chartKey === lastChartKey);
+    const prevLogicalRange = isSameChart ? tvChart.timeScale().getVisibleLogicalRange() : null;
+    const prevScrollPos = isSameChart ? tvChart.timeScale().scrollPosition() : 0;
+    lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
     const prevEma9 = tvEma9.length >= 2 ? tvEma9[tvEma9.length - 2].value : (tvEma9.length ? tvEma9[0].value : null);
     const prevEma21 = tvEma21.length >= 2 ? tvEma21[tvEma21.length - 2].value : (tvEma21.length ? tvEma21[0].value : null);
     const lastEma9 = tvEma9.length ? tvEma9[tvEma9.length - 1].value : null;
     const lastEma21 = tvEma21.length ? tvEma21[tvEma21.length - 1].value : null;
     activeHoverMeta = { sym: s.symbol, pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
 
-    if (sameChart) {
-      for (const bar of tvCandles) {
-        if (bar.time >= prevSeriesTime) tvCandleSeries.update(bar);
-      }
-      for (const p of tvEma9) {
-        if (p.time >= prevSeriesTime) tvEma9Series.update(p);
-      }
-      for (const p of tvEma21) {
-        if (p.time >= prevSeriesTime) tvEma21Series.update(p);
-      }
-    } else {
-      tvCandleSeries.setData(tvCandles);
-      tvEma9Series.setData(tvEma9);
-      tvEma21Series.setData(tvEma21);
-      lastPriceLinesKey = "";
-    }
+    tvCandleSeries.setData(tvCandles);
+    tvEma9Series.setData(tvEma9);
+    tvEma21Series.setData(tvEma21);
+    if (!isSameChart) lastPriceLinesKey = "";
 
     const linesKey = `${chartKey}|${s.action}|${s.stop_loss}|${s.entry_price}|${s.target_1}|${s.target_2}|${s.target_3}|${s.support_level}|${s.resistance_level}`;
     if (linesKey !== lastPriceLinesKey) {
@@ -1334,26 +1332,27 @@ function renderDeepAI() {
       }
     }
 
-    if (chartKey !== lastChartKey) {
+    if (!isSameChart) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
-      const isCompact = (tvContainer.clientWidth || 640) < 480;
-      const showBars = isCompact ? 34 : 52;
-      const rOff = isCompact ? 3 : 8;
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: rOff, barSpacing: isCompact ? 6 : 9 },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
       });
       const total = tvCandles.length;
-      if (total > showBars) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: total - showBars, to: total + rOff });
+      if (total > 50) {
+        tvChart.timeScale().setVisibleLogicalRange({ from: total - 50, to: total + 5 });
       } else {
         tvChart.timeScale().fitContent();
       }
     } else if (lastSeriesTime > lastRenderedMaxTs) {
       lastRenderedMaxTs = lastSeriesTime;
-      if (tvChart.timeScale().scrollPosition() <= 3) {
+      if (prevScrollPos <= 3) {
         tvChart.timeScale().scrollToRealTime();
+      } else if (prevLogicalRange) {
+        tvChart.timeScale().setVisibleLogicalRange(prevLogicalRange);
       }
+    } else if (prevScrollPos > 3 && prevLogicalRange) {
+      tvChart.timeScale().setVisibleLogicalRange(prevLogicalRange);
     }
     startLiveChartStream(s, prec);
   } else {

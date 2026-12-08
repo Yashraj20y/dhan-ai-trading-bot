@@ -883,14 +883,17 @@ def create_app(
         return None
 
     @app.get("/", response_class=HTMLResponse)
-    async def index() -> str:
-        return STATIC_INDEX.read_text(encoding="utf-8")
+    async def index() -> HTMLResponse:
+        return HTMLResponse(
+            content=STATIC_INDEX.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
+        )
 
     @app.get("/health")
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v24",
+            "build": "live-chart-sync-v25",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
