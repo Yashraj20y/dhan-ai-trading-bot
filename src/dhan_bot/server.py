@@ -889,7 +889,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v22",
+            "build": "live-chart-sync-v23",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,

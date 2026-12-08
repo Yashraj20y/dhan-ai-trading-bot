@@ -691,10 +691,14 @@ async function scanMarket(manual = false) {
           const c = JSON.parse(rawCloud);
           if (c && c.cloud_enabled) {
             cloudSyncAttempted = true;
+            const needsProv = c.cloud_provider === "metaapi" && c.metaapi_token && !c.metaapi_account_id && c.mt5_login && c.mt5_password && c.mt5_server;
+            const syncBody = needsProv
+              ? Object.assign({}, c, { verify: true })
+              : Object.assign({}, c, { verify: false, mt5_login: "", mt5_password: "", mt5_server: "" });
             await apiFetch("/api/cloud/settings", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(Object.assign({}, c, { verify: false, mt5_login: "", mt5_password: "", mt5_server: "" })),
+              body: JSON.stringify(syncBody),
             });
           }
         } catch (_) {

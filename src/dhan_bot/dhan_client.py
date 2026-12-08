@@ -705,8 +705,14 @@ class PublicNSEFeed:
         now_ts = int(time.time())
         cur_bucket = now_ts - (now_ts % step)
 
-        # Only COMEX futures (GC=F/SI=F) carry futures-vs-spot basis; lock basis across ticks so past bars never wiggle
-        if yahoo_symbol in ("GC=F", "SI=F") and candles:
+        # Lock exchange basis stably per symbol so historical bars never wiggle on ticks, while bridging any >4-pip spread gap
+        needs_basis = yahoo_symbol in ("GC=F", "SI=F")
+        if not needs_basis and candles:
+            ref_chk = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
+            if ref_chk.close > 0 and abs(spot_mid - ref_chk.close) > max(ref_chk.close * 0.0004, 0.0003):
+                needs_basis = True
+
+        if needs_basis and candles:
             ref_bar = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
             cached_b = self._basis_cache.get(yahoo_symbol)
             basis_val: float | None = None
@@ -739,9 +745,7 @@ class PublicNSEFeed:
         if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
             prev_close = aligned[-2].close if len(aligned) >= 2 else last.open
-            open_px = existing_spot.open if (existing_spot and existing_spot.ts == cur_bucket) else (
-                prev_close if yahoo_symbol in ("GC=F", "SI=F") else last.open
-            )
+            open_px = prev_close if (len(aligned) >= 2 and abs(last.open - prev_close) < max(spot_mid * 0.003, 1e-6)) else last.open
             hi = max(last.high, open_px, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
             lo = min(last.low, open_px, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
             live_bar = Candle(
