@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v17"
+        assert health["build"] == "live-chart-sync-v18"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1968,6 +1968,71 @@ async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path
             assert st["metaapi_account_id"] == "auto-uuid-555"
     finally:
         await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_gold_1m_short_yahoo_backfills_leading_and_trailing_paxg_bars(tmp_path: Path) -> None:
+    import time as _time
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed, WatchlistItem
+
+    now_ts = int(_time.time())
+    cur_m = now_ts - (now_ts % 60)
+    # Simulate Yahoo returning only 30 1m bars on GC=F (previously failed with insufficient bars < 53)
+    yahoo_ts = [cur_m - (29 - i) * 60 for i in range(30)]
+    paxg_ts = [cur_m - (119 - i) * 60 for i in range(120)]
+
+    yahoo_payload = {
+        "chart": {
+            "result": [{
+                "meta": {"regularMarketPrice": 3780.0, "regularMarketTime": yahoo_ts[-1]},
+                "timestamp": yahoo_ts,
+                "indicators": {"quote": [{
+                    "open": [3775.0 + i * 0.15 for i in range(30)],
+                    "high": [3775.8 + i * 0.15 for i in range(30)],
+                    "low": [3774.5 + i * 0.15 for i in range(30)],
+                    "close": [3775.3 + i * 0.15 for i in range(30)],
+                    "volume": [100.0] * 30,
+                }]},
+            }],
+            "error": None,
+        }
+    }
+    paxg_rows = [
+        [ts * 1000, f"{3740.0 + i * 0.15:.2f}", f"{3741.0 + i * 0.15:.2f}", f"{3739.5 + i * 0.15:.2f}", f"{3740.2 + i * 0.15:.2f}", "50.0"]
+        for i, ts in enumerate(paxg_ts)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "finance.yahoo.com" in url:
+            assert "range=5d" in url
+            return httpx.Response(200, json=yahoo_payload)
+        if "PAXGUSDT" in url:
+            return httpx.Response(200, json=paxg_rows)
+        if "swissquote.com" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 3779.90, "ask": 3780.10}]}])
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    cfg = Settings(trading_mode="paper", data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=feed,
+    )
+    app.state.watchlist[:] = [WatchlistItem(symbol="XAUUSD", display_name="Gold (Spot)", yahoo_symbol="GC=F", dhan_segment="COMMODITY", dhan_instrument="FUTCOM")]
+    try:
+        res = await app.state.run_scan_cycle("1m")
+        assert len(res) == 1
+        assert res[0].symbol == "XAUUSD"
+        assert res[0].price == pytest.approx(3780.0, abs=0.05)
+        assert len(res[0].chart_candles) >= 60
+        assert not app.state.last_scan_errors
+    finally:
+        await client.aclose()
+
 
 
 

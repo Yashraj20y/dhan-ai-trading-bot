@@ -52,9 +52,9 @@ _DHAN_INTERVAL_MAP = {
 }
 
 _YAHOO_RANGE_MAP = {
-    "1m": "1d",
+    "1m": "5d",
     "5m": "5d",
-    "15m": "5d",
+    "15m": "1mo",
     "1h": "1mo",
 }
 
@@ -289,7 +289,7 @@ class PublicNSEFeed:
         if not candles or spot_mid <= 0:
             return candles
         last_close = candles[-1].close
-        if last_close <= 0 or abs(spot_mid - last_close) >= last_close * 0.05:
+        if last_close <= 0 or abs(spot_mid - last_close) >= last_close * 0.08:
             return candles
         basis = round(spot_mid - last_close, prec)
         min_basis = 0.05 if prec <= 2 else (10.0 ** -prec)
@@ -601,6 +601,10 @@ class PublicNSEFeed:
             url = f"https://{host}/v8/finance/chart/{yahoo_symbol}?interval={timeframe}&range={rng}"
             try:
                 resp = await self._http.get(url)
+                if resp.status_code == 429:
+                    last_err = DhanAPIError(f"Yahoo feed error (429) for {yahoo_symbol}")
+                    await asyncio.sleep(0.35)
+                    continue
                 if resp.status_code >= 400:
                     last_err = DhanAPIError(f"Yahoo feed error ({resp.status_code}) for {yahoo_symbol}")
                     continue
@@ -678,7 +682,7 @@ class PublicNSEFeed:
                     except (TypeError, ValueError):
                         pass
                 if bucketed:
-                    return bucketed
+                    return bucketed[-250:]
             except Exception as exc:
                 last_err = exc
         if last_err:
@@ -806,32 +810,43 @@ class PublicNSEFeed:
                         else:
                             raise
 
-            # Bridge delayed COMEX GC=F gap using continuous spot-gold-tracked PAXGUSDT candles
+            # Backfill missing earlier or delayed COMEX GC=F bars using continuous spot-gold PAXGUSDT candles
             if yahoo_symbol == "GC=F" and candles:
                 step = _TIMEFRAME_SECONDS.get(timeframe, 300)
                 cur_bucket = int(time.time()) - (int(time.time()) % step)
-                if candles[-1].ts < cur_bucket - step:
+                if len(candles) < 80 or candles[-1].ts < cur_bucket - step:
                     try:
                         paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
                         if paxg:
-                            anchor = next((b for b in reversed(paxg) if b.ts <= candles[-1].ts), paxg[0])
-                            seam_offset = round(candles[-1].close - anchor.close, 3)
-                            missing = [
-                                Candle(
-                                    ts=b.ts,
-                                    open=round(b.open + seam_offset, 3),
-                                    high=round(b.high + seam_offset, 3),
-                                    low=round(b.low + seam_offset, 3),
-                                    close=round(b.close + seam_offset, 3),
-                                    volume=b.volume,
-                                )
-                                for b in paxg
-                                if b.ts > candles[-1].ts
-                            ]
-                            if missing:
-                                candles = (candles + missing)[-250:]
+                            def _shift_bars(src: list[Candle], offset: float) -> list[Candle]:
+                                return [
+                                    Candle(
+                                        ts=b.ts,
+                                        open=round(b.open + offset, 3),
+                                        high=round(b.high + offset, 3),
+                                        low=round(b.low + offset, 3),
+                                        close=round(b.close + offset, 3),
+                                        volume=b.volume,
+                                    )
+                                    for b in src
+                                ]
+
+                            lead_anchor = next((b for b in reversed(paxg) if b.ts <= candles[0].ts), paxg[0])
+                            lead_offset = round(candles[0].open - lead_anchor.close, 3)
+                            leading = _shift_bars([b for b in paxg if b.ts < candles[0].ts], lead_offset)
+                            tail_anchor = next((b for b in reversed(paxg) if b.ts <= candles[-1].ts), paxg[0])
+                            seam_offset = round(candles[-1].close - tail_anchor.close, 3)
+                            trailing = (
+                                _shift_bars([b for b in paxg if b.ts > candles[-1].ts], seam_offset)
+                                if candles[-1].ts < cur_bucket - step
+                                else []
+                            )
+                            if leading or trailing:
+                                candles = (leading + candles + trailing)[-250:]
                     except Exception:
                         pass
+            elif candles and len(candles) < 53 and ckey in self._last_good_candles and len(self._last_good_candles[ckey]) >= 53:
+                candles = list(self._last_good_candles[ckey])
 
             self._last_good_candles[ckey] = candles
             if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:

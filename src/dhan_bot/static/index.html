@@ -110,8 +110,11 @@
     .ai-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
     .ai-list li { margin-bottom: 4px; }
     .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-    .chart-btns { display: flex; gap: 5px; align-items: center; }
-    .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+    .chart-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .chart-btns button, .chart-btns select { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+    .pair-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+    .pair-chip { background: rgba(11,16,32,0.75); border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 4px 10px; font-size: 11px; white-space: nowrap; cursor: pointer; }
+    .pair-chip.active { border-color: var(--blue); background: rgba(76,141,255,0.20); color: var(--text); font-weight: 700; }
     .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
@@ -301,11 +304,13 @@
             <div class="muted" id="aiHoverOhlc" style="margin-top:2px;">Blue: EMA9 | Amber: EMA21 | Dashed: SL / Entry / T1-T3</div>
           </div>
           <div class="chart-btns">
+            <select id="chartSymbolSelect" onchange="selectSymbol(this.value)" title="Select Pair"></select>
             <button class="btn-ghost" onclick="zoomChart(0.7)" title="Zoom In">Zoom +</button>
             <button class="btn-ghost" onclick="zoomChart(1.35)" title="Zoom Out">Zoom -</button>
             <button class="btn-ghost" onclick="fitChart()" title="Reset Zoom">Fit All</button>
           </div>
         </div>
+        <div id="quickPairChips" class="pair-chips"></div>
         <div class="chart-box">
           <div id="aiTvChart" style="width:100%;height:100%;"></div>
           <svg id="aiSvg" viewBox="0 0 640 370" style="width:100%;height:100%;display:none;background:#070b17;"></svg>
@@ -319,7 +324,7 @@
 
   <div class="panel">
     <div class="panel-head">
-      <h2>Live Market Scanner (Signals &amp; T1/T2/T3 Locked Per Closed Candle)</h2>
+      <h2>Live Market Scanner <span id="pairCountBadge" class="muted" style="font-weight:500;"></span></h2>
       <div class="controls">
         <input id="customSymbol" placeholder="Add NSE symbol (e.g. TATAMOTORS)" />
         <input id="customSecId" placeholder="Dhan Security ID (optional)" style="width:180px" />
@@ -387,7 +392,7 @@ let latestSignals = [];
 let timerId = null;
 let isScanning = false;
 let pendingScan = false;
-let selectedSymbol = "BTC-USD";
+let selectedSymbol = localStorage.getItem("dhan_sym") || "XAUUSD";
 let tgSyncAttempted = false;
 let cloudSyncAttempted = false;
 
@@ -700,13 +705,15 @@ async function scanMarket(manual = false) {
 
     lastScanAt = scanReqStartedAt;
     latestSignals = data.signals || [];
+    appScanErrors = data.scan_errors || [];
+    renderChartPairs();
     renderSignals();
     renderDeepAI();
     renderStatus(data);
     await refreshPortfolio();
     document.getElementById("lastUpdated").textContent = "Last scan: " + new Date().toLocaleTimeString();
-    if (data.scan_errors && data.scan_errors.length && !latestSignals.length) {
-      notify("Feed error: " + data.scan_errors[0]);
+    if (appScanErrors.length && !latestSignals.length) {
+      notify("Feed error: " + appScanErrors[0]);
     } else if (manual) {
       notify(`Market scan updated (${latestSignals.length} symbols).`);
     }
@@ -752,8 +759,40 @@ function ccy(sym) {
   return "Rs ";
 }
 
+let appScanErrors = [];
+
+function renderChartPairs() {
+  const sel = document.getElementById("chartSymbolSelect");
+  const chipsEl = document.getElementById("quickPairChips");
+  if (!latestSignals.length) return;
+  const order = ["XAUUSD", "BTC-USD", "ETH-USD", "SOL-USD", "EURUSD", "GBPUSD", "USDJPY", "USDINR", "NIFTY50", "BANKNIFTY"];
+  const sorted = [...latestSignals].sort((a, b) => {
+    const ia = order.indexOf(a.symbol), ib = order.indexOf(b.symbol);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.symbol.localeCompare(b.symbol);
+  });
+  if (!sorted.some(s => s.symbol === selectedSymbol)) {
+    selectedSymbol = sorted[0].symbol;
+  }
+  if (sel) {
+    sel.innerHTML = sorted.map(s => `<option value="${s.symbol}">${s.symbol} — ${s.display_name} (${s.action})</option>`).join("");
+    sel.value = selectedSymbol;
+  }
+  if (chipsEl) {
+    chipsEl.innerHTML = sorted.map(s => {
+      const active = s.symbol === selectedSymbol ? "active" : "";
+      const tag = s.action === "WAIT" ? "" : ` · ${s.action}`;
+      return `<button type="button" class="pair-chip ${active}" onclick="selectSymbol('${s.symbol}')">${s.symbol}${tag}</button>`;
+    }).join("");
+  }
+}
+
 function selectSymbol(sym) {
   selectedSymbol = sym;
+  localStorage.setItem("dhan_sym", sym);
+  renderChartPairs();
   renderDeepAI();
   document.getElementById("deepAiPanel").scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
@@ -1354,6 +1393,12 @@ function renderDeepAI() {
   `;
 }
 
+function resetMarketFilters() {
+  document.getElementById("signalFilter").value = "ALL";
+  document.getElementById("marketFilter").value = "ALL";
+  renderSignals();
+}
+
 function renderSignals() {
   const filter = document.getElementById("signalFilter").value;
   const mkt = document.getElementById("marketFilter").value;
@@ -1369,9 +1414,17 @@ function renderSignals() {
       (mkt === "NSE" && !isCrypto && !isGoldFx);
     return sigOk && mktOk;
   });
+  const countBadge = document.getElementById("pairCountBadge");
+  if (countBadge) {
+    const errNote = appScanErrors.length ? ` | Note: ${appScanErrors[0]}` : "";
+    countBadge.textContent = `(${rows.length} / ${latestSignals.length} Pairs${errNote})`;
+  }
   const body = document.getElementById("scanBody");
   if (!rows.length) {
-    body.innerHTML = '<tr><td colspan="12" class="muted">No matching signals.</td></tr>';
+    const resetBtn = latestSignals.length
+      ? ` <button class="btn-ghost" onclick="resetMarketFilters()">Show All ${latestSignals.length} Pairs</button>`
+      : "";
+    body.innerHTML = `<tr><td colspan="12" class="muted">No matching signals.${resetBtn}</td></tr>`;
     return;
   }
   body.innerHTML = rows.map(s => {
