@@ -246,7 +246,7 @@ class CloudTrader:
                 "name": f"DhanBot MT5 {login_clean}",
                 "platform": "mt5",
                 "type": "cloud-g2",
-                "magic": 777555,
+                "magic": 0,
                 "manualTrades": True,
             }
             if region_clean:

@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v27"
+        assert health["build"] == "live-chart-sync-v28"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1922,6 +1922,7 @@ async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path
             assert state["created_payloads"][0]["login"] == "50123456"
             assert state["created_payloads"][0]["password"] == "secret-pass-99"
             assert state["created_payloads"][0]["platform"] == "mt5"
+            assert state["created_payloads"][0]["magic"] == 0
 
             # Never persist raw MT5 password to disk .env!
             env_text = env_file.read_text(encoding="utf-8")
@@ -2263,6 +2264,9 @@ async def test_gold_prefers_realtime_okx_swap_anchored_to_swissquote_spot() -> N
         assert bars[-1].ts == cur_m
         assert bars[-1].close == pytest.approx(3781.90, abs=0.01)
         assert abs(bars[-1].open - bars[-2].close) < 0.05
+        # Verify subsequent 1-second live tick on GC=F succeeds without UnboundLocalError
+        tick = await feed.fetch_live_tick("GC=F", "1m")
+        assert tick is not None and tick.close == pytest.approx(3781.90, abs=0.01)
     finally:
         await client.aclose()
 

@@ -1051,7 +1051,7 @@ class PublicNSEFeed:
                     last_scan = scan_bars[-1]
                     if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
                         prev_spot = last_scan
-                    elif last_scan.ts == cur_bucket and prev_spot is not None and abs(last_scan.open - prev_spot.open) < max(tick_bar.close * 0.003, 1e-6):
+                    elif last_scan.ts == cur_bucket and prev_spot is not None and abs(last_scan.open - prev_spot.open) < max(spot_mid * 0.003, 1e-6):
                         prev_spot = Candle(
                             ts=prev_spot.ts,
                             open=last_scan.open,
