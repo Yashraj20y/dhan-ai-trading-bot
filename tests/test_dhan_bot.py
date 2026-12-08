@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v31"
+        assert health["build"] == "live-chart-sync-v32"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2454,6 +2454,30 @@ async def test_metaapi_429_triggers_cooldown_without_spamming(tmp_path: Path) ->
         assert hits["client"] == 1
     finally:
         await trader.close()
+
+
+def test_cloud_clear_saved_wipes_stale_metaapi_account_id(tmp_path: Path) -> None:
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        metaapi_token="old-tok",
+        metaapi_account_id="old-dead-id",
+        metaapi_region="new-york",
+    )
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+    with TestClient(app) as tc:
+        r = tc.post("/api/cloud/settings", json={"cloud_enabled": False, "clear_saved": True, "verify": False})
+        assert r.status_code == 200
+        assert cfg.metaapi_account_id == ""
+        assert cfg.metaapi_token == ""
+        assert cfg.cloud_enabled is False
 
 
 

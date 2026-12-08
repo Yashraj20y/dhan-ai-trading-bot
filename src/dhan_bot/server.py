@@ -103,6 +103,7 @@ class CloudSettingsRequest(BaseModel):
     oanda_account_id: str = ""
     oanda_env: Literal["practice", "live"] = "practice"
     verify: bool = True
+    clear_saved: bool = False
 
 
 def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
@@ -894,7 +895,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v31",
+            "build": "live-chart-sync-v32",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1458,6 +1459,19 @@ def create_app(
 
     @app.post("/api/cloud/settings", dependencies=[Depends(_require_pin)])
     async def update_cloud_settings(req: CloudSettingsRequest) -> dict[str, object]:
+        if req.clear_saved:
+            cfg.cloud_enabled = False
+            cfg.metaapi_token = ""
+            cfg.metaapi_account_id = ""
+            cfg.metaapi_region = ""
+            cfg.oanda_api_token = ""
+            cfg.oanda_account_id = ""
+            cloud._metaapi_verified_ids.clear()
+            cloud._metaapi_wait_deploy_ids.clear()
+            cloud._metaapi_429_until = 0.0
+            cloud.last_error = None
+            app.state.last_cloud_error = None
+            app.state.last_cloud_info = None
         cfg.cloud_enabled = req.cloud_enabled
         cfg.cloud_provider = req.cloud_provider
         cfg.cloud_allow_live_trading = req.cloud_allow_live_trading

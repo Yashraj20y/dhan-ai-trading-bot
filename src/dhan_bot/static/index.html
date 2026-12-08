@@ -34,7 +34,7 @@
       color: var(--text);
       line-height: 1.45;
     }
-    .wrap { width: 100%; max-width: 1320px; margin: 0 auto; padding: 20px; overflow-x: hidden; }
+    .wrap { width: 100%; max-width: min(1320px, 100vw); margin: 0 auto; padding: 20px; overflow-x: hidden; }
     .topbar {
       width: 100%; min-width: 0;
       display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
@@ -98,28 +98,28 @@
       position: fixed; bottom: 20px; right: 20px; background: var(--card-2); border: 1px solid var(--blue);
       padding: 12px 16px; border-radius: 10px; display: none; max-width: 420px; z-index: 99;
     }
-    .ai-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: stretch; }
-    @media (max-width: 920px) { .ai-grid { grid-template-columns: 1fr; } }
+    .ai-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: stretch; width: 100%; max-width: 100%; min-width: 0; }
+    @media (max-width: 920px) { .ai-grid { grid-template-columns: minmax(0, 1fr); } }
     @media (max-width: 640px) {
       .wrap { padding: 10px; }
       .topbar, .panel, .dhan-box { padding: 12px; }
       .kpis { grid-template-columns: repeat(2, 1fr); gap: 8px; }
       .ai-metrics { grid-template-columns: repeat(2, 1fr); }
-      .form-grid { grid-template-columns: 1fr; }
+      .form-grid { grid-template-columns: minmax(0, 1fr); }
       .controls { gap: 6px; }
       select, input, button { padding: 7px 9px; font-size: 12px; }
     }
-    .ai-card { min-width: 0; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .ai-card { min-width: 0; max-width: 100%; width: 100%; background: var(--card-2); border: 1px solid var(--border); border-radius: 12px; padding: 14px; overflow: hidden; }
     .ai-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
     .ai-stat { background: rgba(11,16,32,0.65); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
     .ai-stat .k { font-size: 11px; color: var(--muted); }
     .ai-stat .v { font-size: 14px; font-weight: 700; }
     .ai-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: var(--muted); }
     .ai-list li { margin-bottom: 4px; }
-    .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-    .chart-btns { display: flex; gap: 5px; align-items: center; }
+    .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; width: 100%; max-width: 100%; min-width: 0; }
+    .chart-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 100%; }
     .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
-    .chart-box { position: relative; width: 100%; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
+    .chart-box { position: relative; width: 100%; max-width: 100%; min-width: 0; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
     .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
@@ -229,8 +229,11 @@
       <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (saved in phone browser)" oninput="autoEnableCloud()" />
       <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
       <div id="metaapiTokenRow" style="grid-column:1 / -1;">
-        <div class="muted" id="metaapiTokenLabel" style="margin-bottom:4px;font-size:11px;">MetaApi Auth Token (required once — get free token at <strong>app.metaapi.cloud/token</strong>):</div>
-        <input id="metaapiToken" type="password" placeholder="Paste MetaApi Auth Token here (saved in phone browser + Render)" oninput="autoEnableCloud()" style="width:100%;" />
+        <div class="muted" id="metaapiTokenLabel" style="margin-bottom:4px;font-size:11px;">MetaApi Auth Token (get free token at <strong>app.metaapi.cloud/token</strong>):</div>
+        <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0;">
+          <input id="metaapiToken" type="text" autocomplete="off" spellcheck="false" placeholder="Paste MetaApi Auth Token here" oninput="autoEnableCloud()" style="flex:1;min-width:0;" />
+          <button type="button" class="btn-ghost" onclick="clearMetaapiToken()" style="flex-shrink:0;padding:7px 10px;" title="Clear Token Box">Clear</button>
+        </div>
       </div>
       <input id="metaapiAccountId" type="hidden" value="" />
       <input id="metaapiRegion" type="hidden" value="" />
@@ -245,6 +248,7 @@
     </div>
     <div class="controls" style="margin-top:10px;">
       <button id="saveCloudBtn" class="btn-primary" onclick="saveCloudSettings()">Save &amp; Connect 24/7 Mobile Auto-Trade</button>
+      <button type="button" class="btn-ghost" onclick="resetCloudSaved()">Clear / Reset Saved Details</button>
     </div>
 
     <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
@@ -335,6 +339,7 @@
         <button onclick="addWatchlistSymbol()">+ Add Symbol</button>
       </div>
     </div>
+    <div style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;">
     <table>
       <thead>
         <tr>
@@ -356,6 +361,7 @@
         <tr><td colspan="12" class="muted">Scanning NSE market...</td></tr>
       </tbody>
     </table>
+    </div>
   </div>
 
   <div class="panel">
@@ -363,6 +369,7 @@
       <h2>Open Paper Positions</h2>
       <span class="muted" id="lastUpdated"></span>
     </div>
+    <div style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;">
     <table>
       <thead>
         <tr>
@@ -374,10 +381,12 @@
         <tr><td colspan="11" class="muted">No open positions yet. Click BUY or SELL in the scanner above.</td></tr>
       </tbody>
     </table>
+    </div>
   </div>
 
   <div class="panel">
     <div class="panel-head"><h2>Recent Closed Trades</h2></div>
+    <div style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;">
     <table>
       <thead>
         <tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Reason</th></tr>
@@ -386,6 +395,7 @@
         <tr><td colspan="7" class="muted">No closed trades yet.</td></tr>
       </tbody>
     </table>
+    </div>
   </div>
 </div>
 
@@ -575,6 +585,52 @@ async function refreshCloudStatus() {
   }
 }
 
+async function clearMetaapiToken() {
+  const el = document.getElementById("metaapiToken");
+  if (el) {
+    el.value = "";
+    el.placeholder = "Paste NEW MetaApi Auth Token here";
+    el.focus();
+  }
+  document.getElementById("metaapiAccountId").value = "";
+  try {
+    const raw = localStorage.getItem("dhan_cloud_cfg");
+    if (raw) {
+      const c = JSON.parse(raw);
+      c.metaapi_token = "";
+      c.metaapi_account_id = "";
+      localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
+    }
+  } catch (_) {}
+  notify("Token box cleared — now paste your new MetaApi Token & tap Save & Connect.");
+}
+
+async function resetCloudSaved() {
+  if (cloudDeployTimer) {
+    clearTimeout(cloudDeployTimer);
+    cloudDeployTimer = null;
+  }
+  localStorage.removeItem("dhan_cloud_cfg");
+  document.getElementById("mt5LoginCloud").value = "";
+  document.getElementById("mt5PasswordCloud").value = "";
+  document.getElementById("mt5ServerCloud").value = "";
+  document.getElementById("metaapiToken").value = "";
+  document.getElementById("metaapiToken").placeholder = "Paste MetaApi Auth Token here";
+  document.getElementById("metaapiAccountId").value = "";
+  document.getElementById("metaapiRegion").value = "";
+  document.getElementById("cloudEnabled").value = "false";
+  cloudSyncAttempted = true;
+  try {
+    await apiFetch("/api/cloud/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cloud_enabled: false, clear_saved: true, verify: false }),
+    });
+  } catch (_) {}
+  await refreshCloudStatus();
+  notify("All old MT5 & MetaApi details cleared cleanly — enter fresh details and tap Save & Connect.");
+}
+
 async function saveCloudSettings() {
   const statusEl = document.getElementById("cloudStatusMsg");
   const saveBtn = document.getElementById("saveCloudBtn");
@@ -598,6 +654,10 @@ async function saveCloudSettings() {
     if (!enabled && hasAnyInput) {
       enabled = true;
       document.getElementById("cloudEnabled").value = "true";
+    }
+    // Always let backend re-resolve account by MT5 Login+Server+Password instead of holding a stale/deleted hidden ID
+    if (prov === "metaapi" && mt5Login && mt5Password && mt5Server) {
+      document.getElementById("metaapiAccountId").value = "";
     }
     const payload = {
       cloud_enabled: enabled,
@@ -918,7 +978,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v31";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v32";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
@@ -1249,8 +1309,9 @@ function renderDeepAI() {
     tvContainer.style.display = "block";
     svg.style.display = "none";
     if (!tvChart) {
+      const initW = Math.max(240, Math.min(tvContainer.clientWidth || 320, Math.max(240, document.documentElement.clientWidth - 48)));
       tvChart = LightweightCharts.createChart(tvContainer, {
-        width: tvContainer.clientWidth || 640,
+        width: initW,
         height: tvContainer.clientHeight || 370,
         layout: { background: { color: "#070b17" }, textColor: "#93a3c8" },
         grid: {
