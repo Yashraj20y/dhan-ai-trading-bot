@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v30"
+        assert health["build"] == "live-chart-sync-v31"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2008,7 +2008,7 @@ async def test_gold_1m_short_yahoo_backfills_leading_and_trailing_paxg_bars(tmp_
     async def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if "finance.yahoo.com" in url:
-            assert "range=5d" in url
+            assert "range=1d" in url
             return httpx.Response(200, json=yahoo_payload)
         if "PAXGUSDT" in url:
             return httpx.Response(200, json=paxg_rows)
@@ -2055,15 +2055,25 @@ def test_historical_candles_never_jump_on_live_spot_ticks() -> None:
     assert out_fx_1[-1].close == 1.08735
     assert out_fx_2[-1].close == 1.08705
 
-    # Gold futures basis stays locked once anchored so historical candles never wiggle up/down on live ticks
+    # v13 live spot alignment updates closed futures basis cleanly to Swissquote mid while keeping live FX history intact on ticks
     gc_bars = [
         Candle(ts=cur_m - 120, open=3805.0, high=3806.0, low=3804.0, close=3805.5, volume=50.0),
         Candle(ts=cur_m - 60, open=3805.5, high=3806.5, low=3805.0, close=3806.0, volume=50.0),
     ]
     out_gold_1 = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3782.00)
-    out_gold_2 = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3784.50)
-    assert out_gold_1[0].close == out_gold_2[0].close
-    assert out_gold_2[-1].close == 3784.50
+    assert out_gold_1[-1].close == 3782.00
+    assert out_gold_1[-2].close == pytest.approx(3782.00, abs=0.05)
+    assert out_gold_1[-3].close == pytest.approx(3781.50, abs=0.05)
+
+    # Real RED candle (open > close) must stay RED and never be flipped GREEN by previous close override
+    red_bars = [
+        Candle(ts=cur_m - 60, open=3804.0, high=3805.0, low=3803.0, close=3804.0, volume=40.0),
+        Candle(ts=cur_m, open=3805.5, high=3805.8, low=3804.5, close=3804.7, volume=20.0),
+    ]
+    out_red = feed._overlay_live_spot(red_bars, "GC=F", "1m", 3780.70)
+    assert out_red[-1].open == pytest.approx(3781.50, abs=0.01)
+    assert out_red[-1].close == pytest.approx(3780.70, abs=0.01)
+    assert out_red[-1].close < out_red[-1].open
 
 
 @pytest.mark.asyncio
@@ -2236,22 +2246,34 @@ async def test_metaapi_timeout_or_html_error_returns_clean_json_400(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-async def test_gold_prefers_realtime_okx_swap_anchored_to_swissquote_spot() -> None:
+async def test_gold_uses_v13_yahoo_and_swissquote_spot_preserving_real_candle_color() -> None:
     import time as _time
     import httpx
     from dhan_bot.dhan_client import PublicNSEFeed
 
     now_ts = int(_time.time())
     cur_m = now_ts - (now_ts % 60)
-    okx_rows = [
-        [str((cur_m - i * 60) * 1000), f"{3784.0 + i * 0.05:.2f}", f"{3784.4 + i * 0.05:.2f}", f"{3783.7 + i * 0.05:.2f}", f"{3784.2 + i * 0.05:.2f}", "100", "0.1", "378", "0"]
-        for i in range(70)
-    ]
+    yahoo_ts = [cur_m - (69 - i) * 60 for i in range(70)]
+    opens = [3804.0 + (0.05 if i < 69 else 1.5) for i in range(70)]
+    closes = [3804.2 + (0.05 if i < 69 else 0.6) for i in range(70)]
+    highs = [max(o, c) + 0.2 for o, c in zip(opens, closes)]
+    lows = [min(o, c) - 0.2 for o, c in zip(opens, closes)]
+    yahoo_payload = {
+        "chart": {
+            "result": [{
+                "meta": {"regularMarketPrice": closes[-1], "regularMarketTime": yahoo_ts[-1]},
+                "timestamp": yahoo_ts,
+                "indicators": {"quote": [{"open": opens, "high": highs, "low": lows, "close": closes, "volume": [100.0] * 70}]},
+            }],
+            "error": None,
+        }
+    }
 
     async def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if "okx.com/api/v5/market/candles" in url:
-            return httpx.Response(200, json={"code": "0", "data": okx_rows})
+        assert "okx.com" not in url and "bybit.com" not in url
+        if "finance.yahoo.com" in url:
+            return httpx.Response(200, json=yahoo_payload)
         if "swissquote.com" in url:
             return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 3781.80, "ask": 3782.00}]}])
         return httpx.Response(404)
@@ -2263,8 +2285,8 @@ async def test_gold_prefers_realtime_okx_swap_anchored_to_swissquote_spot() -> N
         assert len(bars) == 70
         assert bars[-1].ts == cur_m
         assert bars[-1].close == pytest.approx(3781.90, abs=0.01)
-        assert abs(bars[-1].open - bars[-2].close) < 0.05
-        # Verify subsequent 1-second live tick on GC=F succeeds without UnboundLocalError
+        # Last Yahoo candle opened higher (4.05 + 1.5 = 5.55) than close (4.60), so shifted candle MUST remain RED
+        assert bars[-1].close < bars[-1].open
         tick = await feed.fetch_live_tick("GC=F", "1m")
         assert tick is not None and tick.close == pytest.approx(3781.90, abs=0.01)
     finally:
