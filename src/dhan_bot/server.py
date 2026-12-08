@@ -95,7 +95,10 @@ class CloudSettingsRequest(BaseModel):
     cloud_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
     metaapi_token: str = ""
     metaapi_account_id: str = ""
-    metaapi_region: str = "new-york"
+    metaapi_region: str = ""
+    mt5_login: str = ""
+    mt5_password: str = ""
+    mt5_server: str = ""
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_env: Literal["practice", "live"] = "practice"
@@ -886,7 +889,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v15",
+            "build": "live-chart-sync-v16",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1400,7 +1403,11 @@ def create_app(
             "cloud_lot_size": cfg.cloud_lot_size,
             "cloud_symbols": parse_mt5_symbols(cfg.cloud_symbols),
             "cloud_timeframe": cfg.cloud_timeframe,
+            "metaapi_token_configured": bool(cfg.metaapi_token.strip()),
+            "metaapi_account_id": cfg.metaapi_account_id,
             "metaapi_region": cfg.metaapi_region,
+            "oanda_token_configured": bool(cfg.oanda_api_token.strip()),
+            "oanda_account_id": cfg.oanda_account_id,
             "oanda_env": cfg.oanda_env,
             "connected": False,
             "last_error": app.state.last_cloud_error,
@@ -1436,23 +1443,63 @@ def create_app(
             cfg.oanda_account_id = req.oanda_account_id.strip()
         cfg.oanda_env = req.oanda_env
 
-        _persist_env(
-            resolved_env_path,
-            {
-                "CLOUD_ENABLED": "true" if cfg.cloud_enabled else "false",
-                "CLOUD_PROVIDER": cfg.cloud_provider,
-                "CLOUD_ALLOW_LIVE_TRADING": "true" if cfg.cloud_allow_live_trading else "false",
-                "CLOUD_LOT_SIZE": str(cfg.cloud_lot_size),
-                "CLOUD_SYMBOLS": cfg.cloud_symbols,
-                "CLOUD_TIMEFRAME": cfg.cloud_timeframe,
-                "METAAPI_TOKEN": cfg.metaapi_token,
-                "METAAPI_ACCOUNT_ID": cfg.metaapi_account_id,
-                "METAAPI_REGION": cfg.metaapi_region,
-                "OANDA_API_TOKEN": cfg.oanda_api_token,
-                "OANDA_ACCOUNT_ID": cfg.oanda_account_id,
-                "OANDA_ENV": cfg.oanda_env,
-            },
+        def _save_cloud_env() -> None:
+            _persist_env(
+                resolved_env_path,
+                {
+                    "CLOUD_ENABLED": "true" if cfg.cloud_enabled else "false",
+                    "CLOUD_PROVIDER": cfg.cloud_provider,
+                    "CLOUD_ALLOW_LIVE_TRADING": "true" if cfg.cloud_allow_live_trading else "false",
+                    "CLOUD_LOT_SIZE": str(cfg.cloud_lot_size),
+                    "CLOUD_SYMBOLS": cfg.cloud_symbols,
+                    "CLOUD_TIMEFRAME": cfg.cloud_timeframe,
+                    "METAAPI_TOKEN": cfg.metaapi_token,
+                    "METAAPI_ACCOUNT_ID": cfg.metaapi_account_id,
+                    "METAAPI_REGION": cfg.metaapi_region,
+                    "OANDA_API_TOKEN": cfg.oanda_api_token,
+                    "OANDA_ACCOUNT_ID": cfg.oanda_account_id,
+                    "OANDA_ENV": cfg.oanda_env,
+                },
+            )
+
+        def _format_cloud_msg(label: str, conn: dict[str, object]) -> str:
+            avail = list((conn.get("available_symbols") or {}).keys())  # type: ignore[union-attr]
+            missing = list(conn.get("missing_symbols") or [])  # type: ignore[arg-type]
+            msg = f"{label} | Active: {', '.join(avail) or 'none'})"
+            if missing:
+                msg += f" | Missing on broker (skipped): {', '.join(missing)}"
+            return msg
+
+        has_mt5_login_inputs = bool(req.mt5_login.strip() or req.mt5_password or req.mt5_server.strip())
+        wants_provision = (
+            req.verify
+            and cfg.cloud_enabled
+            and cfg.cloud_provider == "metaapi"
+            and has_mt5_login_inputs
+            and (bool(req.mt5_password) or not cfg.metaapi_account_id.strip())
         )
+        if wants_provision:
+            try:
+                prov = await cloud.provision_metaapi_account(
+                    req.mt5_login,
+                    req.mt5_password,
+                    req.mt5_server,
+                    req.metaapi_region,
+                )
+            except CloudTraderError as exc:
+                _save_cloud_env()
+                app.state.last_cloud_error = str(exc)
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            _save_cloud_env()
+            if prov.get("deploying"):
+                app.state.last_cloud_error = str(prov.get("message") or "")
+                return prov
+            app.state.last_cloud_info = prov
+            app.state.last_cloud_error = None
+            label = f"MT5 Auto-Connected ({str(prov.get('trade_mode', 'demo')).upper()} #{prov.get('account_login') or req.mt5_login.strip()}"
+            return {"connected": True, "message": _format_cloud_msg(label, prov), **prov}
+
+        _save_cloud_env()
         if cfg.cloud_enabled:
             if not req.verify:
                 return {"connected": cloud.is_configured, "message": "Cloud Auto-Trade settings synced."}
@@ -1460,12 +1507,14 @@ def create_app(
                 conn = await cloud.verify_connection()
                 app.state.last_cloud_info = conn
                 app.state.last_cloud_error = None
-                avail = list((conn.get("available_symbols") or {}).keys())
-                missing = conn.get("missing_symbols") or []
-                msg = f"Cloud Auto-Trade ON ({conn.get('provider', '').upper()} {conn.get('trade_mode', 'demo').upper()} | Active: {', '.join(avail) or 'none'})"
-                if missing:
-                    msg += f" | Missing on broker (skipped): {', '.join(missing)}"
-                return {"connected": True, "message": msg, **conn}
+                label = f"Cloud Auto-Trade ON ({str(conn.get('provider', '')).upper()} {str(conn.get('trade_mode', 'demo')).upper()}"
+                return {
+                    "connected": True,
+                    "message": _format_cloud_msg(label, conn),
+                    "metaapi_account_id": cfg.metaapi_account_id,
+                    "metaapi_region": cfg.metaapi_region,
+                    **conn,
+                }
             except CloudTraderError as exc:
                 app.state.last_cloud_error = str(exc)
                 raise HTTPException(status_code=400, detail=f"Saved, but Cloud connect failed: {exc}") from exc

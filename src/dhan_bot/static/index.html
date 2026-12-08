@@ -187,7 +187,7 @@
       <button class="btn-ghost" onclick="toggleMt5Box()">Close</button>
     </div>
     <p class="muted" style="margin:4px 0 8px;">
-      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect your MT5 account via <strong>MetaApi Cloud</strong> (every trade appears live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API) directly from Render!
+      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect your MT5 Login ID &amp; Password via <strong>MetaApi Cloud</strong> (every trade shows live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API) directly from Render!
       If your broker only shows <strong>Gold (XAUUSD)</strong>, missing crypto symbols are safely skipped.
     </p>
     <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking 24/7 Cloud Auto-Trade status...</div>
@@ -214,18 +214,25 @@
       </select>
     </div>
     <div id="metaapiFields" class="form-grid" style="margin-top:8px;">
-      <input id="metaapiToken" type="password" placeholder="MetaApi Auth Token (from app.metaapi.cloud)" />
-      <input id="metaapiAccountId" placeholder="MetaApi Account ID (UUID)" />
+      <div class="muted" style="grid-column:1 / -1;font-size:12px;">
+        <strong>Auto-Connect with MT5 Login &amp; Password:</strong> Enter your MT5 Login ID, Password &amp; Broker Server below (requires your 1-time <a href="https://app.metaapi.cloud/token" target="_blank" rel="noopener" style="color:var(--accent);">MetaApi Auth Token</a> unless already saved on Render).
+      </div>
+      <input id="mt5LoginCloud" placeholder="MT5 Login ID (e.g. 50123456)" oninput="autoEnableCloud()" />
+      <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (sent once)" oninput="autoEnableCloud()" />
+      <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
+      <input id="metaapiToken" type="password" placeholder="MetaApi Auth Token (1-time setup)" oninput="autoEnableCloud()" />
+      <input id="metaapiAccountId" placeholder="MetaApi Account ID (Auto-filled on connect)" />
       <select id="metaapiRegion">
-        <option value="new-york">new-york (Default)</option>
+        <option value="">Auto Region (MetaApi Default)</option>
+        <option value="new-york">new-york</option>
         <option value="london">london</option>
         <option value="singapore">singapore</option>
         <option value="vint-hill">vint-hill</option>
       </select>
     </div>
     <div id="oandaFields" class="form-grid" style="margin-top:8px;display:none;">
-      <input id="oandaToken" type="password" placeholder="OANDA Personal Access Token" />
-      <input id="oandaAccountId" placeholder="OANDA Account ID (e.g. 101-001-...)" />
+      <input id="oandaToken" type="password" placeholder="OANDA Personal Access Token" oninput="autoEnableCloud()" />
+      <input id="oandaAccountId" placeholder="OANDA Account ID (e.g. 101-001-...)" oninput="autoEnableCloud()" />
       <select id="oandaEnv">
         <option value="practice">Practice (Free Demo)</option>
         <option value="live">Live (Real Money)</option>
@@ -403,7 +410,9 @@ let cloudSyncAttempted = false;
       if (c.cloud_timeframe) document.getElementById("cloudTimeframe").value = c.cloud_timeframe;
       if (c.metaapi_token) document.getElementById("metaapiToken").value = c.metaapi_token;
       if (c.metaapi_account_id) document.getElementById("metaapiAccountId").value = c.metaapi_account_id;
-      if (c.metaapi_region) document.getElementById("metaapiRegion").value = c.metaapi_region;
+      if (c.metaapi_region !== undefined) document.getElementById("metaapiRegion").value = c.metaapi_region;
+      if (c.mt5_login) document.getElementById("mt5LoginCloud").value = c.mt5_login;
+      if (c.mt5_server) document.getElementById("mt5ServerCloud").value = c.mt5_server;
       if (c.oanda_api_token) document.getElementById("oandaToken").value = c.oanda_api_token;
       if (c.oanda_account_id) document.getElementById("oandaAccountId").value = c.oanda_account_id;
       if (c.oanda_env) document.getElementById("oandaEnv").value = c.oanda_env;
@@ -436,6 +445,10 @@ function toggleMt5Box() {
   }
 }
 
+function autoEnableCloud() {
+  document.getElementById("cloudEnabled").value = "true";
+}
+
 function toggleCloudProviderFields() {
   const prov = document.getElementById("cloudProvider").value;
   document.getElementById("metaapiFields").style.display = prov === "metaapi" ? "grid" : "none";
@@ -453,15 +466,28 @@ async function refreshCloudStatus() {
     document.getElementById("cloudTimeframe").value = d.cloud_timeframe || "5m";
     document.getElementById("cloudEnabled").value = d.cloud_enabled ? "true" : "false";
     document.getElementById("cloudAllowLive").value = d.cloud_allow_live_trading ? "true" : "false";
-    if (d.metaapi_region) document.getElementById("metaapiRegion").value = d.metaapi_region;
+    if (d.metaapi_account_id && !document.getElementById("metaapiAccountId").value) {
+      document.getElementById("metaapiAccountId").value = d.metaapi_account_id;
+    }
+    if (d.metaapi_region !== undefined && d.metaapi_region) {
+      document.getElementById("metaapiRegion").value = d.metaapi_region;
+    }
+    if (d.metaapi_token_configured) {
+      document.getElementById("metaapiToken").placeholder = "MetaApi Token Already Saved (leave blank to keep)";
+    }
+    if (d.oanda_token_configured) {
+      document.getElementById("oandaToken").placeholder = "OANDA Token Already Saved (leave blank to keep)";
+    }
     if (d.oanda_env) document.getElementById("oandaEnv").value = d.oanda_env;
     toggleCloudProviderFields();
     if (d.connected) {
       const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
       const miss = (d.missing_symbols || []).join(", ");
       el.textContent = `24/7 Cloud ON (${String(d.provider || "").toUpperCase()} ${String(d.trade_mode || "demo").toUpperCase()} | Balance: ${d.balance} ${d.currency}) | Active: ${avail}` + (miss ? ` | Skipped: ${miss}` : "");
+    } else if (d.metaapi_token_configured && !d.metaapi_account_id && !d.last_error) {
+      el.textContent = "MetaApi Token ready on server — enter MT5 Login ID, Password & Broker Server below and click Save & Connect.";
     } else {
-      el.textContent = d.last_error ? `Cloud Note: ${d.last_error}` : "24/7 Cloud Auto-Trade ready — enter MetaApi (for MT5 Mobile) or OANDA (Free Gold/FX) below.";
+      el.textContent = d.last_error ? `Cloud Note: ${d.last_error}` : "24/7 Cloud Auto-Trade ready — enter MT5 Login/Password/Server + MetaApi Token (or OANDA Free Demo) below.";
     }
   } catch (err) {
     if (el) el.textContent = err.message;
@@ -469,9 +495,18 @@ async function refreshCloudStatus() {
 }
 
 async function saveCloudSettings() {
+  const mt5Login = document.getElementById("mt5LoginCloud").value.trim();
+  const mt5Password = document.getElementById("mt5PasswordCloud").value;
+  const mt5Server = document.getElementById("mt5ServerCloud").value.trim();
+  const prov = document.getElementById("cloudProvider").value;
+  let enabled = document.getElementById("cloudEnabled").value === "true";
+  if (!enabled && prov === "metaapi" && (mt5Login || mt5Password || mt5Server)) {
+    enabled = true;
+    document.getElementById("cloudEnabled").value = "true";
+  }
   const payload = {
-    cloud_enabled: document.getElementById("cloudEnabled").value === "true",
-    cloud_provider: document.getElementById("cloudProvider").value,
+    cloud_enabled: enabled,
+    cloud_provider: prov,
     cloud_allow_live_trading: document.getElementById("cloudAllowLive").value === "true",
     cloud_lot_size: Number(document.getElementById("cloudLot").value || 0.01),
     cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "XAUUSD",
@@ -479,12 +514,17 @@ async function saveCloudSettings() {
     metaapi_token: document.getElementById("metaapiToken").value.trim(),
     metaapi_account_id: document.getElementById("metaapiAccountId").value.trim(),
     metaapi_region: document.getElementById("metaapiRegion").value,
+    mt5_login: mt5Login,
+    mt5_password: mt5Password,
+    mt5_server: mt5Server,
     oanda_api_token: document.getElementById("oandaToken").value.trim(),
     oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
     oanda_env: document.getElementById("oandaEnv").value,
     verify: true,
   };
-  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(payload));
+  const storageCfg = Object.assign({}, payload);
+  delete storageCfg.mt5_password;
+  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   const res = await apiFetch("/api/cloud/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -492,6 +532,16 @@ async function saveCloudSettings() {
   });
   const body = await res.json();
   if (!res.ok) return notify("Cloud Auto-Trade error: " + (body.detail || res.statusText));
+  document.getElementById("mt5PasswordCloud").value = "";
+  if (body.metaapi_account_id) {
+    document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
+    storageCfg.metaapi_account_id = body.metaapi_account_id;
+  }
+  if (body.metaapi_region) {
+    document.getElementById("metaapiRegion").value = body.metaapi_region;
+    storageCfg.metaapi_region = body.metaapi_region;
+  }
+  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
   notify(body.message);
   await refreshCloudStatus();
 }
@@ -631,7 +681,7 @@ async function scanMarket(manual = false) {
             await apiFetch("/api/cloud/settings", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(Object.assign({}, c, { verify: false })),
+              body: JSON.stringify(Object.assign({}, c, { verify: false, mt5_login: "", mt5_password: "", mt5_server: "" })),
             });
           }
         } catch (_) {

@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v15"
+        assert health["build"] == "live-chart-sync-v16"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1810,6 +1810,146 @@ async def test_cloud_oanda_gold_and_endpoints(tmp_path: Path) -> None:
             assert st["available_symbols"] == {"XAUUSD": "XAU_USD"}
     finally:
         await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    state: dict = {
+        "accounts": [],
+        "created_payloads": [],
+        "deployed_ids": [],
+        "deploying_once": False,
+    }
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "mt-provisioning-api-v1.agiliumtrade.ai/users/current/accounts" in url:
+            assert request.headers.get("auth-token") == "meta-tok-xyz"
+            if url.endswith("/deploy") and request.method == "POST":
+                aid = url.split("/")[-2]
+                state["deployed_ids"].append(aid)
+                return httpx.Response(204)
+            if request.method == "POST":
+                assert request.headers.get("transaction-id")
+                body = _json.loads(request.content.decode("utf-8"))
+                state["created_payloads"].append(body)
+                acct = {
+                    "_id": "auto-uuid-555",
+                    "login": body["login"],
+                    "server": body["server"],
+                    "region": "london",
+                    "state": "DEPLOYED",
+                    "connectionStatus": "CONNECTED",
+                }
+                state["accounts"].append(acct)
+                return httpx.Response(201, json={"id": "auto-uuid-555", "state": "DEPLOYED"})
+            if url.endswith("/accounts/auto-uuid-555") and request.method == "GET":
+                return httpx.Response(200, json=state["accounts"][0])
+            if request.method == "GET":
+                return httpx.Response(200, json=list(state["accounts"]))
+        if "mt-client-api-v1.london.agiliumtrade.ai" in url:
+            if state["deploying_once"]:
+                state["deploying_once"] = False
+                return httpx.Response(504, json={"message": "Account still starting"})
+            if url.endswith("/account-information"):
+                return httpx.Response(200, json={
+                    "login": 50123456, "broker": "Exness", "server": "Exness-MT5Trial7",
+                    "balance": 2500.0, "equity": 2500.0, "currency": "USD",
+                    "tradeAllowed": True, "type": "ACCOUNT_TRADE_MODE_DEMO",
+                })
+            if url.endswith("/symbols"):
+                return httpx.Response(200, json=["XAUUSDm"])
+        return httpx.Response(404)
+
+    env_file = tmp_path / ".env"
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=False,
+        cloud_provider="metaapi",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=env_file,
+        cloud_trader=trader,
+    )
+    try:
+        with TestClient(app) as tc:
+            # 1) First-time connect using MT5 login + password + server while cloud container is still starting (504 -> deploying=True cleanly)
+            state["deploying_once"] = True
+            r1 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "cloud_symbols": "XAUUSD,BTC-USD",
+                    "metaapi_token": "meta-tok-xyz",
+                    "mt5_login": "50123456",
+                    "mt5_password": "secret-pass-99",
+                    "mt5_server": "Exness-MT5Trial7",
+                    "verify": True,
+                },
+            )
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["deploying"] is True
+            assert b1["metaapi_account_id"] == "auto-uuid-555"
+            assert b1["metaapi_region"] == "london"
+            assert state["created_payloads"][0]["login"] == "50123456"
+            assert state["created_payloads"][0]["password"] == "secret-pass-99"
+            assert state["created_payloads"][0]["platform"] == "mt5"
+
+            # Never persist raw MT5 password to disk .env!
+            env_text = env_file.read_text(encoding="utf-8")
+            assert "METAAPI_ACCOUNT_ID=auto-uuid-555" in env_text
+            assert "METAAPI_REGION=london" in env_text
+            assert "secret-pass-99" not in env_text
+
+            # 2) Subsequent reconnect reuses existing account & verifies balance cleanly without creating a duplicate
+            r2 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "cloud_symbols": "XAUUSD,BTC-USD",
+                    "mt5_login": "50123456",
+                    "mt5_password": "secret-pass-99",
+                    "mt5_server": "Exness-MT5Trial7",
+                    "verify": True,
+                },
+            )
+            assert r2.status_code == 200
+            b2 = r2.json()
+            assert b2["connected"] is True
+            assert b2["account_login"] == 50123456
+            assert b2["balance"] == 2500.0
+            assert len(state["created_payloads"]) == 1
+
+            # 3) Updating lot size or background resync (without re-entering password) must not trigger provisioning error
+            r3 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "cloud_lot_size": 0.03,
+                    "mt5_login": "50123456",
+                    "mt5_password": "",
+                    "mt5_server": "Exness-MT5Trial7",
+                    "verify": False,
+                },
+            )
+            assert r3.status_code == 200 and r3.json()["connected"] is True
+    finally:
+        await trader.close()
+
 
 
 
