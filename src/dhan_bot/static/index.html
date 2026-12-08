@@ -487,6 +487,10 @@ function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
       if (!raw) return;
       const c = JSON.parse(raw);
       if (!c || c.explicit_off) return;
+      if (/^\d+$/.test(String(c.metaapi_account_id || "").trim())) {
+        c.metaapi_account_id = "";
+        localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
+      }
       const stEl = document.getElementById("cloudStatusMsg");
       let res;
       let body;
@@ -494,17 +498,25 @@ function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
         res = await apiFetch("/api/cloud/status");
         body = await readJsonSafe(res);
       } else {
-        res = await apiFetch("/api/cloud/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(Object.assign({}, c, { cloud_enabled: true, verify: true })),
-        });
-        body = await readJsonSafe(res);
+        const stFirst = await apiFetch("/api/cloud/status");
+        const stBody = await readJsonSafe(stFirst);
+        if (stFirst.ok && (stBody.connected || stBody.metaapi_account_id || stBody.deploy_blocked)) {
+          res = stFirst;
+          body = stBody;
+        } else {
+          res = await apiFetch("/api/cloud/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(Object.assign({}, c, { cloud_enabled: true, verify: true })),
+          });
+          body = await readJsonSafe(res);
+        }
       }
-      if (body.metaapi_account_id || body.metaapi_region || body.mt5_server) {
+      if (body.metaapi_account_id || body.metaapi_region || body.mt5_server || body.metaapi_tx_id) {
         if (body.metaapi_account_id) c.metaapi_account_id = body.metaapi_account_id;
         if (body.metaapi_region) c.metaapi_region = body.metaapi_region;
         if (body.mt5_server) c.mt5_server = body.mt5_server;
+        if (body.metaapi_tx_id) c.metaapi_tx_id = body.metaapi_tx_id;
         localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
       }
       if (res.ok && body.connected) {
@@ -514,10 +526,30 @@ function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
         return;
       }
       const errStr = String(body.last_error || body.detail || "").toLowerCase();
+      if (
+        body.deploy_blocked ||
+        errStr.includes("top up") ||
+        errStr.includes("forbiddenerror") ||
+        errStr.includes("(403)") ||
+        errStr.includes("billing") ||
+        errStr.includes("unauthorized") ||
+        errStr.includes("token") ||
+        errStr.includes("disabled")
+      ) {
+        await refreshCloudStatus();
+        return;
+      }
       if (errStr.includes("not found") || errStr.includes("does not exist")) {
         c.metaapi_account_id = "";
         localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
         await refreshCloudStatus();
+        return;
+      }
+      if (body.validation_pending) {
+        const nextDelayMs = Math.max(10000, Number(body.retry_after_sec || 62) * 1000);
+        if (stEl) stEl.textContent = body.message || `MetaApi broker validation in progress — checking in ~${Math.round(nextDelayMs / 1000)}s...`;
+        if (attempt < 15) scheduleCloudVerifyRetry(nextDelayMs, attempt + 1);
+        else await refreshCloudStatus();
         return;
       }
       const waitLonger = errStr.includes("429") || errStr.includes("cooldown");
@@ -695,9 +727,12 @@ async function saveCloudSettings() {
       }
       return notify("Cloud Auto-Trade error: " + detail);
     }
-    if (body.metaapi_account_id) {
+    if (body.metaapi_account_id && !/^\d+$/.test(String(body.metaapi_account_id).trim())) {
       document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
       storageCfg.metaapi_account_id = body.metaapi_account_id;
+    }
+    if (body.metaapi_tx_id) {
+      storageCfg.metaapi_tx_id = body.metaapi_tx_id;
     }
     if (body.metaapi_region) {
       document.getElementById("metaapiRegion").value = body.metaapi_region;
@@ -710,7 +745,11 @@ async function saveCloudSettings() {
     storageCfg.explicit_off = explicitOff;
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
     notify(body.message);
-    if (body.deploying) {
+    if (body.validation_pending) {
+      const waitMs = Math.max(10000, Number(body.retry_after_sec || 62) * 1000);
+      if (statusEl) statusEl.textContent = body.message || `MT5 queued on MetaApi — completing automatically in ~${Math.round(waitMs / 1000)}s...`;
+      scheduleCloudVerifyRetry(waitMs, 1);
+    } else if (body.deploying) {
       if (statusEl) statusEl.textContent = "MT5 login accepted — waiting cleanly for broker deploy (check every 5s)...";
       scheduleCloudVerifyRetry(5000, 1);
     } else if (String(body.last_error || "").includes("429") || String(body.message || "").includes("429")) {
@@ -881,6 +920,11 @@ async function scanMarket(manual = false) {
           );
           if (c && !c.explicit_off && (c.cloud_enabled || hasMetaapiCreds || hasOandaCreds)) {
             cloudSyncAttempted = true;
+            if (/^\d+$/.test(String(c.metaapi_account_id || "").trim())) {
+              c.metaapi_account_id = "";
+              document.getElementById("metaapiAccountId").value = "";
+              localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
+            }
             const needsProv = (c.cloud_provider || "metaapi") === "metaapi" && c.metaapi_token && !c.metaapi_account_id && c.mt5_login && c.mt5_password && c.mt5_server;
             const syncBody = needsProv
               ? Object.assign({}, c, { cloud_enabled: true, verify: true })
@@ -917,6 +961,9 @@ async function scanMarket(manual = false) {
               const stEl = document.getElementById("cloudStatusMsg");
               if (stEl) stEl.innerHTML = `<span class="neg">Auto-Sync Issue: ${detail}</span>`;
               notify("Mobile Auto-Trade not connected: " + detail);
+            } else if (syncData.validation_pending) {
+              const waitMs = Math.max(10000, Number(syncData.retry_after_sec || 62) * 1000);
+              scheduleCloudVerifyRetry(waitMs, 1);
             } else if (syncData.deploying) {
               scheduleCloudVerifyRetry(5000, 1);
             }
@@ -978,7 +1025,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v34";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v35";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {

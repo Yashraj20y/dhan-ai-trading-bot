@@ -96,6 +96,7 @@ class CloudSettingsRequest(BaseModel):
     metaapi_token: str = ""
     metaapi_account_id: str = ""
     metaapi_region: str = ""
+    metaapi_tx_id: str = ""
     mt5_login: str = ""
     mt5_password: str = ""
     mt5_server: str = ""
@@ -598,6 +599,12 @@ def create_app(
                     await bg_task
                 except asyncio.CancelledError:
                     pass
+            if pending_prov_task is not None and not pending_prov_task.done():
+                pending_prov_task.cancel()
+                try:
+                    await pending_prov_task
+                except asyncio.CancelledError:
+                    pass
             await dhan.close()
             await feed.close()
             await tg.close()
@@ -628,6 +635,7 @@ def create_app(
     app.state.last_cloud_error = None
     app.state.last_cloud_info = None
     app.state.cloud_trader = cloud
+    pending_prov_task: asyncio.Task[None] | None = None
     last_cloud_tg_err: tuple[str, float] = ("", 0.0)
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
@@ -895,7 +903,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v34",
+            "build": "live-chart-sync-v35",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1450,8 +1458,12 @@ def create_app(
                 info["last_error"] = None
                 info.update(conn)
             except CloudTraderError as exc:
-                info["last_error"] = str(exc)
-                app.state.last_cloud_error = str(exc)
+                err_msg = str(exc)
+                low_err = err_msg.lower()
+                info["last_error"] = err_msg
+                app.state.last_cloud_error = err_msg
+                if "403" in low_err or "top up" in low_err or "forbiddenerror" in low_err or "billing" in low_err:
+                    info["deploy_blocked"] = True
                 if not cloud.is_configured:
                     cfg.cloud_enabled = False
                 info["cloud_enabled"] = cfg.cloud_enabled and cloud.is_configured
@@ -1463,17 +1475,18 @@ def create_app(
 
     @app.post("/api/cloud/settings", dependencies=[Depends(_require_pin)])
     async def update_cloud_settings(req: CloudSettingsRequest) -> dict[str, object]:
+        nonlocal pending_prov_task
         if req.clear_saved:
+            if pending_prov_task is not None and not pending_prov_task.done():
+                pending_prov_task.cancel()
+            pending_prov_task = None
             cfg.cloud_enabled = False
             cfg.metaapi_token = ""
             cfg.metaapi_account_id = ""
             cfg.metaapi_region = ""
             cfg.oanda_api_token = ""
             cfg.oanda_account_id = ""
-            cloud._metaapi_verified_ids.clear()
-            cloud._metaapi_wait_deploy_ids.clear()
-            cloud._metaapi_429_until = 0.0
-            cloud.last_error = None
+            cloud._clear_caches()
             app.state.last_cloud_error = None
             app.state.last_cloud_info = None
         cfg.cloud_enabled = req.cloud_enabled
@@ -1536,6 +1549,8 @@ def create_app(
                     req.mt5_password,
                     req.mt5_server,
                     req.metaapi_region,
+                    transaction_id=req.metaapi_tx_id,
+                    wait_for_accepted=False,
                 )
             except (CloudTraderError, Exception) as exc:
                 if not cloud.is_configured:
@@ -1544,6 +1559,47 @@ def create_app(
                 app.state.last_cloud_error = str(exc)
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             _save_cloud_env()
+            if prov.get("validation_pending"):
+                app.state.last_cloud_error = str(prov.get("message") or "")
+                tx_id = str(prov.get("metaapi_tx_id") or "")
+                delay_s = max(5.0, min(70.0, float(prov.get("retry_after_sec") or 62.0)))
+                if pending_prov_task is not None and not pending_prov_task.done():
+                    pending_prov_task.cancel()
+
+                async def _finish_pending_provision() -> None:
+                    try:
+                        next_delay = delay_s
+                        for _ in range(2):
+                            await asyncio.sleep(next_delay)
+                            if not cfg.cloud_enabled or cfg.cloud_provider != "metaapi" or cfg.metaapi_account_id.strip():
+                                return
+                            fin = await cloud.provision_metaapi_account(
+                                req.mt5_login,
+                                req.mt5_password,
+                                req.mt5_server,
+                                req.metaapi_region,
+                                transaction_id=tx_id,
+                                wait_for_accepted=False,
+                            )
+                            _save_cloud_env()
+                            if fin.get("validation_pending"):
+                                app.state.last_cloud_error = str(fin.get("message") or "")
+                                next_delay = max(5.0, min(70.0, float(fin.get("retry_after_sec") or 62.0)))
+                                continue
+                            if fin.get("deploying"):
+                                app.state.last_cloud_error = str(fin.get("message") or "")
+                            else:
+                                app.state.last_cloud_info = fin
+                                app.state.last_cloud_error = None
+                            return
+                    except asyncio.CancelledError:
+                        return
+                    except Exception as bg_exc:
+                        _save_cloud_env()
+                        app.state.last_cloud_error = str(bg_exc)
+
+                pending_prov_task = asyncio.create_task(_finish_pending_provision())
+                return prov
             if prov.get("deploying"):
                 app.state.last_cloud_error = str(prov.get("message") or "")
                 return prov

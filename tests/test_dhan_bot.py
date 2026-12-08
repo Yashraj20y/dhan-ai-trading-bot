@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v34"
+        assert health["build"] == "live-chart-sync-v35"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2513,6 +2513,161 @@ async def test_metaapi_updates_password_and_redeploys_disconnected_existing_acco
         methods = [(m, u.split("/")[-1]) for m, u, _ in calls]
         assert ("PUT", "stuck-116") in methods
         assert ("POST", "redeploy") in methods
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_202_accepted_error_never_saves_error_id_and_retries_tx_id(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    state = {"post_tx_ids": [], "accounts": []}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/users/current/accounts") and request.method == "POST":
+            tx = request.headers.get("transaction-id") or ""
+            state["post_tx_ids"].append(tx)
+            if len(state["post_tx_ids"]) == 1:
+                return httpx.Response(
+                    202,
+                    headers={"Retry-After": "1"},
+                    json={
+                        "id": 2112,
+                        "error": "AcceptedError",
+                        "message": "Account connection validation is in progress, please retry",
+                    },
+                )
+            acct = {
+                "_id": "real-uuid-721",
+                "login": "116822911",
+                "server": "MetaQuotes-Demo",
+                "region": "london",
+                "state": "DEPLOYED",
+                "connectionStatus": "CONNECTED",
+            }
+            state["accounts"].append(acct)
+            return httpx.Response(201, json={"id": "real-uuid-721", "state": "DEPLOYED"})
+        if url.endswith("/account-information"):
+            return httpx.Response(200, json={"login": 116822911, "balance": 10000.0, "currency": "USD", "tradeAllowed": True, "type": "ACCOUNT_TRADE_MODE_DEMO"})
+        if url.endswith("/symbols"):
+            return httpx.Response(200, json=["XAUUSD"])
+        if url.endswith("/users/current/accounts/real-uuid-721") and request.method == "GET":
+            return httpx.Response(200, json=state["accounts"][0])
+        if "users/current/accounts" in url and request.method == "GET":
+            return httpx.Response(200, json=list(state["accounts"]))
+        return httpx.Response(404)
+
+    env_file = tmp_path / ".env"
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False, cloud_provider="metaapi")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=env_file,
+        cloud_trader=trader,
+    )
+    try:
+        # 1) HTTP endpoint returns validation_pending cleanly without storing "2112" as account_id
+        with TestClient(app) as tc:
+            r1 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "metaapi_token": "tok-202",
+                    "mt5_login": "116822911",
+                    "mt5_password": "secret",
+                    "mt5_server": "MetaQuotes-Demo",
+                    "verify": True,
+                },
+            )
+            assert r1.status_code == 200
+            b1 = r1.json()
+            assert b1["validation_pending"] is True
+            assert b1["metaapi_account_id"] == ""
+            assert cfg.metaapi_account_id == ""
+            assert b1["metaapi_tx_id"] == state["post_tx_ids"][0]
+            assert "METAAPI_ACCOUNT_ID=2112" not in env_file.read_text(encoding="utf-8")
+
+            # 2) Resuming with the exact same transaction-id completes cleanly with real UUID
+            r2 = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "metaapi_token": "tok-202",
+                    "metaapi_tx_id": b1["metaapi_tx_id"],
+                    "mt5_login": "116822911",
+                    "mt5_password": "secret",
+                    "mt5_server": "MetaQuotes-Demo",
+                    "verify": True,
+                },
+            )
+            assert r2.status_code == 200
+            b2 = r2.json()
+            assert b2["connected"] is True
+            assert b2["metaapi_account_id"] == "real-uuid-721"
+            assert state["post_tx_ids"][0] == state["post_tx_ids"][1]
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_deploy_403_top_up_surfaces_clear_billing_error_instead_of_looping(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+
+    deploy_calls = {"count": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/deploy") and request.method == "POST":
+            deploy_calls["count"] += 1
+            return httpx.Response(
+                403,
+                json={"id": 3751, "error": "ForbiddenError", "message": "To allow trading account deployment please top up your account."},
+            )
+        if url.endswith("/users/current/accounts/acct-403") and request.method == "GET":
+            return httpx.Response(200, json={"_id": "acct-403", "login": "116822911", "server": "MetaQuotes-Demo", "region": "london", "state": "UNDEPLOYED", "connectionStatus": "DISCONNECTED"})
+        if "users/current/accounts" in url and request.method == "GET":
+            return httpx.Response(200, json=[{"_id": "acct-403", "login": "116822911", "server": "MetaQuotes-Demo", "region": "london", "state": "UNDEPLOYED", "connectionStatus": "DISCONNECTED"}])
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        metaapi_token="tok-403",
+        metaapi_account_id="acct-403",
+        metaapi_region="london",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+        cloud_trader=trader,
+    )
+    try:
+        with pytest.raises(CloudTraderError, match="403.*top up"):
+            await trader.provision_metaapi_account("116822911", "LbDd@oK1", "MetaQuotes-Demo")
+        assert deploy_calls["count"] == 1
+
+        # Calling /api/cloud/status must surface deploy_blocked=True and cache the 403 block without hammering /deploy
+        with TestClient(app) as tc:
+            st1 = tc.get("/api/cloud/status").json()
+            assert st1["deploy_blocked"] is True
+            assert "403" in st1["last_error"] and "top up" in st1["last_error"]
+            st2 = tc.get("/api/cloud/status").json()
+            assert st2["deploy_blocked"] is True
+            assert deploy_calls["count"] == 2
     finally:
         await trader.close()
 
