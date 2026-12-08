@@ -200,6 +200,7 @@
     <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking 24/7 Cloud Auto-Trade status...</div>
     <div class="form-grid">
       <select id="cloudProvider" onchange="toggleCloudProviderFields()">
+        <option value="delta">Delta Exchange India (Free Demo Gold PAXG &amp; Crypto)</option>
         <option value="metaapi">MetaApi (MT5 Mobile App Cloud 24/7)</option>
         <option value="oanda">OANDA v20 (Free Gold/FX Cloud Demo &amp; Live)</option>
       </select>
@@ -244,6 +245,18 @@
       <select id="oandaEnv">
         <option value="practice">Practice (Free Demo)</option>
         <option value="live">Live (Real Money)</option>
+      </select>
+    </div>
+    <div id="deltaFields" class="form-grid" style="margin-top:8px;display:none;">
+      <div class="muted" id="deltaIpHint" style="grid-column:1 / -1;font-size:12px;">
+        Free India Demo at <strong>demo.delta.exchange</strong> (No KYC for Demo) &rarr; Profile &rarr; <strong>API Keys</strong>.
+        <span id="deltaIpValueRow" style="display:none;">Server Outbound IP: <code id="deltaServerIp"></code> <button type="button" class="btn-ghost" onclick="copyDeltaIp()" style="padding:2px 8px;font-size:11px;">Copy IP</button></span>
+      </div>
+      <input id="deltaApiKey" type="text" autocomplete="off" spellcheck="false" placeholder="Delta API Key" oninput="autoEnableCloud()" />
+      <input id="deltaApiSecret" type="password" autocomplete="off" placeholder="Delta API Secret" oninput="autoEnableCloud()" />
+      <select id="deltaEnv">
+        <option value="demo">Demo (Free Testnet - India)</option>
+        <option value="live">Live India (Real Funds)</option>
       </select>
     </div>
     <div class="controls" style="margin-top:10px;">
@@ -474,6 +487,14 @@ function toggleCloudProviderFields() {
   const prov = document.getElementById("cloudProvider").value;
   document.getElementById("metaapiFields").style.display = prov === "metaapi" ? "grid" : "none";
   document.getElementById("oandaFields").style.display = prov === "oanda" ? "grid" : "none";
+  document.getElementById("deltaFields").style.display = prov === "delta" ? "grid" : "none";
+}
+
+function copyDeltaIp() {
+  const ip = document.getElementById("deltaServerIp").textContent.trim();
+  if (ip && navigator.clipboard) {
+    navigator.clipboard.writeText(ip).then(() => notify("Copied server IP: " + ip)).catch(() => {});
+  }
 }
 
 let cloudDeployTimer = null;
@@ -600,6 +621,17 @@ async function refreshCloudStatus() {
       document.getElementById("oandaToken").placeholder = "OANDA Token Already Saved (leave blank to keep)";
     }
     if (d.oanda_env) document.getElementById("oandaEnv").value = d.oanda_env;
+    if (d.delta_key_configured) {
+      document.getElementById("deltaApiKey").placeholder = "Delta API Key Already Saved (leave blank to keep)";
+    }
+    if (d.delta_secret_configured) {
+      document.getElementById("deltaApiSecret").placeholder = "Delta API Secret Already Saved (leave blank to keep)";
+    }
+    if (d.delta_env) document.getElementById("deltaEnv").value = d.delta_env;
+    if (d.server_outbound_ip) {
+      document.getElementById("deltaServerIp").textContent = d.server_outbound_ip;
+      document.getElementById("deltaIpValueRow").style.display = "inline";
+    }
     toggleCloudProviderFields();
     if (d.connected) {
       const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
@@ -610,7 +642,7 @@ async function refreshCloudStatus() {
     } else if (d.last_error) {
       el.innerHTML = `<span class="neg">Cloud Issue: ${d.last_error}</span>`;
     } else {
-      el.textContent = "24/7 Mobile Auto-Trade NOT connected yet — verify your MT5 details + MetaApi Token below and tap Save & Connect.";
+      el.textContent = "24/7 Mobile Auto-Trade NOT connected yet — pick Delta Exchange India (Free Demo) or MT5/MetaApi below and tap Save & Connect.";
     }
   } catch (err) {
     if (el) el.textContent = err.message;
@@ -650,6 +682,8 @@ async function resetCloudSaved() {
   document.getElementById("metaapiToken").placeholder = "Paste MetaApi Auth Token here";
   document.getElementById("metaapiAccountId").value = "";
   document.getElementById("metaapiRegion").value = "";
+  document.getElementById("deltaApiKey").value = "";
+  document.getElementById("deltaApiSecret").value = "";
   document.getElementById("cloudEnabled").value = "false";
   cloudSyncAttempted = true;
   try {
@@ -677,11 +711,13 @@ async function saveCloudSettings() {
     const mt5Server = document.getElementById("mt5ServerCloud").value.trim();
     const metaapiTok = document.getElementById("metaapiToken").value.trim();
     const oandaTok = document.getElementById("oandaToken").value.trim();
+    const deltaKey = document.getElementById("deltaApiKey").value.trim();
+    const deltaSecret = document.getElementById("deltaApiSecret").value.trim();
     const prov = document.getElementById("cloudProvider").value;
     let enabled = document.getElementById("cloudEnabled").value === "true";
     const hasAnyInput = prov === "metaapi"
       ? Boolean(mt5Login || mt5Password || mt5Server || metaapiTok)
-      : Boolean(oandaTok || document.getElementById("oandaAccountId").value.trim());
+      : (prov === "delta" ? Boolean(deltaKey || deltaSecret) : Boolean(oandaTok || document.getElementById("oandaAccountId").value.trim()));
     const explicitOff = !enabled && !hasAnyInput;
     if (!enabled && hasAnyInput) {
       enabled = true;
@@ -707,11 +743,18 @@ async function saveCloudSettings() {
       oanda_api_token: oandaTok,
       oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
       oanda_env: document.getElementById("oandaEnv").value,
+      delta_api_key: deltaKey,
+      delta_api_secret: deltaSecret,
+      delta_env: document.getElementById("deltaEnv").value,
       verify: true,
     };
     const storageCfg = Object.assign({}, payload, { explicit_off: explicitOff });
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
-    if (statusEl) statusEl.textContent = "Connecting real MT5 account via MetaApi...";
+    if (statusEl) {
+      statusEl.textContent = prov === "delta"
+        ? "Connecting Delta Exchange India Demo/Live API..."
+        : (prov === "oanda" ? "Connecting OANDA Cloud API..." : "Connecting real MT5 account via MetaApi...");
+    }
     const res = await apiFetch("/api/cloud/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -918,7 +961,10 @@ async function scanMarket(manual = false) {
           const hasOandaCreds = Boolean(
             c && c.cloud_provider === "oanda" && c.oanda_api_token && c.oanda_account_id
           );
-          if (c && !c.explicit_off && (c.cloud_enabled || hasMetaapiCreds || hasOandaCreds)) {
+          const hasDeltaCreds = Boolean(
+            c && c.cloud_provider === "delta" && c.delta_api_key && c.delta_api_secret
+          );
+          if (c && !c.explicit_off && (c.cloud_enabled || hasMetaapiCreds || hasOandaCreds || hasDeltaCreds)) {
             cloudSyncAttempted = true;
             if (/^\d+$/.test(String(c.metaapi_account_id || "").trim())) {
               c.metaapi_account_id = "";
@@ -1025,7 +1071,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v35";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v36";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {

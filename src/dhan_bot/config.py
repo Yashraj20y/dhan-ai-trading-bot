@@ -51,7 +51,7 @@ class Settings(BaseSettings):
 
     # Cloud/Mobile 24/7 Auto-Trading (runs directly from Render over HTTPS — no laptop needed)
     cloud_enabled: bool = False
-    cloud_provider: Literal["metaapi", "oanda"] = "metaapi"
+    cloud_provider: Literal["metaapi", "oanda", "delta"] = "metaapi"
     cloud_allow_live_trading: bool = False
     cloud_lot_size: float = Field(default=0.01, gt=0.0)
     cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
@@ -65,6 +65,10 @@ class Settings(BaseSettings):
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_env: Literal["practice", "live"] = "practice"
+    # Delta Exchange India (Free Demo Testnet & Live FIU-Registered REST API)
+    delta_api_key: str = ""
+    delta_api_secret: str = ""
+    delta_env: Literal["demo", "live"] = "demo"
 
     @model_validator(mode="after")
     def validate_live_safety(self) -> "Settings":

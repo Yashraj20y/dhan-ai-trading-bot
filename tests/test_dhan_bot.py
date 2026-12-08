@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v35"
+        assert health["build"] == "live-chart-sync-v36"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2668,6 +2668,140 @@ async def test_metaapi_deploy_403_top_up_surfaces_clear_billing_error_instead_of
             st2 = tc.get("/api/cloud/status").json()
             assert st2["deploy_blocked"] is True
             assert deploy_calls["count"] == 2
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_cloud_delta_india_demo_gold_crypto_hmac_and_endpoints(tmp_path: Path) -> None:
+    import hashlib as _hashlib
+    import hmac as _hmac
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+    from dhan_bot.scanner import ScanSignal
+
+    state: dict = {"positions": [], "orders": [], "next_id": 100, "reqs": []}
+    secret = "delta-sec-xyz"
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        path_q = request.url.raw_path.decode("utf-8")
+        body_raw = request.content.decode("utf-8") if request.content else ""
+        state["reqs"].append((request.method, url))
+        if "/v2/products" in url and request.method == "GET":
+            return httpx.Response(200, json={
+                "success": True,
+                "result": [
+                    {"id": 169532, "symbol": "PAXGUSD", "tick_size": "0.01", "contract_value": "0.001", "trading_status": "operational"},
+                    {"id": 84, "symbol": "BTCUSD", "tick_size": "0.1", "contract_value": "0.001", "trading_status": "operational"},
+                ],
+            })
+        if "/v2/tickers/PAXGUSD" in url and request.method == "GET":
+            return httpx.Response(200, json={"success": True, "result": {"mark_price": "3760.00", "close": "3760.00"}})
+
+        # Authenticated endpoints must carry valid Delta HMAC-SHA256 signature
+        ts = request.headers.get("timestamp") or ""
+        sig = request.headers.get("signature") or ""
+        assert request.headers.get("api-key") == "delta-key-abc"
+        expected = _hmac.new(
+            secret.encode("utf-8"),
+            f"{request.method}{ts}{path_q}{body_raw}".encode("utf-8"),
+            _hashlib.sha256,
+        ).hexdigest()
+        assert sig == expected
+
+        if path_q == "/v2/wallet/balances":
+            return httpx.Response(200, json={"success": True, "result": [{"asset_symbol": "USD", "available_balance": "10000.50", "balance": "10000.50"}]})
+        if path_q == "/v2/positions/margined":
+            return httpx.Response(200, json={"success": True, "result": list(state["positions"])})
+        if "/v2/orders" in path_q and request.method == "GET":
+            return httpx.Response(200, json={"success": True, "result": list(state["orders"])})
+        if path_q == "/v2/orders" and request.method == "POST":
+            p = _json.loads(body_raw)
+            if p.get("reduce_only"):
+                state["positions"].clear()
+                return httpx.Response(200, json={"success": True, "result": {"id": 999}})
+            state["positions"] = [{"product_id": p["product_id"], "product_symbol": p["product_symbol"], "size": p["size"] if p["side"] == "buy" else -p["size"]}]
+            oid = state["next_id"]
+            state["next_id"] += 1
+            state["orders"].append({
+                "id": oid,
+                "product_id": p["product_id"],
+                "product_symbol": p["product_symbol"],
+                "stop_order_type": "stop_loss_order",
+                "stop_price": p["bracket_stop_loss_price"],
+                "reduce_only": True,
+            })
+            return httpx.Response(200, json={"success": True, "result": {"id": oid}})
+        if path_q == "/v2/orders" and request.method == "PUT":
+            p = _json.loads(body_raw)
+            for o in state["orders"]:
+                if o["id"] == p["id"]:
+                    o["stop_price"] = p["stop_price"]
+            return httpx.Response(200, json={"success": True, "result": {"id": p["id"]}})
+        if path_q == "/v2/orders" and request.method == "DELETE":
+            p = _json.loads(body_raw)
+            state["orders"] = [o for o in state["orders"] if o["id"] != p["id"]]
+            return httpx.Response(200, json={"success": True})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=True,
+        cloud_provider="delta",
+        cloud_symbols="XAUUSD,BTC-USD",
+        cloud_lot_size=0.02,
+        delta_api_key="delta-key-abc",
+        delta_api_secret=secret,
+        delta_env="demo",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        # 1) Gold signal anchors cleanly to PAXGUSD mark price when basis differs (> 0.05%)
+        buy_xau = ScanSignal(
+            symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+            price=3780.00, change_pct=0.2, action="BUY", confidence=90,
+            entry_price=3780.00, stop_loss=3770.00, target_1=3790.0, target_2=3800.0, target_3=3810.0,
+            ema_fast=3777.0, ema_slow=3774.0, rsi=60.0, atr=3.0, adx=28.0, reason="Strong BUY",
+        )
+        evs = await trader.sync_signals([buy_xau])
+        assert len(evs) == 1
+        assert evs[0]["provider"] == "delta" and evs[0]["symbol"] == "PAXGUSD" and evs[0]["contracts"] == 2
+        assert evs[0]["sl"] == pytest.approx(3750.0, abs=0.01)
+        assert evs[0]["tp"] == pytest.approx(3790.0, abs=0.01)
+
+        # 2) Tightened SL trails via PUT /v2/orders
+        evs_trail = await trader.sync_signals([buy_xau.model_copy(update={"stop_loss": 3775.0})])
+        assert len(evs_trail) == 1 and evs_trail[0]["action"] == "TRAIL_SL"
+        assert evs_trail[0]["new_sl"] == pytest.approx(3755.0, abs=0.01)
+
+        # 3) Opposite SELL signal closes position reduce_only & flips short
+        sell_xau = buy_xau.model_copy(update={"action": "SELL", "entry_price": 3781.0, "stop_loss": 3791.0, "target_3": 3761.0})
+        evs_rev = await trader.sync_signals([sell_xau])
+        assert [e["action"] for e in evs_rev] == ["CLOSE", "SELL"]
+        assert state["positions"][0]["size"] == -2
+
+        # 4) Dashboard endpoints verify Delta settings and live safety block
+        env_file = tmp_path / ".env"
+        app = create_app(
+            settings=cfg,
+            dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+            public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+            env_path=env_file,
+            cloud_trader=trader,
+        )
+        with TestClient(app) as tc:
+            st = tc.get("/api/cloud/status").json()
+            assert st["connected"] is True and st["provider"] == "delta"
+            assert st["delta_key_configured"] is True and st["balance"] == pytest.approx(10000.5, abs=0.01)
+            assert st["available_symbols"] == {"XAUUSD": "PAXGUSD", "BTC-USD": "BTCUSD"}
+
+            cfg.delta_env = "live"
+            with pytest.raises(CloudTraderError, match="CLOUD_ALLOW_LIVE_TRADING"):
+                await trader.sync_signals([buy_xau])
     finally:
         await trader.close()
 

@@ -1,6 +1,8 @@
-"""24/7 Cloud/Mobile Auto-Trading clients (MetaApi MT5 Cloud & OANDA v20 REST API)."""
+"""24/7 Cloud/Mobile Auto-Trading clients (MetaApi MT5 Cloud, OANDA v20 & Delta Exchange India)."""
 
 import asyncio
+import hashlib
+import hmac
 import json
 import logging
 import math
@@ -11,6 +13,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
@@ -36,6 +39,32 @@ _OANDA_PRECISION: dict[str, int] = {
 
 
 METAAPI_PROVISIONING_BASE = "https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai"
+DELTA_DEMO_BASE = "https://cdn-ind.testnet.deltaex.org"
+DELTA_LIVE_BASE = "https://api.india.delta.exchange"
+
+_DELTA_SYMBOL_MAP: dict[str, str] = {
+    "XAUUSD": "PAXGUSD",
+    "BTC-USD": "BTCUSD",
+    "ETH-USD": "ETHUSD",
+    "SOL-USD": "SOLUSD",
+}
+_DELTA_REVERSE_MAP: dict[str, str] = {v: k for k, v in _DELTA_SYMBOL_MAP.items()}
+_DELTA_REVERSE_MAP["XAUTUSD"] = "XAUUSD"
+
+
+def _delta_tick_precision(tick_size: float) -> int:
+    if tick_size <= 0:
+        return 2
+    txt = f"{tick_size:.8f}".rstrip("0")
+    return len(txt.split(".")[1]) if "." in txt else 0
+
+
+def _delta_round_tick(price: float, tick_size: float) -> str:
+    prec = _delta_tick_precision(tick_size)
+    if tick_size > 0:
+        stepped = round(round(price / tick_size) * tick_size, prec)
+        return f"{stepped:.{prec}f}"
+    return f"{price:.2f}"
 
 
 class CloudTraderError(Exception):
@@ -170,6 +199,7 @@ class CloudTrader:
         self._metaapi_wait_deploy_ids: set[str] = set()
         self._metaapi_429_until: float = 0.0
         self._deploy_blocked_cache: dict[str, tuple[float, str]] = {}
+        self._delta_products_cache: dict[str, tuple[float, dict[str, dict[str, Any]]]] = {}
         self.audit_file: Path = settings.data_dir / "cloud_trades.jsonl"
         self.last_error: str | None = None
 
@@ -233,6 +263,8 @@ class CloudTrader:
     def is_configured(self) -> bool:
         if self.settings.cloud_provider == "oanda":
             return bool(self.settings.oanda_api_token.strip() and self.settings.oanda_account_id.strip())
+        if self.settings.cloud_provider == "delta":
+            return bool(self.settings.delta_api_key.strip() and self.settings.delta_api_secret.strip())
         return bool(self.settings.metaapi_token.strip() and self.settings.metaapi_account_id.strip())
 
     def _audit(self, event: str, payload: dict[str, Any]) -> None:
@@ -264,14 +296,16 @@ class CloudTrader:
         }
 
     async def verify_connection(self) -> dict[str, Any]:
-        """Verify MetaApi MT5 Cloud or OANDA credentials and list tradeable symbols."""
+        """Verify MetaApi MT5 Cloud, OANDA v20, or Delta Exchange India credentials."""
         if not self.is_configured:
             raise CloudTraderError(
-                "Cloud credentials missing. Enter MetaApi Token + Account ID (or MT5 Login/Password/Server) or OANDA credentials."
+                "Cloud credentials missing. Enter MetaApi Token + Account ID (or MT5 Login/Password/Server), OANDA, or Delta API credentials."
             )
         async with self._op_lock:
             if self.settings.cloud_provider == "oanda":
                 return await self._verify_oanda()
+            if self.settings.cloud_provider == "delta":
+                return await self._verify_delta()
             return await self._verify_metaapi()
 
     @staticmethod
@@ -794,6 +828,8 @@ class CloudTrader:
         async with self._op_lock:
             if self.settings.cloud_provider == "oanda":
                 return await self._sync_oanda(signals)
+            if self.settings.cloud_provider == "delta":
+                return await self._sync_delta(signals)
             return await self._sync_metaapi(signals)
 
     async def _sync_metaapi(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:
@@ -1052,4 +1088,348 @@ class CloudTrader:
                 }
                 self._audit("cloud_order", ev)
                 events.append(ev)
+        return events
+
+    def _delta_base(self) -> str:
+        return DELTA_LIVE_BASE if self.settings.delta_env == "live" else DELTA_DEMO_BASE
+
+    async def _delta_req(
+        self,
+        method: str,
+        path: str,
+        action_label: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        auth: bool = True,
+    ) -> dict[str, Any]:
+        base = self._delta_base()
+        query_str = ("?" + urlencode(sorted(params.items()))) if params else ""
+        body_str = json.dumps(body, separators=(",", ":")) if body is not None else ""
+        headers: dict[str, str] = {"Accept": "application/json", "Content-Type": "application/json"}
+        if auth:
+            key = "".join((self.settings.delta_api_key or "").split())
+            secret = "".join((self.settings.delta_api_secret or "").split())
+            self.settings.delta_api_key = key
+            self.settings.delta_api_secret = secret
+            ts = str(int(time.time()))
+            sig_payload = f"{method.upper()}{ts}{path}{query_str}{body_str}"
+            sig = hmac.new(secret.encode("utf-8"), sig_payload.encode("utf-8"), hashlib.sha256).hexdigest()
+            headers["api-key"] = key
+            headers["timestamp"] = ts
+            headers["signature"] = sig
+        url = f"{base}{path}{query_str}"
+        resp = await self._req(
+            method,
+            url,
+            action_label,
+            headers=headers,
+            content=body_str.encode("utf-8") if body is not None else None,
+        )
+        data = self._safe_json(resp, {})
+        if resp.status_code >= 400 or (isinstance(data, dict) and data.get("success") is False):
+            err_obj = data.get("error") if isinstance(data, dict) else None
+            if isinstance(err_obj, dict):
+                err_code = str(err_obj.get("code") or "")
+                err_msg = str(err_obj.get("message") or err_code or resp.text[:180])
+                detail = f"{err_code}: {err_msg}" if err_code and err_code not in err_msg else err_msg
+            else:
+                detail = str(err_obj or _metaapi_err_text(resp))
+            raise CloudTraderError(f"Delta {action_label} error ({resp.status_code}): {detail}")
+        return data if isinstance(data, dict) else {}
+
+    async def _load_delta_products(self, force: bool = False) -> dict[str, dict[str, Any]]:
+        env = self.settings.delta_env
+        now = time.monotonic()
+        cached = self._delta_products_cache.get(env)
+        if not force and cached and (now - cached[0]) < 300.0:
+            return cached[1]
+        data = await self._delta_req("GET", "/v2/products", "products lookup", auth=False)
+        items = data.get("result") or []
+        by_sym: dict[str, dict[str, Any]] = {}
+        for prod in items:
+            if not isinstance(prod, dict):
+                continue
+            sym = str(prod.get("symbol") or "").strip().upper()
+            if not sym or str(prod.get("trading_status") or "operational").lower() != "operational":
+                continue
+            try:
+                pid = int(prod["id"])
+            except Exception:
+                continue
+            by_sym[sym] = {
+                "id": pid,
+                "symbol": sym,
+                "tick_size": float(prod.get("tick_size") or 0.01),
+                "contract_value": float(prod.get("contract_value") or 0.001),
+            }
+        self._delta_products_cache[env] = (now, by_sym)
+        return by_sym
+
+    async def _verify_delta(self) -> dict[str, Any]:
+        wal = await self._delta_req("GET", "/v2/wallet/balances", "wallet verify")
+        balances = wal.get("result") or []
+        chosen: dict[str, Any] | None = None
+        if isinstance(balances, list):
+            for preferred in ("USD", "USDT", "INR"):
+                chosen = next((b for b in balances if isinstance(b, dict) and str(b.get("asset_symbol") or "").upper() == preferred), None)
+                if chosen is not None:
+                    break
+            if chosen is None and balances:
+                chosen = next((b for b in balances if isinstance(b, dict)), None)
+        balance = float((chosen or {}).get("available_balance") or (chosen or {}).get("balance") or 0.0)
+        equity = float((chosen or {}).get("balance") or balance)
+        currency = str((chosen or {}).get("asset_symbol") or "USD").upper()
+
+        products = await self._load_delta_products()
+        requested = parse_mt5_symbols(self.settings.cloud_symbols)
+        available: dict[str, str] = {}
+        missing: list[str] = []
+        self._symbol_map.clear()
+        for bs in requested:
+            mapped = _DELTA_SYMBOL_MAP.get(bs)
+            if mapped and mapped in products:
+                available[bs] = mapped
+                self._symbol_map[bs] = mapped
+            elif bs == "XAUUSD" and "XAUTUSD" in products:
+                available[bs] = "XAUTUSD"
+                self._symbol_map[bs] = "XAUTUSD"
+            else:
+                missing.append(bs)
+
+        self.last_error = None
+        return {
+            "connected": True,
+            "provider": "delta",
+            "trade_mode": "real" if self.settings.delta_env == "live" else "demo",
+            "account_login": "Delta India Live" if self.settings.delta_env == "live" else "Delta Demo",
+            "broker": "Delta Exchange India",
+            "server": self._delta_base().replace("https://", ""),
+            "balance": round(balance, 2),
+            "equity": round(equity, 2),
+            "currency": currency,
+            "available_symbols": available,
+            "missing_symbols": missing,
+        }
+
+    async def _sync_delta(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:
+        if self.settings.delta_env == "live" and not self.settings.cloud_allow_live_trading:
+            raise CloudTraderError("Delta India Live trading blocked unless CLOUD_ALLOW_LIVE_TRADING=true.")
+        products = await self._load_delta_products()
+        if not self._symbol_map:
+            for bs in parse_mt5_symbols(self.settings.cloud_symbols):
+                mapped = _DELTA_SYMBOL_MAP.get(bs)
+                if mapped and mapped in products:
+                    self._symbol_map[bs] = mapped
+                elif bs == "XAUUSD" and "XAUTUSD" in products:
+                    self._symbol_map[bs] = "XAUTUSD"
+
+        pos_data = await self._delta_req("GET", "/v2/positions/margined", "positions")
+        raw_positions = pos_data.get("result") or []
+        ord_data = await self._delta_req("GET", "/v2/orders", "orders", params={"states": "open,pending"})
+        raw_orders = ord_data.get("result") or []
+
+        allowed = set(parse_mt5_symbols(self.settings.cloud_symbols))
+        sig_by_sym = {s.symbol.upper(): s for s in signals if s.symbol.upper() in allowed}
+        events: list[dict[str, Any]] = []
+        active_syms: set[str] = set()
+        sl_orders_by_pid: dict[int, dict[str, Any]] = {}
+        orders_by_pid: dict[int, list[dict[str, Any]]] = {}
+        trade_errors: list[str] = []
+
+        for ord_item in raw_orders:
+            if not isinstance(ord_item, dict):
+                continue
+            pid = int(ord_item.get("product_id") or 0)
+            orders_by_pid.setdefault(pid, []).append(ord_item)
+            delta_sym = str(ord_item.get("product_symbol") or "")
+            bot_sym = _DELTA_REVERSE_MAP.get(delta_sym, delta_sym)
+            is_stop_sl = str(ord_item.get("stop_order_type") or "") == "stop_loss_order" or bool(ord_item.get("stop_price"))
+            if is_stop_sl and ord_item.get("reduce_only"):
+                sl_orders_by_pid[pid] = ord_item
+                continue
+            cid = str(ord_item.get("client_order_id") or "")
+            if not cid.startswith("dhan_"):
+                continue
+            ord_side = "BUY" if str(ord_item.get("side") or "").lower() == "buy" else "SELL"
+            sig = sig_by_sym.get(bot_sym)
+            if sig is not None and sig.action in ("BUY", "SELL") and sig.action != ord_side:
+                try:
+                    await self._delta_req(
+                        "DELETE",
+                        "/v2/orders",
+                        "cancel order",
+                        body={"id": ord_item["id"], "product_id": pid},
+                    )
+                    continue
+                except CloudTraderError as exc:
+                    trade_errors.append(str(exc))
+            active_syms.add(bot_sym)
+
+        ticker_cache: dict[str, float] = {}
+
+        async def _get_mark_px(dsym: str) -> float:
+            if dsym in ticker_cache:
+                return ticker_cache[dsym]
+            try:
+                tk = await self._delta_req("GET", f"/v2/tickers/{dsym}", f"{dsym} ticker", auth=False)
+                res = tk.get("result") or {}
+                px = float(res.get("mark_price") or res.get("close") or 0.0)
+                ticker_cache[dsym] = px
+                return px
+            except CloudTraderError:
+                ticker_cache[dsym] = 0.0
+                return 0.0
+
+        for pos in raw_positions:
+            if not isinstance(pos, dict):
+                continue
+            size_val = int(float(pos.get("size") or 0))
+            if size_val == 0:
+                continue
+            pid = int(pos.get("product_id") or 0)
+            delta_sym = str(pos.get("product_symbol") or "")
+            bot_sym = _DELTA_REVERSE_MAP.get(delta_sym, delta_sym)
+            side = "BUY" if size_val > 0 else "SELL"
+            active_syms.add(bot_sym)
+            sig = sig_by_sym.get(bot_sym)
+            if sig is None:
+                continue
+
+            if sig.action in ("BUY", "SELL") and sig.action != side:
+                for o in orders_by_pid.get(pid, []):
+                    try:
+                        await self._delta_req(
+                            "DELETE",
+                            "/v2/orders",
+                            "cancel bracket order",
+                            body={"id": o["id"], "product_id": pid},
+                        )
+                    except CloudTraderError:
+                        pass
+                try:
+                    close_side = "sell" if side == "BUY" else "buy"
+                    await self._delta_req(
+                        "POST",
+                        "/v2/orders",
+                        f"{delta_sym} close",
+                        body={
+                            "product_id": pid,
+                            "product_symbol": delta_sym,
+                            "size": abs(size_val),
+                            "side": close_side,
+                            "order_type": "market_order",
+                            "reduce_only": True,
+                            "client_order_id": f"dhan_cls_{pid}"[:32],
+                        },
+                    )
+                    ev = {"action": "CLOSE", "provider": "delta", "symbol": delta_sym, "side": side, "product_id": pid}
+                    self._audit("cloud_closed", ev)
+                    events.append(ev)
+                    active_syms.discard(bot_sym)
+                except CloudTraderError as exc:
+                    trade_errors.append(str(exc))
+                continue
+
+            if sig.action == side and sig.stop_loss is not None:
+                prod_meta = products.get(delta_sym, {})
+                tick = float(prod_meta.get("tick_size") or 0.01)
+                sl_ord = sl_orders_by_pid.get(pid)
+                cur_sl = float((sl_ord or {}).get("stop_price") or 0.0)
+                new_sl_val = float(sig.stop_loss)
+                mark_px = await _get_mark_px(delta_sym)
+                entry_ref = float(sig.entry_price or sig.price)
+                if mark_px > 0 and entry_ref > 0 and abs(mark_px - entry_ref) / entry_ref > 0.0005:
+                    sl_dist = abs(entry_ref - new_sl_val)
+                    new_sl_val = (mark_px - sl_dist) if side == "BUY" else (mark_px + sl_dist)
+                improved = (
+                    (side == "BUY" and (cur_sl <= 0 or new_sl_val > cur_sl))
+                    or (side == "SELL" and (cur_sl <= 0 or new_sl_val < cur_sl))
+                )
+                if improved and sl_ord is not None:
+                    sl_str = _delta_round_tick(new_sl_val, tick)
+                    try:
+                        await self._delta_req(
+                            "PUT",
+                            "/v2/orders",
+                            f"{delta_sym} trail SL",
+                            body={"id": sl_ord["id"], "product_id": pid, "stop_price": sl_str},
+                        )
+                        ev = {"action": "TRAIL_SL", "provider": "delta", "symbol": delta_sym, "new_sl": float(sl_str)}
+                        self._audit("cloud_trailed", ev)
+                        events.append(ev)
+                    except CloudTraderError as exc:
+                        trade_errors.append(str(exc))
+
+        open_count = len(active_syms)
+        contracts = max(1, int(round(self.settings.cloud_lot_size * 100.0)))
+        for bot_sym, sig in sig_by_sym.items():
+            if sig.action not in ("BUY", "SELL") or sig.stop_loss is None or sig.target_3 is None:
+                continue
+            if open_count >= self.settings.cloud_max_open_positions or bot_sym in active_syms:
+                continue
+            delta_sym = self._symbol_map.get(bot_sym)
+            prod_meta = products.get(delta_sym or "")
+            if not delta_sym or not prod_meta:
+                continue
+            entry_ref = float(sig.entry_price or sig.price)
+            sig_key = (bot_sym, sig.timeframe, sig.action, round(entry_ref, 5))
+            if sig_key in self._executed_keys:
+                continue
+
+            tick = float(prod_meta.get("tick_size") or 0.01)
+            mark_px = await _get_mark_px(delta_sym)
+            reanchored = mark_px > 0 and entry_ref > 0 and abs(mark_px - entry_ref) / entry_ref > 0.0005
+            sl_val = float(sig.stop_loss)
+            tp_val = float(sig.target_3)
+            exec_entry = entry_ref
+            if reanchored:
+                sl_dist = abs(entry_ref - sl_val)
+                tp_dist = abs(tp_val - entry_ref)
+                sl_val = (mark_px - sl_dist) if sig.action == "BUY" else (mark_px + sl_dist)
+                tp_val = (mark_px + tp_dist) if sig.action == "BUY" else (mark_px - tp_dist)
+                exec_entry = mark_px
+
+            is_limit = (not reanchored) and sig.entry_price is not None and (
+                (sig.action == "BUY" and sig.entry_price < sig.price)
+                or (sig.action == "SELL" and sig.entry_price > sig.price)
+            )
+            order_payload: dict[str, Any] = {
+                "product_id": prod_meta["id"],
+                "product_symbol": delta_sym,
+                "size": contracts,
+                "side": "buy" if sig.action == "BUY" else "sell",
+                "order_type": "limit_order" if is_limit else "market_order",
+                "stop_trigger_method": "mark_price",
+                "bracket_stop_loss_price": _delta_round_tick(sl_val, tick),
+                "bracket_take_profit_price": _delta_round_tick(tp_val, tick),
+                "client_order_id": f"dhan_{delta_sym[:6]}_{int(time.time())}"[:32],
+            }
+            if is_limit:
+                order_payload["limit_price"] = _delta_round_tick(float(sig.entry_price), tick)
+                order_payload["time_in_force"] = "gtc"
+            try:
+                await self._delta_req("POST", "/v2/orders", f"{delta_sym} order", body=order_payload)
+                self._executed_keys.add(sig_key)
+                open_count += 1
+                ev = {
+                    "action": f"{sig.action}_LIMIT" if is_limit else sig.action,
+                    "provider": "delta",
+                    "symbol": delta_sym,
+                    "contracts": contracts,
+                    "price": round(exec_entry, _delta_tick_precision(tick)),
+                    "sl": float(order_payload["bracket_stop_loss_price"]),
+                    "tp": float(order_payload["bracket_take_profit_price"]),
+                }
+                self._audit("cloud_order", ev)
+                events.append(ev)
+            except CloudTraderError as exc:
+                self._audit("cloud_order_rejected", {"symbol": delta_sym, "action": sig.action, "error": str(exc)})
+                trade_errors.append(str(exc))
+
+        if trade_errors:
+            combined = "; ".join(trade_errors[:3])
+            self.last_error = combined
+            if not events:
+                raise CloudTraderError(combined)
         return events

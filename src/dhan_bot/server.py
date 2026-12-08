@@ -85,10 +85,10 @@ class MT5SettingsRequest(BaseModel):
 
 
 class CloudSettingsRequest(BaseModel):
-    """24/7 Cloud/Mobile auto-trading configuration (MetaApi MT5 Cloud or OANDA v20)."""
+    """24/7 Cloud/Mobile auto-trading configuration (MetaApi MT5 Cloud, OANDA v20, or Delta Exchange India)."""
 
     cloud_enabled: bool = False
-    cloud_provider: Literal["metaapi", "oanda"] = "metaapi"
+    cloud_provider: Literal["metaapi", "oanda", "delta"] = "metaapi"
     cloud_allow_live_trading: bool = False
     cloud_lot_size: float = Field(default=0.01, gt=0.0)
     cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
@@ -103,6 +103,9 @@ class CloudSettingsRequest(BaseModel):
     oanda_api_token: str = ""
     oanda_account_id: str = ""
     oanda_env: Literal["practice", "live"] = "practice"
+    delta_api_key: str = ""
+    delta_api_secret: str = ""
+    delta_env: Literal["demo", "live"] = "demo"
     verify: bool = True
     clear_saved: bool = False
 
@@ -637,6 +640,7 @@ def create_app(
     app.state.cloud_trader = cloud
     pending_prov_task: asyncio.Task[None] | None = None
     last_cloud_tg_err: tuple[str, float] = ("", 0.0)
+    outbound_ip_cache: tuple[str, float] = ("", 0.0)
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
 
@@ -903,7 +907,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v35",
+            "build": "live-chart-sync-v36",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1431,8 +1435,25 @@ def create_app(
                 raise HTTPException(status_code=400, detail=f"Saved to .env, but MT5 connect failed: {exc}") from exc
         return {"connected": False, "mt5_supported": mt5 is not None or is_mt5_available(), "message": "MT5 auto-trading disabled."}
 
+    async def _detect_outbound_ip() -> str:
+        nonlocal outbound_ip_cache
+        now_m = time.monotonic()
+        if outbound_ip_cache[0] and (now_m - outbound_ip_cache[1]) < 600.0:
+            return outbound_ip_cache[0]
+        if not getattr(cloud, "_owns_http", False):
+            return outbound_ip_cache[0]
+        try:
+            r = await cloud._http.get("https://api.ipify.org", timeout=2.0)
+            ip_txt = r.text.strip()
+            if r.status_code == 200 and ip_txt and len(ip_txt) <= 64 and "<" not in ip_txt:
+                outbound_ip_cache = (ip_txt, now_m)
+        except Exception:
+            pass
+        return outbound_ip_cache[0]
+
     @app.get("/api/cloud/status", dependencies=[Depends(_require_pin)])
     async def get_cloud_status() -> dict[str, object]:
+        server_ip = await _detect_outbound_ip()
         info: dict[str, object] = {
             "cloud_enabled": cfg.cloud_enabled,
             "cloud_provider": cfg.cloud_provider,
@@ -1447,6 +1468,10 @@ def create_app(
             "oanda_token_configured": bool(cfg.oanda_api_token.strip()),
             "oanda_account_id": cfg.oanda_account_id,
             "oanda_env": cfg.oanda_env,
+            "delta_key_configured": bool(cfg.delta_api_key.strip()),
+            "delta_secret_configured": bool(cfg.delta_api_secret.strip()),
+            "delta_env": cfg.delta_env,
+            "server_outbound_ip": server_ip,
             "connected": False,
             "last_error": app.state.last_cloud_error,
         }
@@ -1486,6 +1511,9 @@ def create_app(
             cfg.metaapi_region = ""
             cfg.oanda_api_token = ""
             cfg.oanda_account_id = ""
+            cfg.delta_api_key = ""
+            cfg.delta_api_secret = ""
+            cfg.delta_env = "demo"
             cloud._clear_caches()
             app.state.last_cloud_error = None
             app.state.last_cloud_info = None
@@ -1506,6 +1534,11 @@ def create_app(
         if req.oanda_account_id.strip():
             cfg.oanda_account_id = req.oanda_account_id.strip()
         cfg.oanda_env = req.oanda_env
+        if req.delta_api_key.strip():
+            cfg.delta_api_key = "".join(req.delta_api_key.split())
+        if req.delta_api_secret.strip():
+            cfg.delta_api_secret = "".join(req.delta_api_secret.split())
+        cfg.delta_env = req.delta_env
 
         def _save_cloud_env() -> None:
             _persist_env(
@@ -1523,6 +1556,9 @@ def create_app(
                     "OANDA_API_TOKEN": cfg.oanda_api_token,
                     "OANDA_ACCOUNT_ID": cfg.oanda_account_id,
                     "OANDA_ENV": cfg.oanda_env,
+                    "DELTA_API_KEY": cfg.delta_api_key,
+                    "DELTA_API_SECRET": cfg.delta_api_secret,
+                    "DELTA_ENV": cfg.delta_env,
                 },
             )
 
