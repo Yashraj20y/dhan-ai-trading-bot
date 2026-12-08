@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 
 import httpx
 
@@ -59,7 +60,16 @@ class TelegramNotifier:
                     await asyncio.sleep(0.35)
                     continue
                 if resp.status_code >= 400:
-                    self.last_error = f"HTTP {resp.status_code}: {resp.text[:160]}"
+                    err_text = resp.text[:160]
+                    if resp.status_code == 400 and "can't parse entities" in resp.text and "parse_mode" in payload and attempt < 2:
+                        # Fallback to plain text if any dynamic text breaks Telegram HTML parsing
+                        payload = {
+                            "chat_id": chat_id,
+                            "text": re.sub(r"<[^>]+>", "", text),
+                            "disable_web_page_preview": True,
+                        }
+                        continue
+                    self.last_error = f"HTTP {resp.status_code}: {err_text}"
                     logger.warning("Telegram send failed (%s): %s", resp.status_code, resp.text)
                     return False
                 self.last_error = None

@@ -146,6 +146,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
+      <button class="btn-ghost" onclick="toggleMt5Box()">MT5 Auto-Trade</button>
       <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
@@ -177,6 +178,37 @@
       <input id="tgToken" type="password" placeholder="Telegram Bot Token (e.g. 123456:ABC...)" />
       <input id="tgChatId" placeholder="Telegram Chat ID (e.g. 987654321)" />
       <button class="btn-primary" onclick="saveTgSettings()">Save &amp; Send Test Alert</button>
+    </div>
+  </div>
+
+  <div id="mt5Box" class="dhan-box">
+    <div class="panel-head">
+      <h2>MetaTrader 5 (MT5) Auto-Trade — Gold (XAUUSD) &amp; Available Crypto</h2>
+      <button class="btn-ghost" onclick="toggleMt5Box()">Close</button>
+    </div>
+    <p class="muted" style="margin:4px 0 8px;">
+      If your MT5 account only shows <strong>XAUUSD (Gold)</strong> and does not list BTC/ETH/SOL, the bot automatically trades <strong>Gold</strong> and skips missing crypto symbols safely.
+      If you use the Render cloud URL, open MT5 on your Windows PC and double-click <code>start_mt5_autotrade.bat</code>.
+    </p>
+    <div id="mt5StatusMsg" class="muted" style="margin-bottom:8px;">Checking MT5 status...</div>
+    <div class="form-grid">
+      <input id="mt5Symbols" value="XAUUSD,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD or XAUUSD,BTC-USD)" />
+      <input id="mt5Lot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot Size (0.01)" />
+      <select id="mt5Timeframe">
+        <option value="1m">1m (Fast Scalp)</option>
+        <option value="5m" selected>5m (Recommended)</option>
+        <option value="15m">15m</option>
+        <option value="1h">1h</option>
+      </select>
+      <select id="mt5Enabled">
+        <option value="false">MT5 Auto-Trade OFF</option>
+        <option value="true">MT5 Auto-Trade ON (Windows Local)</option>
+      </select>
+      <select id="mt5AllowLive">
+        <option value="false">Demo MT5 Account Only (Safe)</option>
+        <option value="true">Allow Real-Money MT5 Account</option>
+      </select>
+      <button class="btn-primary" onclick="saveMt5Settings()">Save &amp; Connect MT5</button>
     </div>
   </div>
 
@@ -328,6 +360,55 @@ function toggleDhanBox() {
 
 function toggleTgBox() {
   document.getElementById("tgBox").classList.toggle("open");
+}
+
+function toggleMt5Box() {
+  const box = document.getElementById("mt5Box");
+  box.classList.toggle("open");
+  if (box.classList.contains("open")) refreshMt5Status();
+}
+
+async function refreshMt5Status() {
+  const el = document.getElementById("mt5StatusMsg");
+  try {
+    const res = await apiFetch("/api/mt5/status");
+    const d = await res.json();
+    document.getElementById("mt5Symbols").value = (d.mt5_symbols || ["XAUUSD"]).join(",");
+    document.getElementById("mt5Lot").value = d.mt5_lot_size || 0.01;
+    document.getElementById("mt5Timeframe").value = d.mt5_timeframe || "5m";
+    document.getElementById("mt5Enabled").value = d.mt5_enabled ? "true" : "false";
+    document.getElementById("mt5AllowLive").value = d.mt5_allow_live_trading ? "true" : "false";
+    if (d.connected) {
+      const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
+      const miss = (d.missing_symbols || []).join(", ");
+      el.textContent = `Connected (${String(d.trade_mode || "demo").toUpperCase()} #${d.account_login}) | Active: ${avail}` + (miss ? ` | Missing on broker: ${miss}` : "");
+    } else if (!d.mt5_supported) {
+      el.textContent = "Cloud/Linux mode: run start_mt5_autotrade.bat on your Windows PC alongside MetaTrader 5 to auto-trade XAUUSD.";
+    } else {
+      el.textContent = d.last_error ? `MT5 Note: ${d.last_error}` : "MT5 ready on Windows — open MetaTrader 5 and click Save & Connect MT5.";
+    }
+  } catch (err) {
+    if (el) el.textContent = err.message;
+  }
+}
+
+async function saveMt5Settings() {
+  const payload = {
+    mt5_enabled: document.getElementById("mt5Enabled").value === "true",
+    mt5_allow_live_trading: document.getElementById("mt5AllowLive").value === "true",
+    mt5_lot_size: Number(document.getElementById("mt5Lot").value || 0.01),
+    mt5_symbols: document.getElementById("mt5Symbols").value.trim() || "XAUUSD",
+    mt5_timeframe: document.getElementById("mt5Timeframe").value,
+  };
+  const res = await apiFetch("/api/mt5/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("MT5 error: " + (body.detail || res.statusText));
+  notify(body.message);
+  await refreshMt5Status();
 }
 
 function pricePrec(sym, val) {

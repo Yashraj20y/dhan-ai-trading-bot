@@ -34,6 +34,21 @@ class Settings(BaseSettings):
     paper_capital_inr: float = Field(default=100_000.0, gt=0.0)
     data_dir: Path = Path("data")
 
+    # Optional MetaTrader 5 (Windows local terminal) automated trading
+    mt5_enabled: bool = False
+    mt5_allow_live_trading: bool = False
+    mt5_login: int = Field(default=0, ge=0)
+    mt5_password: str = ""
+    mt5_server: str = ""
+    mt5_terminal_path: str = ""
+    mt5_lot_size: float = Field(default=0.01, gt=0.0)
+    mt5_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
+    mt5_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    mt5_max_open_positions: int = Field(default=3, ge=1)
+    mt5_magic_number: int = 202612
+    mt5_order_mode: Literal["auto", "market"] = "auto"
+    mt5_bridge_source_url: str = "https://dhan-ai-trading-bot.onrender.com"
+
     @model_validator(mode="after")
     def validate_live_safety(self) -> "Settings":
         """Block live Dhan order execution unless explicitly enabled with credentials."""

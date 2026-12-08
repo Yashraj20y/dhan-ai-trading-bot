@@ -493,11 +493,11 @@ def analyze_symbol(
     elif bull_score >= 4 and macro_bull_ok and fast_now > slow_now and price > fast_now and macd_hist > 0 and (44.0 <= rsi <= (84.0 if adx >= 28.0 else 68.0)) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
         action = "BUY"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
-        reason = f"Confirmed BUY Trend: EMA{fast_p}>{slow_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
+        reason = f"Confirmed BUY Trend: EMA{fast_p} > EMA{slow_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
     elif bear_score >= 4 and macro_bear_ok and fast_now < slow_now and price < fast_now and macd_hist < 0 and ((0.0 if adx >= 28.0 else 32.0) <= rsi <= 56.0) and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
         action = "SELL"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
-        reason = f"Confirmed SELL Trend: EMA{fast_p}<{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+        reason = f"Confirmed SELL Trend: EMA{fast_p} < EMA{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
     else:
         action = "WAIT"
         confidence = 45

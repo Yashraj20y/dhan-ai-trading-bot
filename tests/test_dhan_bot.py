@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v13"
+        assert health["build"] == "live-chart-sync-v14"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1438,6 +1438,221 @@ async def test_telegram_alert_retried_and_exit_not_lost_on_transient_failure(tmp
     assert not any("STOP-LOSS HIT: ETH-USD" in m for m in flaky_tg.messages)
     await app.state.run_scan_cycle("1m")
     assert any("STOP-LOSS HIT: ETH-USD" in m for m in flaky_tg.messages)
+
+
+@pytest.mark.asyncio
+async def test_telegram_html_escaping_prevents_entity_400_crash(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_payloads: list[dict] = []
+
+    async def tg_handler(request: httpx.Request) -> httpx.Response:
+        import json as _json
+        body = _json.loads(request.content.decode("utf-8"))
+        sent_payloads.append(body)
+        if "parse_mode" in body and "<21" in body["text"]:
+            return httpx.Response(400, json={"ok": False, "description": "Bad Request: can't parse entities"})
+        return httpx.Response(200, json={"ok": True})
+
+    cfg = Settings(telegram_bot_token="bot123", telegram_chat_id="999")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(tg_handler))
+    tg = TelegramNotifier(cfg, http=client)
+    try:
+        # Even if raw <21 appears inside HTML, notifier safely strips tags and delivers
+        assert await tg.send_message("<b>SELL</b> EMA9<21") is True
+        assert len(sent_payloads) == 2
+        assert "parse_mode" not in sent_payloads[1]
+    finally:
+        await client.aclose()
+
+    # And scanner Confirmed SELL Trend uses escaped/spaced format cleanly
+    down_sig = analyze_symbol("XAUUSD", "Gold", "5m", _candles(_downtrend_with_pullbacks(62)), source="nse_public", dhan_segment="COMMODITY")
+    assert down_sig.action == "SELL"
+    assert "<21" not in down_sig.reason
+
+
+def test_mt5_gold_auto_trade_skips_missing_crypto_and_trails_sl_and_reverses(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from dhan_bot.mt5_client import (
+        ACCOUNT_TRADE_MODE_DEMO,
+        ACCOUNT_TRADE_MODE_REAL,
+        ORDER_TYPE_BUY,
+        ORDER_TYPE_SELL,
+        TRADE_ACTION_DEAL,
+        TRADE_ACTION_SLTP,
+        TRADE_RETCODE_DONE,
+        MT5Error,
+        MT5Trader,
+    )
+    from dhan_bot.scanner import ScanSignal
+
+    class _FakeMT5:
+        def __init__(self, trade_mode: int = ACCOUNT_TRADE_MODE_DEMO) -> None:
+            self.trade_mode = trade_mode
+            self.selected: list[str] = []
+            self.orders_sent: list[dict] = []
+            self.open_positions: list[SimpleNamespace] = []
+            self._ticket = 100
+
+        def initialize(self, **kwargs) -> bool:
+            return True
+
+        def shutdown(self) -> None:
+            return None
+
+        def account_info(self):
+            return SimpleNamespace(login=555001, server="Broker-Demo", balance=10000.0, equity=10000.0, currency="USD", trade_mode=self.trade_mode)
+
+        def terminal_info(self):
+            return SimpleNamespace(trade_allowed=True)
+
+        def symbols_get(self):
+            return [SimpleNamespace(name="XAUUSDm"), SimpleNamespace(name="EURUSDm")]
+
+        def symbol_info(self, sym: str):
+            if sym != "XAUUSDm":
+                return None
+            return SimpleNamespace(name="XAUUSDm", digits=2, point=0.01, trade_stops_level=10, volume_min=0.01, volume_max=50.0, volume_step=0.01, filling_mode=2)
+
+        def symbol_select(self, sym: str, enable: bool) -> bool:
+            self.selected.append(sym)
+            return sym == "XAUUSDm"
+
+        def symbol_info_tick(self, sym: str):
+            return SimpleNamespace(bid=3795.00, ask=3795.30)
+
+        def positions_get(self):
+            return list(self.open_positions)
+
+        def orders_get(self):
+            return []
+
+        def order_send(self, req: dict):
+            self.orders_sent.append(req)
+            act = req["action"]
+            if act == TRADE_ACTION_DEAL:
+                if "position" in req:
+                    self.open_positions = [p for p in self.open_positions if p.ticket != req["position"]]
+                else:
+                    self._ticket += 1
+                    self.open_positions.append(
+                        SimpleNamespace(
+                            ticket=self._ticket,
+                            symbol=req["symbol"],
+                            type=req["type"],
+                            volume=req["volume"],
+                            price_open=req["price"],
+                            price_current=req["price"],
+                            sl=req["sl"],
+                            tp=req["tp"],
+                            profit=15.0,
+                            magic=req["magic"],
+                        )
+                    )
+            elif act == TRADE_ACTION_SLTP:
+                for p in self.open_positions:
+                    if p.ticket == req["position"]:
+                        p.sl = req["sl"]
+            return SimpleNamespace(retcode=TRADE_RETCODE_DONE, order=self._ticket, comment="ok")
+
+    fake_mt5 = _FakeMT5(ACCOUNT_TRADE_MODE_DEMO)
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        mt5_enabled=True,
+        mt5_symbols="XAUUSD,BTC-USD,ETH-USD,SOL-USD",
+        mt5_lot_size=0.01,
+        mt5_timeframe="5m",
+    )
+    trader = MT5Trader(cfg, mt5_api=fake_mt5)
+    info = trader.connect()
+    assert info["available_symbols"] == {"XAUUSD": "XAUUSDm"}
+    assert set(info["missing_symbols"]) == {"BTC-USD", "ETH-USD", "SOL-USD"}
+
+    buy_xau = ScanSignal(
+        symbol="XAUUSD", display_name="Gold", timeframe="5m", source="nse_public",
+        price=3795.20, change_pct=0.2, action="BUY", confidence=88,
+        entry_price=3795.20, stop_loss=3785.00, target_1=3805.0, target_2=3815.0, target_3=3825.0,
+        ema_fast=3792.0, ema_slow=3789.0, rsi=58.0, atr=4.0, adx=25.0, reason="Strong BUY",
+    )
+    buy_btc = buy_xau.model_copy(update={"symbol": "BTC-USD", "display_name": "Bitcoin"})
+    events1 = trader.sync_signals([buy_xau, buy_btc])
+    assert len(events1) == 1
+    assert events1[0]["action"] == "BUY" and events1[0]["mt5_symbol"] == "XAUUSDm"
+    assert fake_mt5.open_positions[0].type == ORDER_TYPE_BUY
+
+    # Trail SL up to Entry when signal SL improves
+    trailed_xau = buy_xau.model_copy(update={"stop_loss": 3794.00})
+    events2 = trader.sync_signals([trailed_xau])
+    assert len(events2) == 1 and events2[0]["action"] == "TRAIL_SL"
+    assert fake_mt5.open_positions[0].sl == 3794.00
+
+    # Opposite SELL signal closes BUY and opens SELL on XAUUSDm
+    sell_xau = buy_xau.model_copy(update={"action": "SELL", "entry_price": 3795.00, "stop_loss": 3805.00, "target_3": 3765.00})
+    events3 = trader.sync_signals([sell_xau])
+    assert [e["action"] for e in events3] == ["CLOSE", "SELL"]
+    assert fake_mt5.open_positions[0].type == ORDER_TYPE_SELL
+
+    # Real-money MT5 account must be blocked unless MT5_ALLOW_LIVE_TRADING=true
+    real_mt5 = _FakeMT5(ACCOUNT_TRADE_MODE_REAL)
+    real_trader = MT5Trader(cfg, mt5_api=real_mt5)
+    real_trader.connect()
+    with pytest.raises(MT5Error, match="MT5_ALLOW_LIVE_TRADING"):
+        real_trader.sync_signals([buy_xau])
+
+
+def test_mt5_settings_and_status_endpoints(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from dhan_bot.mt5_client import ACCOUNT_TRADE_MODE_DEMO, MT5Trader
+
+    class _StatusMT5:
+        def initialize(self, **kwargs) -> bool:
+            return True
+
+        def shutdown(self) -> None:
+            return None
+
+        def account_info(self):
+            return SimpleNamespace(login=99901, server="Demo", balance=5000.0, equity=5000.0, currency="USD", trade_mode=ACCOUNT_TRADE_MODE_DEMO)
+
+        def terminal_info(self):
+            return SimpleNamespace(trade_allowed=True)
+
+        def symbols_get(self):
+            return [SimpleNamespace(name="XAUUSD")]
+
+        def symbol_info(self, sym: str):
+            return SimpleNamespace(name="XAUUSD") if sym == "XAUUSD" else None
+
+        def symbol_select(self, sym: str, enable: bool) -> bool:
+            return True
+
+        def positions_get(self):
+            return []
+
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False)
+    trader = MT5Trader(cfg, mt5_api=_StatusMT5())
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+        mt5_trader=trader,
+    )
+    with TestClient(app) as client:
+        res = client.post(
+            "/api/mt5/settings",
+            json={"mt5_enabled": True, "mt5_symbols": "XAUUSD,BTC-USD", "mt5_lot_size": 0.02, "mt5_timeframe": "5m"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["connected"] is True
+        assert body["available_symbols"] == {"XAUUSD": "XAUUSD"}
+        assert "BTC-USD" in body["missing_symbols"]
+
+        st = client.get("/api/mt5/status").json()
+        assert st["mt5_enabled"] is True
+        assert st["connected"] is True
 
 
 

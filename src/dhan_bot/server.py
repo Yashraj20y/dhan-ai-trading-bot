@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from contextlib import asynccontextmanager
+from html import escape as html_escape
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +24,7 @@ from dhan_bot.dhan_client import (
     PublicNSEFeed,
     WatchlistItem,
 )
+from dhan_bot.mt5_client import MT5Error, MT5Trader, is_mt5_available, parse_mt5_symbols
 from dhan_bot.notifier import TelegramNotifier
 from dhan_bot.paper_store import PaperStore
 from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias, price_precision
@@ -66,6 +68,21 @@ class WatchlistAddRequest(BaseModel):
     dhan_security_id: str | None = None
 
 
+class MT5SettingsRequest(BaseModel):
+    """MetaTrader 5 local Windows terminal auto-trading configuration."""
+
+    mt5_enabled: bool = False
+    mt5_allow_live_trading: bool = False
+    mt5_lot_size: float = Field(default=0.01, gt=0.0)
+    mt5_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
+    mt5_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    mt5_order_mode: Literal["auto", "market"] = "auto"
+    mt5_login: int = Field(default=0, ge=0)
+    mt5_password: str = ""
+    mt5_server: str = ""
+    mt5_terminal_path: str = ""
+
+
 def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
     lines: list[str] = []
     seen: set[str] = set()
@@ -89,12 +106,14 @@ def create_app(
     public_feed: PublicNSEFeed | None = None,
     notifier: TelegramNotifier | None = None,
     env_path: Path | None = None,
+    mt5_trader: MT5Trader | None = None,
 ) -> FastAPI:
     """Build the FastAPI dashboard application."""
     cfg = settings or Settings()
     dhan = dhan_client or DhanHQClient(cfg)
     feed = public_feed or PublicNSEFeed()
     tg = notifier or TelegramNotifier(cfg)
+    mt5 = mt5_trader or (MT5Trader(cfg) if is_mt5_available() else None)
     store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
     watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
     resolved_env_path = env_path or Path(".env")
@@ -556,6 +575,8 @@ def create_app(
             await dhan.close()
             await feed.close()
             await tg.close()
+            if mt5 is not None:
+                mt5.shutdown()
 
     def _require_pin(
         x_dashboard_pin: str | None = Header(default=None),
@@ -574,6 +595,9 @@ def create_app(
     app.state.watchlist = watchlist
     app.state.last_background_scan_ts = None
     app.state.last_scan_errors = []
+    app.state.last_mt5_error = None
+    app.state.last_mt5_info = None
+    app.state.mt5_trader = mt5
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
 
@@ -837,10 +861,12 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v13",
+            "build": "live-chart-sync-v14",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
+            "mt5_supported": mt5 is not None or is_mt5_available(),
+            "mt5_enabled": cfg.mt5_enabled,
             "telegram_configured": tg.is_configured,
             "last_telegram_error": getattr(tg, "last_error", None),
             "pin_required": bool(cfg.dashboard_pin.strip()),
@@ -883,10 +909,29 @@ def create_app(
             for ct in closed_trades:
                 emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
                 pending_alerts.append(
-                    f"{emoji} <b>{ct.symbol} {ct.side} Closed</b> ({ct.reason})\n"
+                    f"{emoji} <b>{html_escape(ct.symbol)} {html_escape(ct.side)} Closed</b> ({html_escape(ct.reason)})\n"
                     f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
                     f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
                 )
+
+            # Optional local MetaTrader 5 automated execution (runs on Windows when enabled)
+            if cfg.mt5_enabled and mt5 is not None and timeframe == cfg.mt5_timeframe:
+                try:
+                    mt5_events = mt5.sync_signals(signals)
+                    app.state.last_mt5_error = None
+                    for ev in mt5_events:
+                        details = (
+                            f"Price: {ev['price']} | SL: {ev['sl']} | TP: {ev['tp']}"
+                            if "sl" in ev
+                            else (f"New SL: {ev['new_sl']}" if "new_sl" in ev else f"Price: {ev.get('price', '-')}")
+                        )
+                        pending_alerts.append(
+                            f"🤖 <b>MT5 AUTO-TRADE: {html_escape(str(ev.get('action')))} {html_escape(str(ev.get('mt5_symbol')))}</b>\n"
+                            f"Lot: {ev.get('volume', '-')} | {html_escape(details)}"
+                        )
+                except MT5Error as exc:
+                    app.state.last_mt5_error = str(exc)
+                    logger.warning("MT5 auto-trade error: %s", exc)
 
             # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
             if tg.is_configured:
@@ -901,10 +946,11 @@ def create_app(
                         pfx = _pfx_for(s.symbol, s.dhan_segment)
                         icon = "🟢" if s.action == "BUY" else "🔴"
                         prev_dir = last_trade_directions.get(skey)
+                        sym_esc = html_escape(s.symbol)
                         if prev_dir in ("BUY", "SELL") and prev_dir != s.action:
-                            header = f"🔄 <b>REVERSAL: {s.symbol} → {s.action} ({timeframe})</b>"
+                            header = f"🔄 <b>REVERSAL: {sym_esc} → {s.action} ({timeframe})</b>"
                         else:
-                            header = f"{icon} <b>{s.action} SIGNAL: {s.symbol} ({timeframe})</b>"
+                            header = f"{icon} <b>{s.action} SIGNAL: {sym_esc} ({timeframe})</b>"
                         is_limit_order = s.entry_price is not None and (
                             (s.action == "BUY" and s.entry_price < s.price)
                             or (s.action == "SELL" and s.entry_price > s.price)
@@ -912,11 +958,11 @@ def create_app(
                         entry_tag = f"{pfx}{s.entry_price} ({s.action} LIMIT)" if is_limit_order else f"{pfx}{s.entry_price}"
                         sent = await tg.send_message(
                             f"{header}\n"
-                            f"Conf: <b>{s.confidence}%</b> | Regime: {s.market_regime}\n"
+                            f"Conf: <b>{s.confidence}%</b> | Regime: {html_escape(s.market_regime)}\n"
                             f"Entry: <b>{entry_tag}</b> | LTP: {pfx}{s.price}\n"
                             f"SL: {pfx}{s.stop_loss}\n"
                             f"T1: {pfx}{s.target_1} | T2: {pfx}{s.target_2} | T3: {pfx}{s.target_3}\n"
-                            f"<i>{s.reason}</i>"
+                            f"<i>{html_escape(s.reason)}</i>"
                         )
                         if sent:
                             notified_actions[skey] = s.action
@@ -926,9 +972,9 @@ def create_app(
                         if prev_notified in ("BUY", "SELL"):
                             pfx = _pfx_for(s.symbol, s.dhan_segment)
                             sent = await tg.send_message(
-                                f"🔀 <b>CHANGE: {s.symbol} ({timeframe}) → WAIT</b>\n"
+                                f"🔀 <b>CHANGE: {html_escape(s.symbol)} ({timeframe}) → WAIT</b>\n"
                                 f"Previous <b>{prev_notified}</b> shifted to <b>WAIT</b> at LTP {pfx}{s.price}.\n"
-                                f"<i>{s.reason}</i>"
+                                f"<i>{html_escape(s.reason)}</i>"
                             )
                             if sent:
                                 notified_actions[skey] = "WAIT"
@@ -1206,5 +1252,89 @@ def create_app(
             )
         )
         return {"added": True, "symbol": sym}
+
+    @app.get("/api/mt5/status", dependencies=[Depends(_require_pin)])
+    async def get_mt5_status() -> dict[str, object]:
+        available_pkg = mt5 is not None or is_mt5_available()
+        info: dict[str, object] = {
+            "mt5_supported": available_pkg,
+            "mt5_enabled": cfg.mt5_enabled,
+            "mt5_allow_live_trading": cfg.mt5_allow_live_trading,
+            "mt5_lot_size": cfg.mt5_lot_size,
+            "mt5_symbols": parse_mt5_symbols(cfg.mt5_symbols),
+            "mt5_timeframe": cfg.mt5_timeframe,
+            "mt5_order_mode": cfg.mt5_order_mode,
+            "connected": False,
+            "positions": [],
+            "last_error": app.state.last_mt5_error,
+        }
+        if mt5 is not None and cfg.mt5_enabled:
+            try:
+                conn = mt5.connect()
+                app.state.last_mt5_info = conn
+                info.update(conn)
+                info["positions"] = mt5.get_bot_positions()
+            except MT5Error as exc:
+                info["last_error"] = str(exc)
+        elif app.state.last_mt5_info:
+            info.update(app.state.last_mt5_info)
+        return info
+
+    @app.post("/api/mt5/settings", dependencies=[Depends(_require_pin)])
+    async def update_mt5_settings(req: MT5SettingsRequest) -> dict[str, object]:
+        nonlocal mt5
+        cfg.mt5_enabled = req.mt5_enabled
+        cfg.mt5_allow_live_trading = req.mt5_allow_live_trading
+        cfg.mt5_lot_size = req.mt5_lot_size
+        cfg.mt5_symbols = ",".join(parse_mt5_symbols(req.mt5_symbols))
+        cfg.mt5_timeframe = req.mt5_timeframe
+        cfg.mt5_order_mode = req.mt5_order_mode
+        if req.mt5_login > 0:
+            cfg.mt5_login = req.mt5_login
+        if req.mt5_password.strip():
+            cfg.mt5_password = req.mt5_password.strip()
+        if req.mt5_server.strip():
+            cfg.mt5_server = req.mt5_server.strip()
+        if req.mt5_terminal_path.strip():
+            cfg.mt5_terminal_path = req.mt5_terminal_path.strip()
+
+        _persist_env(
+            resolved_env_path,
+            {
+                "MT5_ENABLED": "true" if cfg.mt5_enabled else "false",
+                "MT5_ALLOW_LIVE_TRADING": "true" if cfg.mt5_allow_live_trading else "false",
+                "MT5_LOT_SIZE": str(cfg.mt5_lot_size),
+                "MT5_SYMBOLS": cfg.mt5_symbols,
+                "MT5_TIMEFRAME": cfg.mt5_timeframe,
+                "MT5_ORDER_MODE": cfg.mt5_order_mode,
+                "MT5_LOGIN": str(cfg.mt5_login),
+                "MT5_SERVER": cfg.mt5_server,
+                "MT5_TERMINAL_PATH": cfg.mt5_terminal_path,
+            },
+        )
+        if cfg.mt5_enabled:
+            if mt5 is None and is_mt5_available():
+                mt5 = MT5Trader(cfg)
+                app.state.mt5_trader = mt5
+            if mt5 is None:
+                return {
+                    "connected": False,
+                    "mt5_supported": False,
+                    "message": "Settings saved. Cloud Linux servers cannot open MT5 directly — run start_mt5_autotrade.bat on your Windows PC alongside MetaTrader 5.",
+                }
+            try:
+                conn = mt5.connect()
+                app.state.last_mt5_info = conn
+                app.state.last_mt5_error = None
+                avail = list((conn.get("available_symbols") or {}).keys())
+                missing = conn.get("missing_symbols") or []
+                msg = f"MT5 Connected ({conn.get('trade_mode', 'demo').upper()} | Active: {', '.join(avail) or 'none'})"
+                if missing:
+                    msg += f" | Missing on broker (skipped): {', '.join(missing)}"
+                return {"connected": True, "mt5_supported": True, "message": msg, **conn}
+            except MT5Error as exc:
+                app.state.last_mt5_error = str(exc)
+                raise HTTPException(status_code=400, detail=f"Saved to .env, but MT5 connect failed: {exc}") from exc
+        return {"connected": False, "mt5_supported": mt5 is not None or is_mt5_available(), "message": "MT5 auto-trading disabled."}
 
     return app
