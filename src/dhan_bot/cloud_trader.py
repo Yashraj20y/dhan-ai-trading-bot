@@ -1,7 +1,9 @@
 """24/7 Cloud/Mobile Auto-Trading clients (MetaApi MT5 Cloud & OANDA v20 REST API)."""
 
+import asyncio
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -116,7 +118,7 @@ class CloudTrader:
     def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
         self._owns_http = http is None
-        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
+        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(55.0, connect=15.0))
         self._executed_keys: set[tuple[str, str, str, float]] = set()
         self._symbol_map: dict[str, str] = {}
         self.audit_file: Path = settings.data_dir / "cloud_trades.jsonl"
@@ -193,6 +195,83 @@ class CloudTrader:
             return await self._verify_oanda()
         return await self._verify_metaapi()
 
+    @staticmethod
+    def _match_account(
+        listed: Any,
+        login_clean: str,
+        server_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(listed, list):
+            return None
+        srv_low = server_name.lower() if server_name else None
+        for item in listed:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("login") or "").strip() != login_clean:
+                continue
+            item_srv = str(item.get("server") or "").strip().lower()
+            if srv_low is None or item_srv == srv_low:
+                return item
+        return None
+
+    async def _lookup_account(
+        self,
+        headers: dict[str, str],
+        login_clean: str,
+        server_name: str | None = None,
+        *,
+        strict: bool = False,
+    ) -> tuple[list[Any], dict[str, Any] | None]:
+        list_resp = await self._req(
+            "GET",
+            f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
+            "MetaApi account check",
+            headers=headers,
+            params={"query": login_clean},
+        )
+        if list_resp.status_code >= 400:
+            if strict:
+                raise CloudTraderError(f"MetaApi token check failed ({list_resp.status_code}): {_metaapi_err_text(list_resp)}")
+            return [], None
+        listed_json = self._safe_json(list_resp, [])
+        listed = listed_json if isinstance(listed_json, list) else []
+        return listed, self._match_account(listed, login_clean, server_name)
+
+    async def _create_account_resilient(
+        self,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+        login_clean: str,
+    ) -> tuple[httpx.Response | None, dict[str, Any] | None]:
+        tx_id = uuid.uuid4().hex
+        req_headers = {**headers, "transaction-id": tx_id}
+        last_timeout: CloudTraderError | None = None
+        for attempt in range(2):
+            try:
+                resp = await self._req(
+                    "POST",
+                    f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
+                    "MetaApi MT5 auto-connect",
+                    headers=req_headers,
+                    json=payload,
+                    timeout=60.0,
+                )
+                return resp, None
+            except CloudTraderError as exc:
+                if "timed out" not in str(exc).lower():
+                    raise
+                last_timeout = exc
+                _, recovered = await self._lookup_account(headers, login_clean, str(payload.get("server") or ""))
+                if not recovered:
+                    _, recovered = await self._lookup_account(headers, login_clean, None)
+                if recovered and (recovered.get("_id") or recovered.get("id")):
+                    return None, recovered
+                if attempt == 0:
+                    await asyncio.sleep(0.5)
+        if last_timeout is not None:
+            raise last_timeout
+        return None, None
+
     async def provision_metaapi_account(
         self,
         login: str,
@@ -208,34 +287,17 @@ class CloudTrader:
                 "MetaApi Auth Token missing. Paste your 1-time token from app.metaapi.cloud/token (or set METAAPI_TOKEN on Render)."
             )
         login_clean = login.strip()
-        server_clean = server.strip()
+        server_clean = re.sub(r"(?i)metaquotex", "MetaQuotes", server.strip())
+        if server_clean.lower() == "metaquotes-demo":
+            server_clean = "MetaQuotes-Demo"
+        elif server_clean.lower() == "metaquotes-data":
+            server_clean = "MetaQuotes-Data"
         region_clean = region.strip().lower()
         if not login_clean or not password or not server_clean:
             raise CloudTraderError("Please enter MT5 Login ID, Password, and Broker Server name.")
 
         headers = {"auth-token": token, "Accept": "application/json", "Content-Type": "application/json"}
-        list_resp = await self._req(
-            "GET",
-            f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
-            "MetaApi account check",
-            headers=headers,
-            params={"query": login_clean},
-        )
-        if list_resp.status_code >= 400:
-            raise CloudTraderError(f"MetaApi token check failed ({list_resp.status_code}): {_metaapi_err_text(list_resp)}")
-
-        listed_json = self._safe_json(list_resp, [])
-        listed = listed_json if isinstance(listed_json, list) else []
-        srv_low = server_clean.lower()
-        matched_acct: dict[str, Any] | None = next(
-            (
-                item
-                for item in listed
-                if str(item.get("login") or "").strip() == login_clean
-                and str(item.get("server") or "").strip().lower() == srv_low
-            ),
-            None,
-        )
+        listed, matched_acct = await self._lookup_account(headers, login_clean, server_clean, strict=True)
 
         account_id = str((matched_acct or {}).get("_id") or (matched_acct or {}).get("id") or "").strip()
         if not account_id:
@@ -251,35 +313,67 @@ class CloudTrader:
             }
             if region_clean:
                 payload["region"] = region_clean
-            create_resp = await self._req(
-                "POST",
-                f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
-                "MetaApi MT5 auto-connect",
-                headers={**headers, "transaction-id": uuid.uuid4().hex},
-                json=payload,
-            )
-            if create_resp.status_code >= 400:
-                raise CloudTraderError(
-                    f"MetaApi MT5 auto-connect failed ({create_resp.status_code}): {_metaapi_err_text(create_resp)}"
-                )
-            created = self._safe_json(create_resp, {})
-            if isinstance(created, dict):
-                account_id = str(created.get("id") or created.get("_id") or "").strip()
+            create_resp, recovered_acct = await self._create_account_resilient(headers, payload, login_clean)
+            if recovered_acct:
+                matched_acct = recovered_acct
+                account_id = str(recovered_acct.get("_id") or recovered_acct.get("id") or "").strip()
+            if not account_id and create_resp is not None and create_resp.status_code >= 400:
+                err_txt = _metaapi_err_text(create_resp)
+                retried = False
+                m_sug = re.search(r"Suggested server names:\s*([^.\n]+)", err_txt, flags=re.IGNORECASE)
+                if m_sug:
+                    suggested = m_sug.group(1).split(",")[0].strip()
+                    if suggested and suggested.lower() != server_clean.lower():
+                        server_clean = suggested
+                        matched_sug = self._match_account(listed, login_clean, server_clean)
+                        if matched_sug:
+                            matched_acct = matched_sug
+                            account_id = str(matched_sug.get("_id") or matched_sug.get("id") or "").strip()
+                            retried = bool(account_id)
+                        if not account_id:
+                            payload["server"] = server_clean
+                            create_resp, recovered_acct = await self._create_account_resilient(headers, payload, login_clean)
+                            if recovered_acct:
+                                matched_acct = recovered_acct
+                                account_id = str(recovered_acct.get("_id") or recovered_acct.get("id") or "").strip()
+                            retried = True
+                if not account_id and create_resp is not None and (not retried or create_resp.status_code >= 400) and ".dat file" in err_txt.lower():
+                    prof_resp = await self._req(
+                        "GET",
+                        f"{METAAPI_PROVISIONING_BASE}/users/current/provisioning-profiles",
+                        "MetaApi provisioning profiles",
+                        headers=headers,
+                    )
+                    prof_list = self._safe_json(prof_resp, []) if prof_resp.status_code < 400 else []
+                    if isinstance(prof_list, list):
+                        prof = next(
+                            (
+                                p
+                                for p in prof_list
+                                if str(p.get("name") or "").strip().lower() in (server_clean.lower(), server_clean.split("-", 1)[0].lower())
+                                and int(p.get("version") or 5) == 5
+                            ),
+                            None,
+                        )
+                        if prof and (prof.get("_id") or prof.get("id")):
+                            payload["provisioningProfileId"] = str(prof.get("_id") or prof.get("id"))
+                            create_resp, recovered_acct = await self._create_account_resilient(headers, payload, login_clean)
+                            if recovered_acct:
+                                matched_acct = recovered_acct
+                                account_id = str(recovered_acct.get("_id") or recovered_acct.get("id") or "").strip()
+                if not account_id and create_resp is not None and create_resp.status_code >= 400:
+                    raise CloudTraderError(
+                        f"MetaApi MT5 auto-connect failed ({create_resp.status_code}): {_metaapi_err_text(create_resp)}"
+                    )
+            if not account_id and create_resp is not None:
+                created = self._safe_json(create_resp, {})
+                if isinstance(created, dict):
+                    account_id = str(created.get("id") or created.get("_id") or "").strip()
             if not account_id:
-                recheck = await self._req(
-                    "GET",
-                    f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
-                    "MetaApi account lookup",
-                    headers=headers,
-                    params={"query": login_clean},
-                )
-                recheck_json = self._safe_json(recheck, []) if recheck.status_code < 400 else []
-                if isinstance(recheck_json, list):
-                    for item in recheck_json:
-                        if str(item.get("login") or "").strip() == login_clean:
-                            account_id = str(item.get("_id") or item.get("id") or "").strip()
-                            matched_acct = item
-                            break
+                _, recovered = await self._lookup_account(headers, login_clean, None)
+                if recovered:
+                    matched_acct = recovered
+                    account_id = str(recovered.get("_id") or recovered.get("id") or "").strip()
             if not account_id:
                 raise CloudTraderError("MetaApi accepted request but Account ID is not ready yet. Try again in 10 seconds.")
 
@@ -314,6 +408,7 @@ class CloudTrader:
                 "provisioned": True,
                 "metaapi_account_id": account_id,
                 "metaapi_region": resolved_region,
+                "mt5_server": server_clean,
                 "state": state,
                 "connection_status": conn_status or "CONNECTED",
             }
@@ -326,11 +421,12 @@ class CloudTrader:
                 "provider": "metaapi",
                 "metaapi_account_id": account_id,
                 "metaapi_region": resolved_region,
+                "mt5_server": server_clean,
                 "state": state,
                 "connection_status": conn_status,
                 "message": (
-                    f"MT5 Login #{login_clean} ({server_clean}) linked cleanly! "
-                    "MetaApi cloud terminal is starting up (20-30s) — click Save & Connect again shortly to verify balance."
+                    f"MT5 Login #{login_clean} ({server_clean}) linked! "
+                    "Starting real broker terminal — auto-verifying connection every 3s..."
                 ),
             }
 

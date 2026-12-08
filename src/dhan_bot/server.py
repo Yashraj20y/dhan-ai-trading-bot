@@ -894,7 +894,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v28",
+            "build": "live-chart-sync-v29",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1443,6 +1443,8 @@ def create_app(
             try:
                 conn = await cloud.verify_connection()
                 app.state.last_cloud_info = conn
+                app.state.last_cloud_error = None
+                info["last_error"] = None
                 info.update(conn)
             except CloudTraderError as exc:
                 info["last_error"] = str(exc)

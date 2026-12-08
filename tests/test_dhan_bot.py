@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v28"
+        assert health["build"] == "live-chart-sync-v29"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2269,6 +2269,87 @@ async def test_gold_prefers_realtime_okx_swap_anchored_to_swissquote_spot() -> N
         assert tick is not None and tick.close == pytest.approx(3781.90, abs=0.01)
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_auto_corrects_suggested_server_name_typo(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    created: list[dict] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/users/current/accounts") and request.method == "POST":
+            body = _json.loads(request.content.decode("utf-8"))
+            created.append(body)
+            if body["server"] == "SomeTypo-Demo":
+                return httpx.Response(
+                    400,
+                    json={"message": ".dat file for server SomeTypo-Demo not found. Suggested server names: ExactBroker-Demo, ExactBroker-Live."},
+                )
+            return httpx.Response(201, json={"id": "acct-999", "state": "DEPLOYED"})
+        if "users/current/accounts/acct-999" in url:
+            return httpx.Response(200, json={"_id": "acct-999", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "CONNECTED"})
+        if "users/current/accounts" in url and request.method == "GET":
+            return httpx.Response(200, json=[])
+        if url.endswith("/account-information"):
+            return httpx.Response(200, json={"login": 50123456, "balance": 1000.0, "currency": "USD", "tradeAllowed": True, "type": "ACCOUNT_TRADE_MODE_DEMO"})
+        if url.endswith("/symbols"):
+            return httpx.Response(200, json=["XAUUSD"])
+        return httpx.Response(404)
+
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False, metaapi_token="tok-123")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        res1 = await trader.provision_metaapi_account("50123456", "pw", "Metaquotex-demo")
+        assert res1["mt5_server"] == "MetaQuotes-Demo"
+
+        res2 = await trader.provision_metaapi_account("50123456", "pw", "SomeTypo-Demo")
+        assert res2["connected"] is True
+        assert res2["mt5_server"] == "ExactBroker-Demo"
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_metaapi_post_timeout_recovers_created_account(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    state = {"get_count": 0, "post_count": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/users/current/accounts") and request.method == "POST":
+            state["post_count"] += 1
+            raise httpx.ReadTimeout("slow MetaApi create", request=request)
+        if "users/current/accounts/acct-timeout-ok" in url:
+            return httpx.Response(200, json={"_id": "acct-timeout-ok", "region": "new-york", "state": "DEPLOYED", "connectionStatus": "CONNECTED"})
+        if "users/current/accounts" in url and request.method == "GET":
+            state["get_count"] += 1
+            if state["get_count"] == 1:
+                return httpx.Response(200, json=[])
+            return httpx.Response(200, json=[{"_id": "acct-timeout-ok", "login": "50999888", "server": "MetaQuotes-Demo"}])
+        if url.endswith("/account-information"):
+            return httpx.Response(200, json={"login": 50999888, "balance": 2500.0, "currency": "USD", "tradeAllowed": True, "type": "ACCOUNT_TRADE_MODE_DEMO"})
+        if url.endswith("/symbols"):
+            return httpx.Response(200, json=["XAUUSD"])
+        return httpx.Response(404)
+
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False, metaapi_token="tok-timeout")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        res = await trader.provision_metaapi_account("50999888", "pw", "MetaQuotes-Demo")
+        assert res["connected"] is True
+        assert res["metaapi_account_id"] == "acct-timeout-ok"
+        assert state["post_count"] == 1
+        assert state["get_count"] >= 2
+    finally:
+        await trader.close()
 
 
 
