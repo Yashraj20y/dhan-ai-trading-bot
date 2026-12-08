@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v26"
+        assert health["build"] == "live-chart-sync-v27"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1828,7 +1828,7 @@ async def test_metaapi_auto_provision_from_mt5_login_and_password(tmp_path: Path
 
     async def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
-        if "mt-provisioning-api-v1.agiliumtrade.ai/users/current/accounts" in url:
+        if "mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai/users/current/accounts" in url:
             assert request.headers.get("auth-token") == "meta-tok-xyz"
             if url.endswith("/deploy") and request.method == "POST":
                 aid = url.split("/")[-2]
@@ -2232,6 +2232,39 @@ async def test_metaapi_timeout_or_html_error_returns_clean_json_400(tmp_path: Pa
             assert cfg.metaapi_token == "tok-withspaces"
     finally:
         await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_gold_prefers_realtime_okx_swap_anchored_to_swissquote_spot() -> None:
+    import time as _time
+    import httpx
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    now_ts = int(_time.time())
+    cur_m = now_ts - (now_ts % 60)
+    okx_rows = [
+        [str((cur_m - i * 60) * 1000), f"{3784.0 + i * 0.05:.2f}", f"{3784.4 + i * 0.05:.2f}", f"{3783.7 + i * 0.05:.2f}", f"{3784.2 + i * 0.05:.2f}", "100", "0.1", "378", "0"]
+        for i in range(70)
+    ]
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "okx.com/api/v5/market/candles" in url:
+            return httpx.Response(200, json={"code": "0", "data": okx_rows})
+        if "swissquote.com" in url:
+            return httpx.Response(200, json=[{"spreadProfilePrices": [{"spreadProfile": "standard", "bid": 3781.80, "ask": 3782.00}]}])
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    feed = PublicNSEFeed(http=client)
+    try:
+        bars = await feed.fetch_candles("GC=F", "1m")
+        assert len(bars) == 70
+        assert bars[-1].ts == cur_m
+        assert bars[-1].close == pytest.approx(3781.90, abs=0.01)
+        assert abs(bars[-1].open - bars[-2].close) < 0.05
+    finally:
+        await client.aclose()
 
 
 

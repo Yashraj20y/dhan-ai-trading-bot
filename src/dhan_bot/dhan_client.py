@@ -77,6 +77,9 @@ _SWISSQUOTE_PAIR_MAP: dict[str, tuple[str, int]] = {
     "USDCHF=X": ("USD/CHF", 5),
 }
 
+_OKX_BAR_MAP = {"1m": "1m", "5m": "5m", "15m": "15m", "1h": "1H"}
+_BYBIT_INTERVAL_MAP = {"1m": "1", "5m": "5", "15m": "15", "1h": "60"}
+
 _KRAKEN_FX_MAP: dict[str, str] = {
     "EURUSD=X": "EURUSD",
     "GBPUSD=X": "GBPUSD",
@@ -245,7 +248,7 @@ class PublicNSEFeed:
         self._last_good_candles: dict[tuple[str, str], list[Candle]] = {}
         self._spot_cache: dict[str, tuple[float, float]] = {}
         self._spot_bars: dict[tuple[str, str], Candle] = {}
-        self._basis_cache: dict[str, tuple[int, float]] = {}
+        self._basis_cache: dict[tuple[str, str], tuple[int, float]] = {}
 
     async def _fetch_swissquote_mid(self, yahoo_symbol: str) -> float | None:
         """Fetch live institutional Spot bid/ask mid price for Gold, Silver, and major Forex pairs."""
@@ -564,6 +567,63 @@ class PublicNSEFeed:
             for r in rows
         ]
 
+    async def _fetch_realtime_gold_ohlc(self, timeframe: str) -> list[Candle]:
+        """Fetch real-time, non-delayed XAU/USD candles from OKX XAU-USDT-SWAP (fallback Bybit XAUUSDT)."""
+        step = _TIMEFRAME_SECONDS.get(timeframe, 300)
+        cur_bucket = int(time.time()) - (int(time.time()) % step)
+
+        okx_bar = _OKX_BAR_MAP.get(timeframe, "5m")
+        try:
+            r = await self._http.get(
+                f"https://www.okx.com/api/v5/market/candles?instId=XAU-USDT-SWAP&bar={okx_bar}&limit=150",
+                timeout=6.0,
+            )
+            if r.status_code < 400:
+                rows = (r.json() or {}).get("data") or []
+                if isinstance(rows, list) and len(rows) >= 55:
+                    bars = [
+                        Candle(
+                            ts=int(int(row[0]) / 1000),
+                            open=float(row[1]),
+                            high=float(row[2]),
+                            low=float(row[3]),
+                            close=float(row[4]),
+                            volume=float(row[5]) if len(row) > 5 else 0.0,
+                        )
+                        for row in reversed(rows)
+                    ]
+                    if bars[-1].ts >= cur_bucket - step * 4:
+                        return bars[-150:]
+        except Exception:
+            pass
+
+        by_int = _BYBIT_INTERVAL_MAP.get(timeframe, "5")
+        try:
+            r = await self._http.get(
+                f"https://api.bybit.com/v5/market/kline?category=linear&symbol=XAUUSDT&interval={by_int}&limit=150",
+                timeout=6.0,
+            )
+            if r.status_code < 400:
+                rows = ((r.json() or {}).get("result") or {}).get("list") or []
+                if isinstance(rows, list) and len(rows) >= 55:
+                    bars = [
+                        Candle(
+                            ts=int(int(row[0]) / 1000),
+                            open=float(row[1]),
+                            high=float(row[2]),
+                            low=float(row[3]),
+                            close=float(row[4]),
+                            volume=float(row[5]) if len(row) > 5 else 0.0,
+                        )
+                        for row in reversed(rows)
+                    ]
+                    if bars[-1].ts >= cur_bucket - step * 4:
+                        return bars[-150:]
+        except Exception:
+            pass
+
+        raise DhanAPIError("Real-time Gold OHLC feed unavailable")
+
     async def _fetch_kraken_ohlc(self, pair: str, timeframe: str) -> list[Candle]:
         """Fetch real 5-decimal intraday OHLC candles for major FX pairs (no flat Yahoo staircase bars)."""
         interval = _KRAKEN_INTERVAL_MAP.get(timeframe, 5)
@@ -697,16 +757,18 @@ class PublicNSEFeed:
         timeframe: str,
         spot_mid: float,
         allow_basis_cache: bool = True,
+        basis_source: str = "default",
     ) -> list[Candle]:
         """Align futures basis stably without shifting spot history on ticks, and update the forming live candle."""
         entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
         prec = entry[1] if entry else 2
         ckey = (yahoo_symbol, timeframe)
+        bkey = (yahoo_symbol, basis_source)
         step = _TIMEFRAME_SECONDS.get(timeframe, 300)
         now_ts = int(time.time())
         cur_bucket = now_ts - (now_ts % step)
 
-        # Lock exchange basis stably per symbol so historical bars never wiggle on ticks, while bridging any >4-pip spread gap
+        # Lock exchange basis stably per symbol & feed so historical bars never wiggle on ticks, while bridging any >4-pip spread gap
         needs_basis = yahoo_symbol in ("GC=F", "SI=F")
         if not needs_basis and candles:
             ref_chk = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
@@ -715,7 +777,7 @@ class PublicNSEFeed:
 
         if needs_basis and candles:
             ref_bar = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
-            cached_b = self._basis_cache.get(yahoo_symbol) if allow_basis_cache else None
+            cached_b = self._basis_cache.get(bkey) if allow_basis_cache else None
             basis_val: float | None = None
             if cached_b and (ref_bar.ts - cached_b[0]) < 3600:
                 est_spot = ref_bar.close + cached_b[1]
@@ -724,7 +786,7 @@ class PublicNSEFeed:
             if basis_val is None and ref_bar.close > 0 and abs(spot_mid - ref_bar.close) < ref_bar.close * 0.08:
                 basis_val = round(spot_mid - ref_bar.close, prec)
                 if allow_basis_cache:
-                    self._basis_cache[yahoo_symbol] = (ref_bar.ts, basis_val)
+                    self._basis_cache[bkey] = (ref_bar.ts, basis_val)
             if basis_val and abs(basis_val) >= (0.05 if prec <= 2 else (10.0 ** -prec)):
                 aligned = [
                     Candle(
@@ -841,12 +903,22 @@ class PublicNSEFeed:
 
             candles: list[Candle] | None = None
             used_paxg_fallback = False
+            basis_source = "yahoo"
+            if yahoo_symbol == "GC=F":
+                try:
+                    rt_gold = await self._fetch_realtime_gold_ohlc(timeframe)
+                    if len(rt_gold) >= 55:
+                        candles = rt_gold
+                        basis_source = "okx_gold"
+                except Exception:
+                    candles = None
             kraken_pair = _KRAKEN_FX_MAP.get(yahoo_symbol)
-            if kraken_pair:
+            if candles is None and kraken_pair:
                 try:
                     k_bars = await self._fetch_kraken_ohlc(kraken_pair, timeframe)
                     if len(k_bars) >= 55:
                         candles = k_bars
+                        basis_source = "kraken"
                 except Exception:
                     candles = None
 
@@ -867,7 +939,7 @@ class PublicNSEFeed:
                             raise
 
             # Backfill missing earlier or delayed COMEX GC=F bars using continuous spot-gold PAXGUSDT candles
-            if yahoo_symbol == "GC=F" and candles:
+            if yahoo_symbol == "GC=F" and candles and basis_source != "okx_gold":
                 step = _TIMEFRAME_SECONDS.get(timeframe, 300)
                 cur_bucket = int(time.time()) - (int(time.time()) % step)
                 if len(candles) < 53 or candles[-1].ts < cur_bucket - step:
@@ -914,6 +986,7 @@ class PublicNSEFeed:
                         timeframe,
                         spot_mid,
                         allow_basis_cache=not used_paxg_fallback,
+                        basis_source=basis_source,
                     )
             self._cache[ckey] = (time.time(), candles)
             return candles
@@ -978,6 +1051,15 @@ class PublicNSEFeed:
                     last_scan = scan_bars[-1]
                     if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
                         prev_spot = last_scan
+                    elif last_scan.ts == cur_bucket and prev_spot is not None and abs(last_scan.open - prev_spot.open) < max(tick_bar.close * 0.003, 1e-6):
+                        prev_spot = Candle(
+                            ts=prev_spot.ts,
+                            open=last_scan.open,
+                            high=max(last_scan.high, prev_spot.high, last_scan.open),
+                            low=min(last_scan.low, prev_spot.low, last_scan.open),
+                            close=prev_spot.close,
+                            volume=max(last_scan.volume, prev_spot.volume),
+                        )
                     elif last_scan.ts < cur_bucket:
                         fallback_open = last_scan.close
                 bar = self._merge_spot_tick(prev_spot, fallback_open, spot_mid, timeframe, now_ts=now_ts)
@@ -1002,6 +1084,15 @@ class PublicNSEFeed:
                     last_scan = scan_bars[-1]
                     if last_scan.ts == cur_bucket and (prev_spot is None or prev_spot.ts != cur_bucket):
                         prev_spot = last_scan
+                    elif last_scan.ts == cur_bucket and prev_spot is not None and abs(last_scan.open - prev_spot.open) < max(tick_bar.close * 0.003, 1e-6):
+                        prev_spot = Candle(
+                            ts=prev_spot.ts,
+                            open=last_scan.open,
+                            high=max(last_scan.high, prev_spot.high, last_scan.open),
+                            low=min(last_scan.low, prev_spot.low, last_scan.open),
+                            close=prev_spot.close,
+                            volume=max(last_scan.volume, prev_spot.volume),
+                        )
                     elif last_scan.ts < cur_bucket:
                         fallback_open = last_scan.close
                 if prev_spot is not None and prev_spot.ts == cur_bucket:

@@ -30,7 +30,7 @@ _OANDA_PRECISION: dict[str, int] = {
 }
 
 
-METAAPI_PROVISIONING_BASE = "https://mt-provisioning-api-v1.agiliumtrade.ai"
+METAAPI_PROVISIONING_BASE = "https://mt-provisioning-api-v1.agiliumtrade.agiliumtrade.ai"
 
 
 class CloudTraderError(Exception):
@@ -135,7 +135,8 @@ class CloudTrader:
         except httpx.TimeoutException as exc:
             raise CloudTraderError(f"{action_label} timed out — MetaApi server was slow. Try Save & Connect again.") from exc
         except httpx.HTTPError as exc:
-            raise CloudTraderError(f"{action_label} network error: {exc}") from exc
+            msg = str(exc).strip() or type(exc).__name__
+            raise CloudTraderError(f"{action_label} network error ({msg})") from exc
 
     @staticmethod
     def _safe_json(resp: httpx.Response, default: Any = None) -> Any:

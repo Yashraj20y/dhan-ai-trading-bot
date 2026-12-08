@@ -224,7 +224,8 @@
       <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (saved in phone browser)" oninput="autoEnableCloud()" />
       <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
       <div id="metaapiTokenRow" style="grid-column:1 / -1;">
-        <input id="metaapiToken" type="password" placeholder="MetaApi Auth Token from app.metaapi.cloud/token (saved in phone + Render)" oninput="autoEnableCloud()" style="width:100%;" />
+        <div class="muted" id="metaapiTokenLabel" style="margin-bottom:4px;font-size:11px;">MetaApi Auth Token (required once — get free token at <strong>app.metaapi.cloud/token</strong>):</div>
+        <input id="metaapiToken" type="password" placeholder="Paste MetaApi Auth Token here (saved in phone browser + Render)" oninput="autoEnableCloud()" style="width:100%;" />
       </div>
       <input id="metaapiAccountId" type="hidden" value="" />
       <input id="metaapiRegion" type="hidden" value="" />
@@ -515,10 +516,11 @@ async function refreshCloudStatus() {
     if (d.metaapi_region !== undefined && d.metaapi_region) {
       document.getElementById("metaapiRegion").value = d.metaapi_region;
     }
+    document.getElementById("metaapiTokenRow").style.display = "block";
     if (d.metaapi_token_configured) {
-      document.getElementById("metaapiTokenRow").style.display = "none";
+      document.getElementById("metaapiToken").placeholder = "MetaApi Token Already Saved on Server (paste new token here to update)";
     } else {
-      document.getElementById("metaapiTokenRow").style.display = "block";
+      document.getElementById("metaapiToken").placeholder = "Paste MetaApi Auth Token from app.metaapi.cloud/token";
     }
     if (d.oanda_token_configured) {
       document.getElementById("oandaToken").placeholder = "OANDA Token Already Saved (leave blank to keep)";
@@ -857,7 +859,7 @@ function renderStatus(data) {
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
     ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v26";
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`) + " | v27";
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {
@@ -1154,7 +1156,7 @@ function startLiveChartStream(sig, precision) {
   }
 
   pollLiveCandle(true);
-  liveTickTimer = setInterval(pollLiveCandle, 1200);
+  liveTickTimer = setInterval(pollLiveCandle, 1000);
 }
 
 function fitChart() {
@@ -1313,19 +1315,43 @@ function renderDeepAI() {
 
     const chartKey = `${s.symbol}|${s.timeframe}`;
     const isSameChart = (chartKey === lastChartKey);
-    const prevLogicalRange = isSameChart ? tvChart.timeScale().getVisibleLogicalRange() : null;
+    const prevSeriesTime = lastSeriesTime;
+    const prevByTime = activeHoverMeta.byTime || {};
+    const prevTimeRange = isSameChart ? tvChart.timeScale().getVisibleRange() : null;
     const prevScrollPos = isSameChart ? tvChart.timeScale().scrollPosition() : 0;
-    lastSeriesTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
+    const newLastTime = tvCandles.length ? tvCandles[tvCandles.length - 1].time : 0;
+    lastSeriesTime = newLastTime;
     const prevEma9 = tvEma9.length >= 2 ? tvEma9[tvEma9.length - 2].value : (tvEma9.length ? tvEma9[0].value : null);
     const prevEma21 = tvEma21.length >= 2 ? tvEma21[tvEma21.length - 2].value : (tvEma21.length ? tvEma21[0].value : null);
     const lastEma9 = tvEma9.length ? tvEma9[tvEma9.length - 1].value : null;
     const lastEma21 = tvEma21.length ? tvEma21[tvEma21.length - 1].value : null;
     activeHoverMeta = { sym: s.symbol, pfx, byTime, prevEma9, prevEma21, lastEma9, lastEma21 };
 
-    tvCandleSeries.setData(tvCandles);
-    tvEma9Series.setData(tvEma9);
-    tvEma21Series.setData(tvEma21);
-    if (!isSameChart) lastPriceLinesKey = "";
+    let closedBarsChanged = !isSameChart || prevSeriesTime <= 0 || newLastTime < prevSeriesTime || (newLastTime - prevSeriesTime) > stepSec * 2;
+    if (!closedBarsChanged && tvCandles.length >= 2) {
+      const prevBar = tvCandles[tvCandles.length - 2];
+      const oldPrev = prevByTime[prevBar.time];
+      if (!oldPrev || oldPrev.open !== prevBar.open || oldPrev.high !== prevBar.high || oldPrev.low !== prevBar.low || oldPrev.close !== prevBar.close) {
+        closedBarsChanged = true;
+      }
+    }
+
+    if (!closedBarsChanged) {
+      for (const bar of tvCandles) {
+        if (bar.time >= prevSeriesTime) tvCandleSeries.update(bar);
+      }
+      for (const p of tvEma9) {
+        if (p.time >= prevSeriesTime) tvEma9Series.update(p);
+      }
+      for (const p of tvEma21) {
+        if (p.time >= prevSeriesTime) tvEma21Series.update(p);
+      }
+    } else {
+      tvCandleSeries.setData(tvCandles);
+      tvEma9Series.setData(tvEma9);
+      tvEma21Series.setData(tvEma21);
+      if (!isSameChart) lastPriceLinesKey = "";
+    }
 
     const linesKey = `${chartKey}|${s.action}|${s.stop_loss}|${s.entry_price}|${s.target_1}|${s.target_2}|${s.target_3}|${s.support_level}|${s.resistance_level}`;
     if (linesKey !== lastPriceLinesKey) {
@@ -1354,11 +1380,11 @@ function renderDeepAI() {
       lastRenderedMaxTs = lastSeriesTime;
       const boxW = tvContainer.clientWidth || 640;
       const isCompact = boxW < 480;
-      const spacing = isCompact ? 10 : 9;
-      const rOff = isCompact ? 4 : 8;
-      const showBars = isCompact ? Math.max(22, Math.floor(Math.max(220, boxW - 68) / spacing)) : 50;
+      const spacing = isCompact ? 11 : 10;
+      const rOff = isCompact ? 4 : 7;
+      const showBars = isCompact ? Math.max(20, Math.floor(Math.max(200, boxW - 68) / spacing)) : 46;
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: rOff, barSpacing: spacing },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: rOff, barSpacing: spacing, minBarSpacing: 5 },
       });
       const total = tvCandles.length;
       if (total > showBars) {
@@ -1370,11 +1396,11 @@ function renderDeepAI() {
       lastRenderedMaxTs = lastSeriesTime;
       if (prevScrollPos <= 3) {
         tvChart.timeScale().scrollToRealTime();
-      } else if (prevLogicalRange) {
-        tvChart.timeScale().setVisibleLogicalRange(prevLogicalRange);
+      } else if (prevTimeRange) {
+        tvChart.timeScale().setVisibleRange(prevTimeRange);
       }
-    } else if (prevScrollPos > 3 && prevLogicalRange) {
-      tvChart.timeScale().setVisibleLogicalRange(prevLogicalRange);
+    } else if (closedBarsChanged && prevScrollPos > 3 && prevTimeRange) {
+      tvChart.timeScale().setVisibleRange(prevTimeRange);
     }
     startLiveChartStream(s, prec);
   } else {
