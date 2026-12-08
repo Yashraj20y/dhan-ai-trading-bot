@@ -116,11 +116,33 @@ class CloudTrader:
     def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
         self.settings = settings
         self._owns_http = http is None
-        self._http = http or httpx.AsyncClient(timeout=12.0)
+        self._http = http or httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=10.0))
         self._executed_keys: set[tuple[str, str, str, float]] = set()
         self._symbol_map: dict[str, str] = {}
         self.audit_file: Path = settings.data_dir / "cloud_trades.jsonl"
         self.last_error: str | None = None
+
+    @staticmethod
+    def _clean_token(raw: str) -> str:
+        tok = "".join((raw or "").split())
+        if tok.lower().startswith("bearer"):
+            tok = tok[6:]
+        return tok.strip()
+
+    async def _req(self, method: str, url: str, action_label: str, **kwargs: Any) -> httpx.Response:
+        try:
+            return await self._http.request(method, url, **kwargs)
+        except httpx.TimeoutException as exc:
+            raise CloudTraderError(f"{action_label} timed out — MetaApi server was slow. Try Save & Connect again.") from exc
+        except httpx.HTTPError as exc:
+            raise CloudTraderError(f"{action_label} network error: {exc}") from exc
+
+    @staticmethod
+    def _safe_json(resp: httpx.Response, default: Any = None) -> Any:
+        try:
+            return resp.json()
+        except Exception:
+            return default
 
     async def close(self) -> None:
         if self._owns_http:
@@ -144,7 +166,7 @@ class CloudTrader:
 
     def _metaapi_headers(self) -> dict[str, str]:
         return {
-            "auth-token": self.settings.metaapi_token.strip(),
+            "auth-token": self._clean_token(self.settings.metaapi_token),
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
@@ -178,7 +200,8 @@ class CloudTrader:
         region: str = "",
     ) -> dict[str, Any]:
         """Auto-link an MT5 Login ID + Password + Broker Server via MetaApi Provisioning API."""
-        token = self.settings.metaapi_token.strip()
+        token = self._clean_token(self.settings.metaapi_token)
+        self.settings.metaapi_token = token
         if not token:
             raise CloudTraderError(
                 "MetaApi Auth Token missing. Paste your 1-time token from app.metaapi.cloud/token (or set METAAPI_TOKEN on Render)."
@@ -190,15 +213,18 @@ class CloudTrader:
             raise CloudTraderError("Please enter MT5 Login ID, Password, and Broker Server name.")
 
         headers = {"auth-token": token, "Accept": "application/json", "Content-Type": "application/json"}
-        list_resp = await self._http.get(
+        list_resp = await self._req(
+            "GET",
             f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
+            "MetaApi account check",
             headers=headers,
             params={"query": login_clean},
         )
         if list_resp.status_code >= 400:
             raise CloudTraderError(f"MetaApi token check failed ({list_resp.status_code}): {_metaapi_err_text(list_resp)}")
 
-        listed = list_resp.json() if isinstance(list_resp.json(), list) else []
+        listed_json = self._safe_json(list_resp, [])
+        listed = listed_json if isinstance(listed_json, list) else []
         srv_low = server_clean.lower()
         matched_acct: dict[str, Any] | None = next(
             (
@@ -224,8 +250,10 @@ class CloudTrader:
             }
             if region_clean:
                 payload["region"] = region_clean
-            create_resp = await self._http.post(
+            create_resp = await self._req(
+                "POST",
                 f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
+                "MetaApi MT5 auto-connect",
                 headers={**headers, "transaction-id": uuid.uuid4().hex},
                 json=payload,
             )
@@ -233,20 +261,20 @@ class CloudTrader:
                 raise CloudTraderError(
                     f"MetaApi MT5 auto-connect failed ({create_resp.status_code}): {_metaapi_err_text(create_resp)}"
                 )
-            try:
-                created = create_resp.json()
-                if isinstance(created, dict):
-                    account_id = str(created.get("id") or created.get("_id") or "").strip()
-            except Exception:
-                account_id = ""
+            created = self._safe_json(create_resp, {})
+            if isinstance(created, dict):
+                account_id = str(created.get("id") or created.get("_id") or "").strip()
             if not account_id:
-                recheck = await self._http.get(
+                recheck = await self._req(
+                    "GET",
                     f"{METAAPI_PROVISIONING_BASE}/users/current/accounts",
+                    "MetaApi account lookup",
                     headers=headers,
                     params={"query": login_clean},
                 )
-                if recheck.status_code < 400 and isinstance(recheck.json(), list):
-                    for item in recheck.json():
+                recheck_json = self._safe_json(recheck, []) if recheck.status_code < 400 else []
+                if isinstance(recheck_json, list):
+                    for item in recheck_json:
                         if str(item.get("login") or "").strip() == login_clean:
                             account_id = str(item.get("_id") or item.get("id") or "").strip()
                             matched_acct = item
@@ -254,21 +282,25 @@ class CloudTrader:
             if not account_id:
                 raise CloudTraderError("MetaApi accepted request but Account ID is not ready yet. Try again in 10 seconds.")
 
-        detail_resp = await self._http.get(
+        detail_resp = await self._req(
+            "GET",
             f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}",
+            "MetaApi account details",
             headers=headers,
         )
-        acct_obj: dict[str, Any] = (
-            detail_resp.json()
-            if detail_resp.status_code < 400 and isinstance(detail_resp.json(), dict)
-            else (matched_acct or {})
-        )
+        detail_json = self._safe_json(detail_resp, {}) if detail_resp.status_code < 400 else {}
+        acct_obj: dict[str, Any] = detail_json if isinstance(detail_json, dict) and detail_json else (matched_acct or {})
         state = str(acct_obj.get("state") or "DEPLOYED").upper()
         conn_status = str(acct_obj.get("connectionStatus") or "DISCONNECTED").upper()
         resolved_region = str(acct_obj.get("region") or region_clean or self.settings.metaapi_region or "new-york").strip().lower()
 
         if state not in ("DEPLOYED", "DEPLOYING"):
-            await self._http.post(f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}/deploy", headers=headers)
+            await self._req(
+                "POST",
+                f"{METAAPI_PROVISIONING_BASE}/users/current/accounts/{account_id}/deploy",
+                "MetaApi deploy",
+                headers=headers,
+            )
             state = "DEPLOYING"
 
         self.settings.metaapi_account_id = account_id
@@ -304,17 +336,20 @@ class CloudTrader:
     async def _verify_metaapi(self) -> dict[str, Any]:
         base = self._metaapi_base()
         headers = self._metaapi_headers()
-        acct_resp = await self._http.get(f"{base}/account-information", headers=headers)
+        acct_resp = await self._req("GET", f"{base}/account-information", "MetaApi account check", headers=headers)
         if acct_resp.status_code >= 400:
             raise CloudTraderError(f"MetaApi account error ({acct_resp.status_code}): {_metaapi_err_text(acct_resp)}")
-        acct = acct_resp.json()
+        acct = self._safe_json(acct_resp)
+        if not isinstance(acct, dict):
+            raise CloudTraderError(f"MetaApi returned invalid account response ({acct_resp.status_code}).")
         trade_mode_raw = str(acct.get("type") or "ACCOUNT_TRADE_MODE_DEMO").upper()
         trade_mode = "real" if "REAL" in trade_mode_raw else "demo"
         if not bool(acct.get("tradeAllowed", True)):
             raise CloudTraderError("MetaApi connected, but trading is disabled on this MT5 account.")
 
-        sym_resp = await self._http.get(f"{base}/symbols", headers=headers)
-        broker_syms: list[str] = sym_resp.json() if sym_resp.status_code < 400 and isinstance(sym_resp.json(), list) else []
+        sym_resp = await self._req("GET", f"{base}/symbols", "MetaApi symbols lookup", headers=headers)
+        sym_json = self._safe_json(sym_resp, []) if sym_resp.status_code < 400 else []
+        broker_syms: list[str] = sym_json if isinstance(sym_json, list) else []
         requested = parse_mt5_symbols(self.settings.cloud_symbols)
         available: dict[str, str] = {}
         missing: list[str] = []
@@ -345,10 +380,11 @@ class CloudTrader:
     async def _verify_oanda(self) -> dict[str, Any]:
         base = self._oanda_base()
         headers = self._oanda_headers()
-        resp = await self._http.get(f"{base}/summary", headers=headers)
+        resp = await self._req("GET", f"{base}/summary", "OANDA verify", headers=headers)
         if resp.status_code >= 400:
             raise CloudTraderError(f"OANDA error ({resp.status_code}): {resp.text[:180]}")
-        acct = resp.json().get("account") or {}
+        acct_json = self._safe_json(resp, {})
+        acct = (acct_json.get("account") if isinstance(acct_json, dict) else None) or {}
         requested = parse_mt5_symbols(self.settings.cloud_symbols)
         available = {s: _OANDA_INSTRUMENT_MAP[s] for s in requested if s in _OANDA_INSTRUMENT_MAP}
         missing = [s for s in requested if s not in _OANDA_INSTRUMENT_MAP]

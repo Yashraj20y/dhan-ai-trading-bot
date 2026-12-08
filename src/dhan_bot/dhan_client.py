@@ -696,6 +696,7 @@ class PublicNSEFeed:
         yahoo_symbol: str,
         timeframe: str,
         spot_mid: float,
+        allow_basis_cache: bool = True,
     ) -> list[Candle]:
         """Align futures basis stably without shifting spot history on ticks, and update the forming live candle."""
         entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
@@ -714,15 +715,16 @@ class PublicNSEFeed:
 
         if needs_basis and candles:
             ref_bar = candles[-2] if (len(candles) >= 2 and candles[-1].ts >= cur_bucket) else candles[-1]
-            cached_b = self._basis_cache.get(yahoo_symbol)
+            cached_b = self._basis_cache.get(yahoo_symbol) if allow_basis_cache else None
             basis_val: float | None = None
             if cached_b and (ref_bar.ts - cached_b[0]) < 3600:
                 est_spot = ref_bar.close + cached_b[1]
-                if abs(spot_mid - est_spot) < max(spot_mid * 0.008, 15.0):
+                if abs(spot_mid - est_spot) < max(spot_mid * 0.0025, 0.0004):
                     basis_val = cached_b[1]
             if basis_val is None and ref_bar.close > 0 and abs(spot_mid - ref_bar.close) < ref_bar.close * 0.08:
                 basis_val = round(spot_mid - ref_bar.close, prec)
-                self._basis_cache[yahoo_symbol] = (ref_bar.ts, basis_val)
+                if allow_basis_cache:
+                    self._basis_cache[yahoo_symbol] = (ref_bar.ts, basis_val)
             if basis_val and abs(basis_val) >= (0.05 if prec <= 2 else (10.0 ** -prec)):
                 aligned = [
                     Candle(
@@ -741,13 +743,27 @@ class PublicNSEFeed:
             aligned = list(candles)
 
         existing_spot = self._spot_bars.get(ckey)
+        max_dev = max(spot_mid * 0.004, 0.002)
 
         if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
             prev_close = aligned[-2].close if len(aligned) >= 2 else last.open
             open_px = prev_close if (len(aligned) >= 2 and abs(last.open - prev_close) < max(spot_mid * 0.003, 1e-6)) else last.open
-            hi = max(last.high, open_px, spot_mid, existing_spot.high if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
-            lo = min(last.low, open_px, spot_mid, existing_spot.low if existing_spot and existing_spot.ts == cur_bucket else spot_mid)
+            anchor_hi = max(open_px, spot_mid)
+            anchor_lo = min(open_px, spot_mid)
+            cand_hi = [anchor_hi]
+            cand_lo = [anchor_lo]
+            if abs(last.high - anchor_hi) <= max_dev:
+                cand_hi.append(last.high)
+            if abs(last.low - anchor_lo) <= max_dev:
+                cand_lo.append(last.low)
+            if existing_spot and existing_spot.ts == cur_bucket:
+                if abs(existing_spot.high - anchor_hi) <= max_dev:
+                    cand_hi.append(existing_spot.high)
+                if abs(existing_spot.low - anchor_lo) <= max_dev:
+                    cand_lo.append(existing_spot.low)
+            hi = max(cand_hi)
+            lo = min(cand_lo)
             live_bar = Candle(
                 ts=cur_bucket,
                 open=round(open_px, prec),
@@ -824,6 +840,7 @@ class PublicNSEFeed:
                     pass
 
             candles: list[Candle] | None = None
+            used_paxg_fallback = False
             kraken_pair = _KRAKEN_FX_MAP.get(yahoo_symbol)
             if kraken_pair:
                 try:
@@ -840,6 +857,7 @@ class PublicNSEFeed:
                     if yahoo_symbol == "GC=F":
                         try:
                             candles = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                            used_paxg_fallback = bool(candles)
                         except Exception:
                             candles = None
                     if candles is None:
@@ -852,7 +870,7 @@ class PublicNSEFeed:
             if yahoo_symbol == "GC=F" and candles:
                 step = _TIMEFRAME_SECONDS.get(timeframe, 300)
                 cur_bucket = int(time.time()) - (int(time.time()) % step)
-                if len(candles) < 80 or candles[-1].ts < cur_bucket - step:
+                if len(candles) < 53 or candles[-1].ts < cur_bucket - step:
                     try:
                         paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
                         if paxg:
@@ -890,7 +908,13 @@ class PublicNSEFeed:
             if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
                 spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)
                 if spot_mid:
-                    candles = self._overlay_live_spot(candles, yahoo_symbol, timeframe, spot_mid)
+                    candles = self._overlay_live_spot(
+                        candles,
+                        yahoo_symbol,
+                        timeframe,
+                        spot_mid,
+                        allow_basis_cache=not used_paxg_fallback,
+                    )
             self._cache[ckey] = (time.time(), candles)
             return candles
 
@@ -960,6 +984,8 @@ class PublicNSEFeed:
                 self._spot_bars[ckey] = bar
                 self._live_cache[ckey] = (time.time(), bar)
                 return bar
+            # Never pollute Spot Gold/FX _spot_bars with unshifted raw COMEX futures ticks
+            return self._spot_bars.get(ckey)
 
         try:
             # Lightweight 1m 1-day pull updates regularMarketPrice & active candle across 1m/5m/15m/1h without downloading 1mo

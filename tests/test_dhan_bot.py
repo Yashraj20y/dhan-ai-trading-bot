@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v25"
+        assert health["build"] == "live-chart-sync-v26"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -2168,6 +2168,68 @@ async def test_cloud_sync_timeframe_and_trade_rejection_visibility(tmp_path: Pat
         reqs_before = len(state["requests"])
         dup_evs = await trader.sync_signals([sig])
         assert dup_evs == [] and len(state["requests"]) == reqs_before
+    finally:
+        await trader.close()
+
+
+def test_overlay_live_spot_blocks_corrupt_futures_outlier_wick() -> None:
+    import time as _time
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    now_ts = int(_time.time())
+    cur_m = now_ts - (now_ts % 60)
+    gc_bars = [
+        Candle(ts=cur_m - 120, open=3804.0, high=3805.0, low=3803.5, close=3804.5, volume=40.0),
+        Candle(ts=cur_m - 60, open=3804.5, high=3805.2, low=3803.8, close=3804.2, volume=45.0),
+        Candle(ts=cur_m, open=3804.2, high=3806.18, low=3803.9, close=3804.8, volume=20.0),
+    ]
+    feed = PublicNSEFeed()
+    # Corrupt unshifted COMEX futures high previously stuck in _spot_bars must never stretch the live spot candle
+    feed._spot_bars[("GC=F", "1m")] = Candle(ts=cur_m, open=3778.1, high=3806.18, low=3777.9, close=3778.5, volume=10.0)
+    out = feed._overlay_live_spot(gc_bars, "GC=F", "1m", 3779.025)
+    assert out[-1].open == 3779.025 or abs(out[-1].open - 3778.725) < 0.5
+    assert out[-1].close == 3779.025
+    assert out[-1].high < 3785.0
+
+
+@pytest.mark.asyncio
+async def test_metaapi_timeout_or_html_error_returns_clean_json_400(tmp_path: Path) -> None:
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if "users/current/accounts" in str(request.url):
+            return httpx.Response(502, text="<html><body>Bad Gateway</body></html>", headers={"Content-Type": "text/html"})
+        return httpx.Response(404)
+
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+        cloud_trader=trader,
+    )
+    try:
+        with TestClient(app) as tc:
+            resp = tc.post(
+                "/api/cloud/settings",
+                json={
+                    "cloud_enabled": True,
+                    "cloud_provider": "metaapi",
+                    "metaapi_token": "Bearer tok-with \n spaces",
+                    "mt5_login": "50123456",
+                    "mt5_password": "pw",
+                    "mt5_server": "MetaQuotes-Demo",
+                    "verify": True,
+                },
+            )
+            assert resp.status_code == 400
+            data = resp.json()
+            assert "502" in data["detail"]
+            assert cfg.metaapi_token == "tok-withspaces"
     finally:
         await trader.close()
 

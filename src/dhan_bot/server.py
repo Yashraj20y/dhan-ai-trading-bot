@@ -119,6 +119,7 @@ def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
     for k, v in updates.items():
         if k not in seen:
             lines.append(f"{k}={v}")
+    env_path.parent.mkdir(parents=True, exist_ok=True)
     env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -893,7 +894,7 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v25",
+            "build": "live-chart-sync-v26",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
@@ -1458,7 +1459,7 @@ def create_app(
         cfg.cloud_symbols = ",".join(parse_mt5_symbols(req.cloud_symbols))
         cfg.cloud_timeframe = req.cloud_timeframe
         if req.metaapi_token.strip():
-            cfg.metaapi_token = req.metaapi_token.strip()
+            cfg.metaapi_token = CloudTrader._clean_token(req.metaapi_token)
         if req.metaapi_account_id.strip():
             cfg.metaapi_account_id = req.metaapi_account_id.strip()
         if req.metaapi_region.strip():
@@ -1512,7 +1513,7 @@ def create_app(
                     req.mt5_server,
                     req.metaapi_region,
                 )
-            except CloudTraderError as exc:
+            except (CloudTraderError, Exception) as exc:
                 if not cloud.is_configured:
                     cfg.cloud_enabled = False
                 _save_cloud_env()
@@ -1543,7 +1544,7 @@ def create_app(
                     "metaapi_region": cfg.metaapi_region,
                     **conn,
                 }
-            except CloudTraderError as exc:
+            except (CloudTraderError, Exception) as exc:
                 if not cloud.is_configured:
                     cfg.cloud_enabled = False
                     _save_cloud_env()
