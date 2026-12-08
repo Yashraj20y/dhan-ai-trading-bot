@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("dhan_bot.server")
 
+from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
 from dhan_bot.config import Settings
 from dhan_bot.dhan_client import (
     DEFAULT_WATCHLIST,
@@ -83,6 +84,24 @@ class MT5SettingsRequest(BaseModel):
     mt5_terminal_path: str = ""
 
 
+class CloudSettingsRequest(BaseModel):
+    """24/7 Cloud/Mobile auto-trading configuration (MetaApi MT5 Cloud or OANDA v20)."""
+
+    cloud_enabled: bool = False
+    cloud_provider: Literal["metaapi", "oanda"] = "metaapi"
+    cloud_allow_live_trading: bool = False
+    cloud_lot_size: float = Field(default=0.01, gt=0.0)
+    cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
+    cloud_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    metaapi_token: str = ""
+    metaapi_account_id: str = ""
+    metaapi_region: str = "new-york"
+    oanda_api_token: str = ""
+    oanda_account_id: str = ""
+    oanda_env: Literal["practice", "live"] = "practice"
+    verify: bool = True
+
+
 def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
     lines: list[str] = []
     seen: set[str] = set()
@@ -107,6 +126,7 @@ def create_app(
     notifier: TelegramNotifier | None = None,
     env_path: Path | None = None,
     mt5_trader: MT5Trader | None = None,
+    cloud_trader: CloudTrader | None = None,
 ) -> FastAPI:
     """Build the FastAPI dashboard application."""
     cfg = settings or Settings()
@@ -114,6 +134,7 @@ def create_app(
     feed = public_feed or PublicNSEFeed()
     tg = notifier or TelegramNotifier(cfg)
     mt5 = mt5_trader or (MT5Trader(cfg) if is_mt5_available() else None)
+    cloud = cloud_trader or CloudTrader(cfg)
     store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
     watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
     resolved_env_path = env_path or Path(".env")
@@ -575,6 +596,7 @@ def create_app(
             await dhan.close()
             await feed.close()
             await tg.close()
+            await cloud.close()
             if mt5 is not None:
                 mt5.shutdown()
 
@@ -598,6 +620,9 @@ def create_app(
     app.state.last_mt5_error = None
     app.state.last_mt5_info = None
     app.state.mt5_trader = mt5
+    app.state.last_cloud_error = None
+    app.state.last_cloud_info = None
+    app.state.cloud_trader = cloud
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
 
@@ -861,12 +886,15 @@ def create_app(
     async def health() -> dict[str, object]:
         return {
             "status": "ok",
-            "build": "live-chart-sync-v14",
+            "build": "live-chart-sync-v15",
             "active_timeframe": app.state.active_timeframe,
             "trading_mode": cfg.trading_mode,
             "dhan_configured": cfg.has_dhan_credentials,
             "mt5_supported": mt5 is not None or is_mt5_available(),
             "mt5_enabled": cfg.mt5_enabled,
+            "cloud_enabled": cfg.cloud_enabled,
+            "cloud_provider": cfg.cloud_provider if cfg.cloud_enabled else None,
+            "cloud_configured": cloud.is_configured,
             "telegram_configured": tg.is_configured,
             "last_telegram_error": getattr(tg, "last_error", None),
             "pin_required": bool(cfg.dashboard_pin.strip()),
@@ -932,6 +960,28 @@ def create_app(
                 except MT5Error as exc:
                     app.state.last_mt5_error = str(exc)
                     logger.warning("MT5 auto-trade error: %s", exc)
+
+            # Optional 24/7 Cloud/Mobile automated execution (MetaApi MT5 Cloud or OANDA v20)
+            if cfg.cloud_enabled and cloud.is_configured and timeframe == cfg.cloud_timeframe:
+                try:
+                    cloud_events = await cloud.sync_signals(signals)
+                    app.state.last_cloud_error = None
+                    for ev in cloud_events:
+                        details = (
+                            f"Price: {ev['price']} | SL: {ev['sl']} | TP: {ev['tp']}"
+                            if "sl" in ev
+                            else (f"New SL: {ev['new_sl']}" if "new_sl" in ev else "")
+                        )
+                        pending_alerts.append(
+                            f"☁️ <b>CLOUD AUTO-TRADE ({html_escape(str(ev.get('provider', '')).upper())}): {html_escape(str(ev.get('action')))} {html_escape(str(ev.get('symbol')))}</b>\n"
+                            + (html_escape(details) if details else "Position updated")
+                        )
+                except CloudTraderError as exc:
+                    app.state.last_cloud_error = str(exc)
+                    logger.warning("Cloud auto-trade error: %s", exc)
+                except Exception as exc:
+                    app.state.last_cloud_error = str(exc)
+                    logger.warning("Cloud auto-trade request failed: %s", exc)
 
             # Send Telegram alerts for reversals, milestones, closed trades, and new BUY/SELL setups
             if tg.is_configured:
@@ -1016,6 +1066,9 @@ def create_app(
             "dhan_connected": dhan_connected,
             "dhan_client_id": cfg.dhan_client_id if cfg.has_dhan_credentials else None,
             "dhan_balance": dhan_balance,
+            "cloud_enabled": cfg.cloud_enabled,
+            "cloud_provider": cfg.cloud_provider if cfg.cloud_enabled else None,
+            "cloud_configured": cloud.is_configured,
             "telegram_configured": tg.is_configured,
             "background_scanner": cfg.enable_background_scanner,
             "scan_errors": app.state.last_scan_errors,
@@ -1336,5 +1389,86 @@ def create_app(
                 app.state.last_mt5_error = str(exc)
                 raise HTTPException(status_code=400, detail=f"Saved to .env, but MT5 connect failed: {exc}") from exc
         return {"connected": False, "mt5_supported": mt5 is not None or is_mt5_available(), "message": "MT5 auto-trading disabled."}
+
+    @app.get("/api/cloud/status", dependencies=[Depends(_require_pin)])
+    async def get_cloud_status() -> dict[str, object]:
+        info: dict[str, object] = {
+            "cloud_enabled": cfg.cloud_enabled,
+            "cloud_provider": cfg.cloud_provider,
+            "cloud_configured": cloud.is_configured,
+            "cloud_allow_live_trading": cfg.cloud_allow_live_trading,
+            "cloud_lot_size": cfg.cloud_lot_size,
+            "cloud_symbols": parse_mt5_symbols(cfg.cloud_symbols),
+            "cloud_timeframe": cfg.cloud_timeframe,
+            "metaapi_region": cfg.metaapi_region,
+            "oanda_env": cfg.oanda_env,
+            "connected": False,
+            "last_error": app.state.last_cloud_error,
+        }
+        if cfg.cloud_enabled and cloud.is_configured:
+            try:
+                conn = await cloud.verify_connection()
+                app.state.last_cloud_info = conn
+                info.update(conn)
+            except CloudTraderError as exc:
+                info["last_error"] = str(exc)
+        elif app.state.last_cloud_info:
+            info.update(app.state.last_cloud_info)
+        return info
+
+    @app.post("/api/cloud/settings", dependencies=[Depends(_require_pin)])
+    async def update_cloud_settings(req: CloudSettingsRequest) -> dict[str, object]:
+        cfg.cloud_enabled = req.cloud_enabled
+        cfg.cloud_provider = req.cloud_provider
+        cfg.cloud_allow_live_trading = req.cloud_allow_live_trading
+        cfg.cloud_lot_size = req.cloud_lot_size
+        cfg.cloud_symbols = ",".join(parse_mt5_symbols(req.cloud_symbols))
+        cfg.cloud_timeframe = req.cloud_timeframe
+        if req.metaapi_token.strip():
+            cfg.metaapi_token = req.metaapi_token.strip()
+        if req.metaapi_account_id.strip():
+            cfg.metaapi_account_id = req.metaapi_account_id.strip()
+        if req.metaapi_region.strip():
+            cfg.metaapi_region = req.metaapi_region.strip().lower()
+        if req.oanda_api_token.strip():
+            cfg.oanda_api_token = req.oanda_api_token.strip()
+        if req.oanda_account_id.strip():
+            cfg.oanda_account_id = req.oanda_account_id.strip()
+        cfg.oanda_env = req.oanda_env
+
+        _persist_env(
+            resolved_env_path,
+            {
+                "CLOUD_ENABLED": "true" if cfg.cloud_enabled else "false",
+                "CLOUD_PROVIDER": cfg.cloud_provider,
+                "CLOUD_ALLOW_LIVE_TRADING": "true" if cfg.cloud_allow_live_trading else "false",
+                "CLOUD_LOT_SIZE": str(cfg.cloud_lot_size),
+                "CLOUD_SYMBOLS": cfg.cloud_symbols,
+                "CLOUD_TIMEFRAME": cfg.cloud_timeframe,
+                "METAAPI_TOKEN": cfg.metaapi_token,
+                "METAAPI_ACCOUNT_ID": cfg.metaapi_account_id,
+                "METAAPI_REGION": cfg.metaapi_region,
+                "OANDA_API_TOKEN": cfg.oanda_api_token,
+                "OANDA_ACCOUNT_ID": cfg.oanda_account_id,
+                "OANDA_ENV": cfg.oanda_env,
+            },
+        )
+        if cfg.cloud_enabled:
+            if not req.verify:
+                return {"connected": cloud.is_configured, "message": "Cloud Auto-Trade settings synced."}
+            try:
+                conn = await cloud.verify_connection()
+                app.state.last_cloud_info = conn
+                app.state.last_cloud_error = None
+                avail = list((conn.get("available_symbols") or {}).keys())
+                missing = conn.get("missing_symbols") or []
+                msg = f"Cloud Auto-Trade ON ({conn.get('provider', '').upper()} {conn.get('trade_mode', 'demo').upper()} | Active: {', '.join(avail) or 'none'})"
+                if missing:
+                    msg += f" | Missing on broker (skipped): {', '.join(missing)}"
+                return {"connected": True, "message": msg, **conn}
+            except CloudTraderError as exc:
+                app.state.last_cloud_error = str(exc)
+                raise HTTPException(status_code=400, detail=f"Saved, but Cloud connect failed: {exc}") from exc
+        return {"connected": False, "message": "Cloud Auto-Trade disabled."}
 
     return app

@@ -1,0 +1,427 @@
+"""24/7 Cloud/Mobile Auto-Trading clients (MetaApi MT5 Cloud & OANDA v20 REST API)."""
+
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from dhan_bot.config import Settings
+from dhan_bot.mt5_client import SYMBOL_CANDIDATES, parse_mt5_symbols
+from dhan_bot.scanner import ScanSignal
+
+logger = logging.getLogger("dhan_bot.cloud")
+
+_OANDA_INSTRUMENT_MAP: dict[str, str] = {
+    "XAUUSD": "XAU_USD",
+    "EURUSD": "EUR_USD",
+    "GBPUSD": "GBP_USD",
+    "USDJPY": "USD_JPY",
+}
+_OANDA_REVERSE_MAP: dict[str, str] = {v: k for k, v in _OANDA_INSTRUMENT_MAP.items()}
+_OANDA_PRECISION: dict[str, int] = {
+    "XAU_USD": 2,
+    "EUR_USD": 5,
+    "GBP_USD": 5,
+    "USD_JPY": 3,
+}
+
+
+class CloudTraderError(Exception):
+    """Raised when Cloud MT5 (MetaApi) or OANDA configuration/execution fails."""
+
+
+def _metaapi_match_symbol(bot_symbol: str, broker_symbols: list[str]) -> str | None:
+    sym_u = bot_symbol.strip().upper()
+    by_upper = {s.upper(): s for s in broker_symbols}
+    for cand in SYMBOL_CANDIDATES.get(sym_u, (sym_u, sym_u.replace("-", ""))):
+        if cand in broker_symbols:
+            return cand
+        if cand.upper() in by_upper:
+            return by_upper[cand.upper()]
+    prefixes = {
+        "XAUUSD": ("XAUUSD", "GOLD"),
+        "BTC-USD": ("BTCUSD", "XBTUSD", "BITCOIN"),
+        "ETH-USD": ("ETHUSD", "ETHEREUM"),
+        "SOL-USD": ("SOLUSD", "SOLANA"),
+        "EURUSD": ("EURUSD",),
+        "GBPUSD": ("GBPUSD",),
+        "USDJPY": ("USDJPY",),
+    }.get(sym_u, (sym_u.replace("-", ""),))
+    for bs in broker_symbols:
+        bu = bs.upper()
+        if any(bu.startswith(p) for p in prefixes):
+            return bs
+    return None
+
+
+def _metaapi_reverse_symbol(broker_sym: str) -> str:
+    bu = broker_sym.strip().upper()
+    for bot_sym, cands in SYMBOL_CANDIDATES.items():
+        if any(bu == c.upper() or bu.startswith(c.upper()) for c in cands[:2]):
+            return bot_sym
+    if bu.startswith("XAU") or bu.startswith("GOLD"):
+        return "XAUUSD"
+    if bu.startswith("BTC") or bu.startswith("XBT"):
+        return "BTC-USD"
+    if bu.startswith("ETH"):
+        return "ETH-USD"
+    if bu.startswith("SOL"):
+        return "SOL-USD"
+    return broker_sym
+
+
+class CloudTrader:
+    """Executes automated trades over HTTPS from Render 24/7 so users trade straight from mobile."""
+
+    def __init__(self, settings: Settings, http: httpx.AsyncClient | None = None) -> None:
+        self.settings = settings
+        self._owns_http = http is None
+        self._http = http or httpx.AsyncClient(timeout=12.0)
+        self._executed_keys: set[tuple[str, str, str, float]] = set()
+        self._symbol_map: dict[str, str] = {}
+        self.audit_file: Path = settings.data_dir / "cloud_trades.jsonl"
+        self.last_error: str | None = None
+
+    async def close(self) -> None:
+        if self._owns_http:
+            await self._http.aclose()
+
+    @property
+    def is_configured(self) -> bool:
+        if self.settings.cloud_provider == "oanda":
+            return bool(self.settings.oanda_api_token.strip() and self.settings.oanda_account_id.strip())
+        return bool(self.settings.metaapi_token.strip() and self.settings.metaapi_account_id.strip())
+
+    def _audit(self, event: str, payload: dict[str, Any]) -> None:
+        self.audit_file.parent.mkdir(parents=True, exist_ok=True)
+        entry = {"timestamp": datetime.now(timezone.utc).isoformat(), "event": event, **payload}
+        with self.audit_file.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, default=str) + "\n")
+
+    def _metaapi_base(self) -> str:
+        region = (self.settings.metaapi_region or "new-york").strip().lower()
+        return f"https://mt-client-api-v1.{region}.agiliumtrade.ai/users/current/accounts/{self.settings.metaapi_account_id.strip()}"
+
+    def _metaapi_headers(self) -> dict[str, str]:
+        return {
+            "auth-token": self.settings.metaapi_token.strip(),
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+
+    def _oanda_base(self) -> str:
+        host = "api-fxtrade.oanda.com" if self.settings.oanda_env == "live" else "api-fxpractice.oanda.com"
+        return f"https://{host}/v3/accounts/{self.settings.oanda_account_id.strip()}"
+
+    def _oanda_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.settings.oanda_api_token.strip()}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+        }
+
+    async def verify_connection(self) -> dict[str, Any]:
+        """Verify MetaApi MT5 Cloud or OANDA credentials and list tradeable symbols."""
+        if not self.is_configured:
+            raise CloudTraderError(
+                "Cloud credentials missing. Enter MetaApi Token + Account ID (for MT5 Mobile) or OANDA Token + Account ID."
+            )
+        if self.settings.cloud_provider == "oanda":
+            return await self._verify_oanda()
+        return await self._verify_metaapi()
+
+    async def _verify_metaapi(self) -> dict[str, Any]:
+        base = self._metaapi_base()
+        headers = self._metaapi_headers()
+        acct_resp = await self._http.get(f"{base}/account-information", headers=headers)
+        if acct_resp.status_code >= 400:
+            raise CloudTraderError(f"MetaApi account error ({acct_resp.status_code}): {acct_resp.text[:180]}")
+        acct = acct_resp.json()
+        trade_mode_raw = str(acct.get("type") or "ACCOUNT_TRADE_MODE_DEMO").upper()
+        trade_mode = "real" if "REAL" in trade_mode_raw else "demo"
+        if not bool(acct.get("tradeAllowed", True)):
+            raise CloudTraderError("MetaApi connected, but trading is disabled on this MT5 account.")
+
+        sym_resp = await self._http.get(f"{base}/symbols", headers=headers)
+        broker_syms: list[str] = sym_resp.json() if sym_resp.status_code < 400 and isinstance(sym_resp.json(), list) else []
+        requested = parse_mt5_symbols(self.settings.cloud_symbols)
+        available: dict[str, str] = {}
+        missing: list[str] = []
+        self._symbol_map.clear()
+        for bs in requested:
+            matched = _metaapi_match_symbol(bs, broker_syms) if broker_syms else bs.replace("-", "")
+            if matched:
+                available[bs] = matched
+                self._symbol_map[bs] = matched
+            else:
+                missing.append(bs)
+
+        self.last_error = None
+        return {
+            "connected": True,
+            "provider": "metaapi",
+            "trade_mode": trade_mode,
+            "account_login": acct.get("login"),
+            "broker": acct.get("broker"),
+            "server": acct.get("server"),
+            "balance": float(acct.get("balance") or 0.0),
+            "equity": float(acct.get("equity") or 0.0),
+            "currency": str(acct.get("currency") or "USD"),
+            "available_symbols": available,
+            "missing_symbols": missing,
+        }
+
+    async def _verify_oanda(self) -> dict[str, Any]:
+        base = self._oanda_base()
+        headers = self._oanda_headers()
+        resp = await self._http.get(f"{base}/summary", headers=headers)
+        if resp.status_code >= 400:
+            raise CloudTraderError(f"OANDA error ({resp.status_code}): {resp.text[:180]}")
+        acct = resp.json().get("account") or {}
+        requested = parse_mt5_symbols(self.settings.cloud_symbols)
+        available = {s: _OANDA_INSTRUMENT_MAP[s] for s in requested if s in _OANDA_INSTRUMENT_MAP}
+        missing = [s for s in requested if s not in _OANDA_INSTRUMENT_MAP]
+        self._symbol_map = dict(available)
+        self.last_error = None
+        return {
+            "connected": True,
+            "provider": "oanda",
+            "trade_mode": "real" if self.settings.oanda_env == "live" else "demo",
+            "account_login": acct.get("id"),
+            "broker": "OANDA v20",
+            "server": self.settings.oanda_env,
+            "balance": float(acct.get("balance") or 0.0),
+            "equity": float(acct.get("NAV") or acct.get("balance") or 0.0),
+            "currency": str(acct.get("currency") or "USD"),
+            "available_symbols": available,
+            "missing_symbols": missing,
+        }
+
+    async def sync_signals(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:
+        """Auto-execute entries, trailing SL updates, and reversal exits over Cloud REST API."""
+        if not self.settings.cloud_enabled or not self.is_configured:
+            return []
+        if self.settings.cloud_provider == "oanda":
+            return await self._sync_oanda(signals)
+        return await self._sync_metaapi(signals)
+
+    async def _sync_metaapi(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:
+        info = await self._verify_metaapi()
+        if info["trade_mode"] == "real" and not self.settings.cloud_allow_live_trading:
+            raise CloudTraderError("Cloud Real MT5 trading blocked unless CLOUD_ALLOW_LIVE_TRADING=true.")
+
+        base = self._metaapi_base()
+        headers = self._metaapi_headers()
+        pos_resp = await self._http.get(f"{base}/positions", headers=headers)
+        if pos_resp.status_code >= 400:
+            raise CloudTraderError(f"MetaApi positions error ({pos_resp.status_code}): {pos_resp.text[:160]}")
+        raw_positions = pos_resp.json() if isinstance(pos_resp.json(), list) else []
+
+        allowed = set(parse_mt5_symbols(self.settings.cloud_symbols))
+        sig_by_sym = {s.symbol.upper(): s for s in signals if s.symbol.upper() in allowed}
+        events: list[dict[str, Any]] = []
+        active_syms: set[str] = set()
+
+        for pos in raw_positions:
+            broker_sym = str(pos.get("symbol") or "")
+            bot_sym = _metaapi_reverse_symbol(broker_sym)
+            comment = str(pos.get("comment") or "")
+            if not comment.startswith("dhan_"):
+                continue
+            active_syms.add(bot_sym)
+            pos_id = str(pos.get("id") or "")
+            ptype = str(pos.get("type") or "").upper()
+            side = "BUY" if "BUY" in ptype else "SELL"
+            sig = sig_by_sym.get(bot_sym)
+            if sig is None or not pos_id:
+                continue
+
+            if sig.action in ("BUY", "SELL") and sig.action != side:
+                close_res = await self._http.post(
+                    f"{base}/trade",
+                    headers=headers,
+                    json={"actionType": "POSITION_CLOSE_ID", "positionId": pos_id, "slippage": 15},
+                )
+                if close_res.status_code < 400:
+                    ev = {"action": "CLOSE", "provider": "metaapi", "symbol": broker_sym, "side": side, "position_id": pos_id}
+                    self._audit("cloud_closed", ev)
+                    events.append(ev)
+                    active_syms.discard(bot_sym)
+                continue
+
+            if sig.action == side and sig.stop_loss is not None:
+                cur_sl = float(pos.get("stopLoss") or 0.0)
+                cur_tp = float(pos.get("takeProfit") or (sig.target_3 or 0.0))
+                improved = (
+                    (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl))
+                    or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl))
+                )
+                if improved:
+                    mod_payload: dict[str, Any] = {
+                        "actionType": "POSITION_MODIFY",
+                        "positionId": pos_id,
+                        "stopLoss": sig.stop_loss,
+                    }
+                    if cur_tp > 0:
+                        mod_payload["takeProfit"] = cur_tp
+                    mod_res = await self._http.post(f"{base}/trade", headers=headers, json=mod_payload)
+                    if mod_res.status_code < 400:
+                        ev = {"action": "TRAIL_SL", "provider": "metaapi", "symbol": broker_sym, "new_sl": sig.stop_loss}
+                        self._audit("cloud_trailed", ev)
+                        events.append(ev)
+
+        open_count = len(active_syms)
+        for bot_sym, sig in sig_by_sym.items():
+            if sig.action not in ("BUY", "SELL") or sig.stop_loss is None or sig.target_3 is None:
+                continue
+            if open_count >= self.settings.cloud_max_open_positions or bot_sym in active_syms:
+                continue
+            broker_sym = self._symbol_map.get(bot_sym)
+            if not broker_sym:
+                continue
+            entry_ref = float(sig.entry_price or sig.price)
+            sig_key = (bot_sym, sig.timeframe, sig.action, round(entry_ref, 5))
+            if sig_key in self._executed_keys:
+                continue
+
+            is_limit = sig.entry_price is not None and (
+                (sig.action == "BUY" and sig.entry_price < sig.price)
+                or (sig.action == "SELL" and sig.entry_price > sig.price)
+            )
+            payload: dict[str, Any] = {
+                "actionType": (
+                    ("ORDER_TYPE_BUY_LIMIT" if sig.action == "BUY" else "ORDER_TYPE_SELL_LIMIT")
+                    if is_limit
+                    else ("ORDER_TYPE_BUY" if sig.action == "BUY" else "ORDER_TYPE_SELL")
+                ),
+                "symbol": broker_sym,
+                "volume": float(self.settings.cloud_lot_size),
+                "stopLoss": float(sig.stop_loss),
+                "takeProfit": float(sig.target_3),
+                "comment": f"dhan_{sig.timeframe}_{sig.action}",
+            }
+            if is_limit:
+                payload["openPrice"] = float(sig.entry_price)
+            trade_res = await self._http.post(f"{base}/trade", headers=headers, json=payload)
+            if trade_res.status_code < 400:
+                self._executed_keys.add(sig_key)
+                open_count += 1
+                ev = {
+                    "action": f"{sig.action}_LIMIT" if is_limit else sig.action,
+                    "provider": "metaapi",
+                    "symbol": broker_sym,
+                    "volume": self.settings.cloud_lot_size,
+                    "price": entry_ref,
+                    "sl": sig.stop_loss,
+                    "tp": sig.target_3,
+                }
+                self._audit("cloud_order", ev)
+                events.append(ev)
+        return events
+
+    async def _sync_oanda(self, signals: list[ScanSignal]) -> list[dict[str, Any]]:
+        if self.settings.oanda_env == "live" and not self.settings.cloud_allow_live_trading:
+            raise CloudTraderError("OANDA Live trading blocked unless CLOUD_ALLOW_LIVE_TRADING=true.")
+        base = self._oanda_base()
+        headers = self._oanda_headers()
+        tr_resp = await self._http.get(f"{base}/openTrades", headers=headers)
+        if tr_resp.status_code >= 400:
+            raise CloudTraderError(f"OANDA openTrades error ({tr_resp.status_code}): {tr_resp.text[:160]}")
+        open_trades = tr_resp.json().get("trades") or []
+
+        allowed = set(parse_mt5_symbols(self.settings.cloud_symbols))
+        sig_by_sym = {s.symbol.upper(): s for s in signals if s.symbol.upper() in allowed}
+        events: list[dict[str, Any]] = []
+        active_syms: set[str] = set()
+
+        for tr in open_trades:
+            inst = str(tr.get("instrument") or "")
+            bot_sym = _OANDA_REVERSE_MAP.get(inst, inst)
+            trade_id = str(tr.get("id") or "")
+            units = float(tr.get("currentUnits") or 0.0)
+            side = "BUY" if units > 0 else "SELL"
+            active_syms.add(bot_sym)
+            sig = sig_by_sym.get(bot_sym)
+            if sig is None or not trade_id:
+                continue
+
+            if sig.action in ("BUY", "SELL") and sig.action != side:
+                c_res = await self._http.put(f"{base}/trades/{trade_id}/close", headers=headers, json={"units": "ALL"})
+                if c_res.status_code < 400:
+                    ev = {"action": "CLOSE", "provider": "oanda", "symbol": inst, "side": side, "trade_id": trade_id}
+                    self._audit("cloud_closed", ev)
+                    events.append(ev)
+                    active_syms.discard(bot_sym)
+                continue
+
+            if sig.action == side and sig.stop_loss is not None:
+                sl_obj = tr.get("stopLossOrder") or {}
+                cur_sl = float(sl_obj.get("price") or 0.0)
+                improved = (
+                    (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl))
+                    or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl))
+                )
+                if improved:
+                    prec = _OANDA_PRECISION.get(inst, 2)
+                    u_res = await self._http.put(
+                        f"{base}/trades/{trade_id}/orders",
+                        headers=headers,
+                        json={"stopLoss": {"price": f"{sig.stop_loss:.{prec}f}", "timeInForce": "GTC"}},
+                    )
+                    if u_res.status_code < 400:
+                        ev = {"action": "TRAIL_SL", "provider": "oanda", "symbol": inst, "new_sl": sig.stop_loss}
+                        self._audit("cloud_trailed", ev)
+                        events.append(ev)
+
+        open_count = len(active_syms)
+        # Convert lot size (0.01 standard lot -> 1 unit for Gold XAU_USD, 1000 units for FX)
+        for bot_sym, sig in sig_by_sym.items():
+            if sig.action not in ("BUY", "SELL") or sig.stop_loss is None or sig.target_3 is None:
+                continue
+            if open_count >= self.settings.cloud_max_open_positions or bot_sym in active_syms:
+                continue
+            inst = _OANDA_INSTRUMENT_MAP.get(bot_sym)
+            if not inst:
+                continue
+            entry_ref = float(sig.entry_price or sig.price)
+            sig_key = (bot_sym, sig.timeframe, sig.action, round(entry_ref, 5))
+            if sig_key in self._executed_keys:
+                continue
+
+            prec = _OANDA_PRECISION.get(inst, 2)
+            base_units = max(1, int(round(self.settings.cloud_lot_size * (100.0 if inst == "XAU_USD" else 100_000.0))))
+            signed_units = str(base_units if sig.action == "BUY" else -base_units)
+            is_limit = sig.entry_price is not None and (
+                (sig.action == "BUY" and sig.entry_price < sig.price)
+                or (sig.action == "SELL" and sig.entry_price > sig.price)
+            )
+            order_body: dict[str, Any] = {
+                "type": "LIMIT" if is_limit else "MARKET",
+                "instrument": inst,
+                "units": signed_units,
+                "timeInForce": "GTC" if is_limit else "FOK",
+                "positionFill": "DEFAULT",
+                "stopLossOnFill": {"price": f"{sig.stop_loss:.{prec}f}", "timeInForce": "GTC"},
+                "takeProfitOnFill": {"price": f"{sig.target_3:.{prec}f}", "timeInForce": "GTC"},
+            }
+            if is_limit:
+                order_body["price"] = f"{float(sig.entry_price):.{prec}f}"
+            res = await self._http.post(f"{base}/orders", headers=headers, json={"order": order_body})
+            if res.status_code < 400:
+                self._executed_keys.add(sig_key)
+                open_count += 1
+                ev = {
+                    "action": f"{sig.action}_LIMIT" if is_limit else sig.action,
+                    "provider": "oanda",
+                    "symbol": inst,
+                    "units": signed_units,
+                    "price": entry_ref,
+                    "sl": sig.stop_loss,
+                    "tp": sig.target_3,
+                }
+                self._audit("cloud_order", ev)
+                events.append(ev)
+        return events

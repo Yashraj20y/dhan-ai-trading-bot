@@ -49,6 +49,23 @@ class Settings(BaseSettings):
     mt5_order_mode: Literal["auto", "market"] = "auto"
     mt5_bridge_source_url: str = "https://dhan-ai-trading-bot.onrender.com"
 
+    # Cloud/Mobile 24/7 Auto-Trading (runs directly from Render over HTTPS — no laptop needed)
+    cloud_enabled: bool = False
+    cloud_provider: Literal["metaapi", "oanda"] = "metaapi"
+    cloud_allow_live_trading: bool = False
+    cloud_lot_size: float = Field(default=0.01, gt=0.0)
+    cloud_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
+    cloud_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+    cloud_max_open_positions: int = Field(default=3, ge=1)
+    # MetaApi (MT5 Cloud -> visible live in MT5 Mobile App)
+    metaapi_token: str = ""
+    metaapi_account_id: str = ""
+    metaapi_region: str = "new-york"
+    # OANDA v20 (Free Practice Demo & Live Gold/FX REST API)
+    oanda_api_token: str = ""
+    oanda_account_id: str = ""
+    oanda_env: Literal["practice", "live"] = "practice"
+
     @model_validator(mode="after")
     def validate_live_safety(self) -> "Settings":
         """Block live Dhan order execution unless explicitly enabled with credentials."""

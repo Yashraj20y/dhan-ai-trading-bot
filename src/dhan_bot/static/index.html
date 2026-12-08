@@ -146,7 +146,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
-      <button class="btn-ghost" onclick="toggleMt5Box()">MT5 Auto-Trade</button>
+      <button class="btn-ghost" onclick="toggleMt5Box()">Mobile / MT5 Auto-Trade</button>
       <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
@@ -183,16 +183,63 @@
 
   <div id="mt5Box" class="dhan-box">
     <div class="panel-head">
-      <h2>MetaTrader 5 (MT5) Auto-Trade — Gold (XAUUSD) &amp; Available Crypto</h2>
+      <h2>24/7 Mobile &amp; MT5 Auto-Trade — Gold (XAUUSD) &amp; Available Crypto</h2>
       <button class="btn-ghost" onclick="toggleMt5Box()">Close</button>
     </div>
     <p class="muted" style="margin:4px 0 8px;">
-      If your MT5 account only shows <strong>XAUUSD (Gold)</strong> and does not list BTC/ETH/SOL, the bot automatically trades <strong>Gold</strong> and skips missing crypto symbols safely.
-      If you use the Render cloud URL, open MT5 on your Windows PC and double-click <code>start_mt5_autotrade.bat</code>.
+      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect your MT5 account via <strong>MetaApi Cloud</strong> (every trade appears live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API) directly from Render!
+      If your broker only shows <strong>Gold (XAUUSD)</strong>, missing crypto symbols are safely skipped.
     </p>
-    <div id="mt5StatusMsg" class="muted" style="margin-bottom:8px;">Checking MT5 status...</div>
+    <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking 24/7 Cloud Auto-Trade status...</div>
     <div class="form-grid">
-      <input id="mt5Symbols" value="XAUUSD,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD or XAUUSD,BTC-USD)" />
+      <select id="cloudProvider" onchange="toggleCloudProviderFields()">
+        <option value="metaapi">MetaApi (MT5 Mobile App Cloud 24/7)</option>
+        <option value="oanda">OANDA v20 (Free Gold/FX Cloud Demo &amp; Live)</option>
+      </select>
+      <input id="cloudSymbols" value="XAUUSD,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD or XAUUSD,BTC-USD)" />
+      <input id="cloudLot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot Size (0.01)" />
+      <select id="cloudTimeframe">
+        <option value="1m">1m (Fast Scalp)</option>
+        <option value="5m" selected>5m (Recommended)</option>
+        <option value="15m">15m</option>
+        <option value="1h">1h</option>
+      </select>
+      <select id="cloudEnabled">
+        <option value="false">Cloud Mobile Auto-Trade OFF</option>
+        <option value="true">Cloud Mobile Auto-Trade ON (24/7 Render)</option>
+      </select>
+      <select id="cloudAllowLive">
+        <option value="false">Demo / Practice Only (Safe)</option>
+        <option value="true">Allow Real-Money Account</option>
+      </select>
+    </div>
+    <div id="metaapiFields" class="form-grid" style="margin-top:8px;">
+      <input id="metaapiToken" type="password" placeholder="MetaApi Auth Token (from app.metaapi.cloud)" />
+      <input id="metaapiAccountId" placeholder="MetaApi Account ID (UUID)" />
+      <select id="metaapiRegion">
+        <option value="new-york">new-york (Default)</option>
+        <option value="london">london</option>
+        <option value="singapore">singapore</option>
+        <option value="vint-hill">vint-hill</option>
+      </select>
+    </div>
+    <div id="oandaFields" class="form-grid" style="margin-top:8px;display:none;">
+      <input id="oandaToken" type="password" placeholder="OANDA Personal Access Token" />
+      <input id="oandaAccountId" placeholder="OANDA Account ID (e.g. 101-001-...)" />
+      <select id="oandaEnv">
+        <option value="practice">Practice (Free Demo)</option>
+        <option value="live">Live (Real Money)</option>
+      </select>
+    </div>
+    <div class="controls" style="margin-top:10px;">
+      <button class="btn-primary" onclick="saveCloudSettings()">Save &amp; Connect 24/7 Mobile Auto-Trade</button>
+    </div>
+
+    <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+    <div class="muted" style="margin-bottom:6px;"><strong>Optional Windows PC Direct MT5 (Free, Local Terminal):</strong></div>
+    <div id="mt5StatusMsg" class="muted" style="margin-bottom:8px;">Checking Windows MT5 status...</div>
+    <div class="form-grid">
+      <input id="mt5Symbols" value="XAUUSD,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD)" />
       <input id="mt5Lot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot Size (0.01)" />
       <select id="mt5Timeframe">
         <option value="1m">1m (Fast Scalp)</option>
@@ -201,14 +248,14 @@
         <option value="1h">1h</option>
       </select>
       <select id="mt5Enabled">
-        <option value="false">MT5 Auto-Trade OFF</option>
-        <option value="true">MT5 Auto-Trade ON (Windows Local)</option>
+        <option value="false">PC MT5 Auto-Trade OFF</option>
+        <option value="true">PC MT5 Auto-Trade ON (Windows Local)</option>
       </select>
       <select id="mt5AllowLive">
         <option value="false">Demo MT5 Account Only (Safe)</option>
         <option value="true">Allow Real-Money MT5 Account</option>
       </select>
-      <button class="btn-primary" onclick="saveMt5Settings()">Save &amp; Connect MT5</button>
+      <button onclick="saveMt5Settings()">Save Windows MT5</button>
     </div>
   </div>
 
@@ -339,12 +386,30 @@ let isScanning = false;
 let pendingScan = false;
 let selectedSymbol = "BTC-USD";
 let tgSyncAttempted = false;
+let cloudSyncAttempted = false;
 
 (function restoreSavedInputs() {
   const savedTok = localStorage.getItem("dhan_tg_token");
   const savedChat = localStorage.getItem("dhan_tg_chat_id");
   if (savedTok) document.getElementById("tgToken").value = savedTok;
   if (savedChat) document.getElementById("tgChatId").value = savedChat;
+  try {
+    const rawCloud = localStorage.getItem("dhan_cloud_cfg");
+    if (rawCloud) {
+      const c = JSON.parse(rawCloud);
+      if (c.cloud_provider) document.getElementById("cloudProvider").value = c.cloud_provider;
+      if (c.cloud_symbols) document.getElementById("cloudSymbols").value = c.cloud_symbols;
+      if (c.cloud_lot_size) document.getElementById("cloudLot").value = c.cloud_lot_size;
+      if (c.cloud_timeframe) document.getElementById("cloudTimeframe").value = c.cloud_timeframe;
+      if (c.metaapi_token) document.getElementById("metaapiToken").value = c.metaapi_token;
+      if (c.metaapi_account_id) document.getElementById("metaapiAccountId").value = c.metaapi_account_id;
+      if (c.metaapi_region) document.getElementById("metaapiRegion").value = c.metaapi_region;
+      if (c.oanda_api_token) document.getElementById("oandaToken").value = c.oanda_api_token;
+      if (c.oanda_account_id) document.getElementById("oandaAccountId").value = c.oanda_account_id;
+      if (c.oanda_env) document.getElementById("oandaEnv").value = c.oanda_env;
+      toggleCloudProviderFields();
+    }
+  } catch (_) {}
 })();
 
 function notify(msg) {
@@ -365,7 +430,70 @@ function toggleTgBox() {
 function toggleMt5Box() {
   const box = document.getElementById("mt5Box");
   box.classList.toggle("open");
-  if (box.classList.contains("open")) refreshMt5Status();
+  if (box.classList.contains("open")) {
+    refreshCloudStatus();
+    refreshMt5Status();
+  }
+}
+
+function toggleCloudProviderFields() {
+  const prov = document.getElementById("cloudProvider").value;
+  document.getElementById("metaapiFields").style.display = prov === "metaapi" ? "grid" : "none";
+  document.getElementById("oandaFields").style.display = prov === "oanda" ? "grid" : "none";
+}
+
+async function refreshCloudStatus() {
+  const el = document.getElementById("cloudStatusMsg");
+  try {
+    const res = await apiFetch("/api/cloud/status");
+    const d = await res.json();
+    document.getElementById("cloudProvider").value = d.cloud_provider || "metaapi";
+    document.getElementById("cloudSymbols").value = (d.cloud_symbols || ["XAUUSD"]).join(",");
+    document.getElementById("cloudLot").value = d.cloud_lot_size || 0.01;
+    document.getElementById("cloudTimeframe").value = d.cloud_timeframe || "5m";
+    document.getElementById("cloudEnabled").value = d.cloud_enabled ? "true" : "false";
+    document.getElementById("cloudAllowLive").value = d.cloud_allow_live_trading ? "true" : "false";
+    if (d.metaapi_region) document.getElementById("metaapiRegion").value = d.metaapi_region;
+    if (d.oanda_env) document.getElementById("oandaEnv").value = d.oanda_env;
+    toggleCloudProviderFields();
+    if (d.connected) {
+      const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
+      const miss = (d.missing_symbols || []).join(", ");
+      el.textContent = `24/7 Cloud ON (${String(d.provider || "").toUpperCase()} ${String(d.trade_mode || "demo").toUpperCase()} | Balance: ${d.balance} ${d.currency}) | Active: ${avail}` + (miss ? ` | Skipped: ${miss}` : "");
+    } else {
+      el.textContent = d.last_error ? `Cloud Note: ${d.last_error}` : "24/7 Cloud Auto-Trade ready — enter MetaApi (for MT5 Mobile) or OANDA (Free Gold/FX) below.";
+    }
+  } catch (err) {
+    if (el) el.textContent = err.message;
+  }
+}
+
+async function saveCloudSettings() {
+  const payload = {
+    cloud_enabled: document.getElementById("cloudEnabled").value === "true",
+    cloud_provider: document.getElementById("cloudProvider").value,
+    cloud_allow_live_trading: document.getElementById("cloudAllowLive").value === "true",
+    cloud_lot_size: Number(document.getElementById("cloudLot").value || 0.01),
+    cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "XAUUSD",
+    cloud_timeframe: document.getElementById("cloudTimeframe").value,
+    metaapi_token: document.getElementById("metaapiToken").value.trim(),
+    metaapi_account_id: document.getElementById("metaapiAccountId").value.trim(),
+    metaapi_region: document.getElementById("metaapiRegion").value,
+    oanda_api_token: document.getElementById("oandaToken").value.trim(),
+    oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
+    oanda_env: document.getElementById("oandaEnv").value,
+    verify: true,
+  };
+  localStorage.setItem("dhan_cloud_cfg", JSON.stringify(payload));
+  const res = await apiFetch("/api/cloud/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json();
+  if (!res.ok) return notify("Cloud Auto-Trade error: " + (body.detail || res.statusText));
+  notify(body.message);
+  await refreshCloudStatus();
 }
 
 async function refreshMt5Status() {
@@ -476,7 +604,7 @@ async function scanMarket(manual = false) {
     btn.textContent = "Scanning...";
   }
   try {
-    // Sync Telegram credentials BEFORE scanning so fresh signals notify Telegram on the first scan
+    // Sync Telegram & 24/7 Cloud Auto-Trade credentials BEFORE scanning
     if (!tgSyncAttempted) {
       const savedTok = localStorage.getItem("dhan_tg_token") || "";
       const savedChat = localStorage.getItem("dhan_tg_chat_id") || "";
@@ -490,6 +618,24 @@ async function scanMarket(manual = false) {
           });
         } catch (_) {
           tgSyncAttempted = false;
+        }
+      }
+    }
+    if (!cloudSyncAttempted) {
+      const rawCloud = localStorage.getItem("dhan_cloud_cfg") || "";
+      if (rawCloud) {
+        try {
+          const c = JSON.parse(rawCloud);
+          if (c && c.cloud_enabled) {
+            cloudSyncAttempted = true;
+            await apiFetch("/api/cloud/settings", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(Object.assign({}, c, { verify: false })),
+            });
+          }
+        } catch (_) {
+          cloudSyncAttempted = false;
         }
       }
     }
@@ -527,10 +673,11 @@ async function scanMarket(manual = false) {
 
 function renderStatus(data) {
   const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
+  const cloudBadge = data.cloud_enabled ? ` | Mobile Cloud: ${String(data.cloud_provider || "").toUpperCase()} ON` : "";
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = data.dhan_connected
-    ? `Dhan API Connected (${data.dhan_client_id})${bg}${tgBadge}`
-    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${tgBadge}`;
+    ? `Dhan API Connected (${data.dhan_client_id})${bg}${cloudBadge}${tgBadge}`
+    : `Dhan API Not Linked (Live Public Feed + Paper Simulator)${bg}${cloudBadge}${tgBadge}`;
   document.getElementById("connStatus").textContent = dhanText;
   document.getElementById("kpiMode").textContent = (data.trading_mode || "paper").toUpperCase();
   if (data.dhan_balance !== null && data.dhan_balance !== undefined) {

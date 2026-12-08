@@ -1219,7 +1219,7 @@ def test_api_live_prices_endpoint_returns_spot_prices(tmp_path: Path) -> None:
     app = create_app(settings=cfg, dhan_client=_FakeDhan(), public_feed=_LiveFeed(candles))  # type: ignore[arg-type]
     with TestClient(app) as client:
         health = client.get("/health").json()
-        assert health["build"] == "live-chart-sync-v14"
+        assert health["build"] == "live-chart-sync-v15"
         resp = client.get("/api/live-prices?timeframe=1m")
         assert resp.status_code == 200
         data = resp.json()
@@ -1653,6 +1653,163 @@ def test_mt5_settings_and_status_endpoints(tmp_path: Path) -> None:
         st = client.get("/api/mt5/status").json()
         assert st["mt5_enabled"] is True
         assert st["connected"] is True
+
+
+@pytest.mark.asyncio
+async def test_cloud_metaapi_mt5_gold_auto_trade_trail_and_reverse_and_safety(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
+    from dhan_bot.scanner import ScanSignal
+
+    state: dict = {"positions": [], "requests": [], "trade_mode": "ACCOUNT_TRADE_MODE_DEMO"}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/account-information"):
+            return httpx.Response(200, json={
+                "login": 777001, "broker": "DemoBroker", "server": "Demo-01",
+                "balance": 5000.0, "equity": 5000.0, "currency": "USD",
+                "tradeAllowed": True, "type": state["trade_mode"],
+            })
+        if url.endswith("/symbols"):
+            return httpx.Response(200, json=["XAUUSDm", "EURUSDm"])
+        if url.endswith("/positions"):
+            return httpx.Response(200, json=list(state["positions"]))
+        if url.endswith("/trade"):
+            body = _json.loads(request.content.decode("utf-8"))
+            state["requests"].append(body)
+            act = body["actionType"]
+            if act in ("ORDER_TYPE_BUY", "ORDER_TYPE_SELL"):
+                state["positions"].append({
+                    "id": "pos-1", "symbol": body["symbol"],
+                    "type": "POSITION_TYPE_BUY" if act == "ORDER_TYPE_BUY" else "POSITION_TYPE_SELL",
+                    "volume": body["volume"], "stopLoss": body["stopLoss"], "takeProfit": body["takeProfit"],
+                    "comment": body.get("comment", ""),
+                })
+            elif act == "POSITION_MODIFY":
+                for p in state["positions"]:
+                    if p["id"] == body["positionId"]:
+                        p["stopLoss"] = body["stopLoss"]
+            elif act == "POSITION_CLOSE_ID":
+                state["positions"] = [p for p in state["positions"] if p["id"] != body["positionId"]]
+            return httpx.Response(200, json={"numericCode": 0, "stringCode": "TRADE_RETCODE_DONE"})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        cloud_enabled=True,
+        cloud_provider="metaapi",
+        cloud_symbols="XAUUSD,BTC-USD,ETH-USD,SOL-USD",
+        cloud_lot_size=0.01,
+        metaapi_token="tok-123",
+        metaapi_account_id="acc-uuid",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        info = await trader.verify_connection()
+        assert info["available_symbols"] == {"XAUUSD": "XAUUSDm"}
+        assert set(info["missing_symbols"]) == {"BTC-USD", "ETH-USD", "SOL-USD"}
+
+        buy_xau = ScanSignal(
+            symbol="XAUUSD", display_name="Gold", timeframe="5m", source="nse_public",
+            price=3795.20, change_pct=0.2, action="BUY", confidence=88,
+            entry_price=3795.20, stop_loss=3785.00, target_1=3805.0, target_2=3815.0, target_3=3825.0,
+            ema_fast=3792.0, ema_slow=3789.0, rsi=58.0, atr=4.0, adx=25.0, reason="Strong BUY",
+        )
+        buy_btc = buy_xau.model_copy(update={"symbol": "BTC-USD", "display_name": "Bitcoin"})
+        evs1 = await trader.sync_signals([buy_xau, buy_btc])
+        assert len(evs1) == 1 and evs1[0]["action"] == "BUY" and evs1[0]["symbol"] == "XAUUSDm"
+
+        # Trail SL higher
+        evs2 = await trader.sync_signals([buy_xau.model_copy(update={"stop_loss": 3794.0})])
+        assert len(evs2) == 1 and evs2[0]["action"] == "TRAIL_SL"
+        assert state["positions"][0]["stopLoss"] == 3794.0
+
+        # Opposite SELL closes BUY and opens SELL
+        sell_xau = buy_xau.model_copy(update={"action": "SELL", "entry_price": 3795.0, "stop_loss": 3805.0, "target_3": 3765.0})
+        evs3 = await trader.sync_signals([sell_xau])
+        assert [e["action"] for e in evs3] == ["CLOSE", "SELL"]
+
+        # Real account blocked unless cloud_allow_live_trading=True
+        state["trade_mode"] = "ACCOUNT_TRADE_MODE_REAL"
+        with pytest.raises(CloudTraderError, match="CLOUD_ALLOW_LIVE_TRADING"):
+            await trader.sync_signals([buy_xau])
+    finally:
+        await trader.close()
+
+
+@pytest.mark.asyncio
+async def test_cloud_oanda_gold_and_endpoints(tmp_path: Path) -> None:
+    import json as _json
+    import httpx
+    from dhan_bot.cloud_trader import CloudTrader
+    from dhan_bot.scanner import ScanSignal
+
+    state: dict = {"trades": []}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/summary"):
+            return httpx.Response(200, json={"account": {"id": "101-001", "balance": "10000.00", "NAV": "10000.00", "currency": "USD"}})
+        if url.endswith("/openTrades"):
+            return httpx.Response(200, json={"trades": list(state["trades"])})
+        if url.endswith("/orders") and request.method == "POST":
+            body = _json.loads(request.content.decode("utf-8"))["order"]
+            state["trades"].append({
+                "id": "t-1", "instrument": body["instrument"], "currentUnits": body["units"],
+                "stopLossOrder": {"price": body["stopLossOnFill"]["price"]},
+            })
+            return httpx.Response(201, json={"orderCreateTransaction": {"id": "o-1"}})
+        if url.endswith("/trades/t-1/orders") and request.method == "PUT":
+            body = _json.loads(request.content.decode("utf-8"))
+            state["trades"][0]["stopLossOrder"]["price"] = body["stopLoss"]["price"]
+            return httpx.Response(200, json={"stopLossOrderTransaction": {"id": "sl-2"}})
+        if url.endswith("/trades/t-1/close") and request.method == "PUT":
+            state["trades"].clear()
+            return httpx.Response(200, json={"orderFillTransaction": {"id": "c-1"}})
+        return httpx.Response(404)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        enable_background_scanner=False,
+        cloud_enabled=True,
+        cloud_provider="oanda",
+        cloud_symbols="XAUUSD,BTC-USD",
+        cloud_lot_size=0.02,
+        oanda_api_token="oanda-tok",
+        oanda_account_id="101-001",
+        oanda_env="practice",
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    trader = CloudTrader(cfg, http=client)
+    try:
+        buy_xau = ScanSignal(
+            symbol="XAUUSD", display_name="Gold", timeframe="5m", source="nse_public",
+            price=3795.20, change_pct=0.2, action="BUY", confidence=88,
+            entry_price=3795.20, stop_loss=3785.00, target_1=3805.0, target_2=3815.0, target_3=3825.0,
+            ema_fast=3792.0, ema_slow=3789.0, rsi=58.0, atr=4.0, adx=25.0, reason="Strong BUY",
+        )
+        evs = await trader.sync_signals([buy_xau])
+        assert len(evs) == 1 and evs[0]["symbol"] == "XAU_USD" and evs[0]["units"] == "2"
+
+        evs_trail = await trader.sync_signals([buy_xau.model_copy(update={"stop_loss": 3793.5})])
+        assert len(evs_trail) == 1 and evs_trail[0]["action"] == "TRAIL_SL"
+
+        app = create_app(
+            settings=cfg,
+            dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+            public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+            env_path=tmp_path / ".env",
+            cloud_trader=trader,
+        )
+        with TestClient(app) as tc:
+            st = tc.get("/api/cloud/status").json()
+            assert st["connected"] is True and st["provider"] == "oanda"
+            assert st["available_symbols"] == {"XAUUSD": "XAU_USD"}
+    finally:
+        await trader.close()
 
 
 
