@@ -1806,6 +1806,14 @@ async def test_cloud_oanda_gold_and_endpoints(tmp_path: Path) -> None:
             cloud_trader=trader,
         )
         with TestClient(app) as tc:
+            home_html = tc.get("/").text
+            assert "Delta Exchange Auto-Trade" in home_html
+            assert 'id="deltaApiKey"' in home_html and 'id="deltaApiSecret"' in home_html
+            assert "demo.delta.exchange" in home_html
+            assert "Mobile / MT5 Auto-Trade" not in home_html
+            assert 'id="metaapiToken"' not in home_html
+            assert 'id="mt5LoginCloud"' not in home_html
+
             st = tc.get("/api/cloud/status").json()
             assert st["connected"] is True and st["provider"] == "oanda"
             assert st["available_symbols"] == {"XAUUSD": "XAU_USD"}
@@ -2794,6 +2802,14 @@ async def test_cloud_delta_india_demo_gold_crypto_hmac_and_endpoints(tmp_path: P
             cloud_trader=trader,
         )
         with TestClient(app) as tc:
+            home_html = tc.get("/").text
+            assert "Delta Exchange Auto-Trade" in home_html
+            assert 'id="deltaApiKey"' in home_html and 'id="deltaApiSecret"' in home_html
+            assert "demo.delta.exchange" in home_html
+            assert "Mobile / MT5 Auto-Trade" not in home_html
+            assert 'id="metaapiToken"' not in home_html
+            assert 'id="mt5LoginCloud"' not in home_html
+
             st = tc.get("/api/cloud/status").json()
             assert st["connected"] is True and st["provider"] == "delta"
             assert st["delta_key_configured"] is True and st["balance"] == pytest.approx(10000.5, abs=0.01)

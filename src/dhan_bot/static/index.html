@@ -153,7 +153,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true)">Scan Market Now</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
-      <button class="btn-ghost" onclick="toggleMt5Box()">Mobile / MT5 Auto-Trade</button>
+      <button class="btn-ghost" onclick="toggleDeltaBox()">Delta Exchange Auto-Trade</button>
       <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
@@ -188,24 +188,19 @@
     </div>
   </div>
 
-  <div id="mt5Box" class="dhan-box">
+  <div id="deltaBox" class="dhan-box">
     <div class="panel-head">
-      <h2>24/7 Mobile &amp; MT5 Auto-Trade — Gold (XAUUSD) &amp; Available Crypto</h2>
-      <button class="btn-ghost" onclick="toggleMt5Box()">Close</button>
+      <h2>Delta Exchange India — 24/7 Cloud Demo &amp; Live Auto-Trade</h2>
+      <button class="btn-ghost" onclick="toggleDeltaBox()">Close</button>
     </div>
     <p class="muted" style="margin:4px 0 8px;">
-      <strong>No Laptop Needed (Mobile 24/7):</strong> Connect using only your <strong>MT5 Login ID, Master Password &amp; Broker Server</strong> (every trade shows live in your MT5 Mobile App), or use <strong>OANDA</strong> (Free Practice Demo &amp; Live Gold/FX API).
-      If your broker only shows <strong>Gold (XAUUSD)</strong>, missing crypto symbols are safely skipped.
+      <strong>No Laptop Needed (24/7 Cloud):</strong> Connect your free <strong>Delta Exchange India Demo</strong> (or Live) API keys to auto-trade <strong>BTC-USD (BTCUSD), ETH-USD (ETHUSD), SOL-USD (SOLUSD) &amp; Gold (XAUUSD &rarr; PAXGUSD)</strong> on every closed-candle signal.
     </p>
-    <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking 24/7 Cloud Auto-Trade status...</div>
+    <div id="cloudStatusMsg" class="muted" style="margin-bottom:8px;">Checking Delta Exchange Auto-Trade status...</div>
+    <input id="cloudProvider" type="hidden" value="delta" />
     <div class="form-grid">
-      <select id="cloudProvider" onchange="toggleCloudProviderFields()">
-        <option value="delta">Delta Exchange India (Free Demo Gold PAXG &amp; Crypto)</option>
-        <option value="metaapi">MetaApi (MT5 Mobile App Cloud 24/7)</option>
-        <option value="oanda">OANDA v20 (Free Gold/FX Cloud Demo &amp; Live)</option>
-      </select>
-      <input id="cloudSymbols" value="XAUUSD,EURUSD,GBPUSD,USDJPY,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD,EURUSD)" />
-      <input id="cloudLot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot Size (0.01)" />
+      <input id="cloudSymbols" value="BTC-USD,ETH-USD,SOL-USD,XAUUSD" placeholder="Symbols (e.g. BTC-USD,ETH-USD,SOL-USD,XAUUSD)" />
+      <input id="cloudLot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot / Qty Size (0.01)" />
       <select id="cloudTimeframe">
         <option value="sync" selected>Match Dashboard TF (Auto)</option>
         <option value="1m">1m (Fast Scalp)</option>
@@ -214,77 +209,42 @@
         <option value="1h">1h</option>
       </select>
       <select id="cloudEnabled">
-        <option value="false">Cloud Mobile Auto-Trade OFF</option>
-        <option value="true">Cloud Mobile Auto-Trade ON (24/7 Render)</option>
+        <option value="false">Delta Auto-Trade OFF</option>
+        <option value="true">Delta Auto-Trade ON (24/7 Cloud)</option>
       </select>
       <select id="cloudAllowLive">
-        <option value="false">Demo / Practice Only (Safe)</option>
-        <option value="true">Allow Real-Money Account</option>
+        <option value="false">Demo / Testnet Only (Safe)</option>
+        <option value="true">Allow Live India Real Funds</option>
       </select>
-    </div>
-    <div id="metaapiFields" class="form-grid" style="margin-top:8px;">
-      <div class="muted" style="grid-column:1 / -1;font-size:12px;">
-        Enter your <strong>MT5 Login ID</strong>, <strong>Master Password</strong>, <strong>Broker Server</strong> &amp; <strong>MetaApi Token</strong> below.
-      </div>
-      <input id="mt5LoginCloud" placeholder="MT5 Login ID (e.g. 50123456)" oninput="autoEnableCloud()" />
-      <input id="mt5PasswordCloud" type="password" placeholder="MT5 Master Password (saved in phone browser)" oninput="autoEnableCloud()" />
-      <input id="mt5ServerCloud" placeholder="Broker Server (e.g. Exness-MT5Trial7)" oninput="autoEnableCloud()" />
-      <div id="metaapiTokenRow" style="grid-column:1 / -1;">
-        <div class="muted" id="metaapiTokenLabel" style="margin-bottom:4px;font-size:11px;">MetaApi Auth Token (get free token at <strong>app.metaapi.cloud/token</strong>):</div>
-        <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0;">
-          <input id="metaapiToken" type="text" autocomplete="off" spellcheck="false" placeholder="Paste MetaApi Auth Token here" oninput="autoEnableCloud()" style="flex:1;min-width:0;" />
-          <button type="button" class="btn-ghost" onclick="clearMetaapiToken()" style="flex-shrink:0;padding:7px 10px;" title="Clear Token Box">Clear</button>
-        </div>
-      </div>
-      <input id="metaapiAccountId" type="hidden" value="" />
-      <input id="metaapiRegion" type="hidden" value="" />
-    </div>
-    <div id="oandaFields" class="form-grid" style="margin-top:8px;display:none;">
-      <input id="oandaToken" type="password" placeholder="OANDA Personal Access Token" oninput="autoEnableCloud()" />
-      <input id="oandaAccountId" placeholder="OANDA Account ID (e.g. 101-001-...)" oninput="autoEnableCloud()" />
-      <select id="oandaEnv">
-        <option value="practice">Practice (Free Demo)</option>
-        <option value="live">Live (Real Money)</option>
-      </select>
-    </div>
-    <div id="deltaFields" class="form-grid" style="margin-top:8px;display:none;">
-      <div class="muted" id="deltaIpHint" style="grid-column:1 / -1;font-size:12px;">
-        Free India Demo at <strong>demo.delta.exchange</strong> (No KYC for Demo) &rarr; Profile &rarr; <strong>API Keys</strong>.
-        <span id="deltaIpValueRow" style="display:none;">Server Outbound IP: <code id="deltaServerIp"></code> <button type="button" class="btn-ghost" onclick="copyDeltaIp()" style="padding:2px 8px;font-size:11px;">Copy IP</button></span>
-      </div>
-      <input id="deltaApiKey" type="text" autocomplete="off" spellcheck="false" placeholder="Delta API Key" oninput="autoEnableCloud()" />
-      <input id="deltaApiSecret" type="password" autocomplete="off" placeholder="Delta API Secret" oninput="autoEnableCloud()" />
       <select id="deltaEnv">
-        <option value="demo">Demo (Free Testnet - India)</option>
+        <option value="demo">Demo (Free Testnet - India: demo.delta.exchange)</option>
         <option value="live">Live India (Real Funds)</option>
       </select>
     </div>
-    <div class="controls" style="margin-top:10px;">
-      <button id="saveCloudBtn" class="btn-primary" onclick="saveCloudSettings()">Save &amp; Connect 24/7 Mobile Auto-Trade</button>
-      <button type="button" class="btn-ghost" onclick="resetCloudSaved()">Clear / Reset Saved Details</button>
+    <div id="deltaFields" class="form-grid" style="margin-top:8px;">
+      <div class="muted" id="deltaIpHint" style="grid-column:1 / -1;font-size:12px;">
+        <strong>API Whitelist Helper:</strong>
+        <span id="deltaIpValueRow" style="display:none;">Server Outbound IP: <code id="deltaServerIp"></code> <button type="button" class="btn-ghost" onclick="copyDeltaIp()" style="padding:2px 8px;font-size:11px;">Copy IP</button></span>
+      </div>
+      <input id="deltaApiKey" type="text" autocomplete="off" spellcheck="false" placeholder="Paste Delta Exchange API Key here" oninput="autoEnableCloud()" />
+      <div style="display:flex;gap:6px;align-items:center;width:100%;min-width:0;">
+        <input id="deltaApiSecret" type="password" autocomplete="off" placeholder="Paste Delta Exchange API Secret here" oninput="autoEnableCloud()" style="flex:1;min-width:0;" />
+        <button type="button" class="btn-ghost" onclick="toggleSecretMask('deltaApiSecret', this)" style="flex-shrink:0;padding:7px 10px;">Show</button>
+      </div>
     </div>
-
-    <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
-    <div class="muted" style="margin-bottom:6px;"><strong>Optional Windows PC Direct MT5 (Free, Local Terminal):</strong></div>
-    <div id="mt5StatusMsg" class="muted" style="margin-bottom:8px;">Checking Windows MT5 status...</div>
-    <div class="form-grid">
-      <input id="mt5Symbols" value="XAUUSD,BTC-USD,ETH-USD,SOL-USD" placeholder="Symbols (e.g. XAUUSD)" />
-      <input id="mt5Lot" type="number" step="0.01" min="0.01" value="0.01" placeholder="Lot Size (0.01)" />
-      <select id="mt5Timeframe">
-        <option value="1m">1m (Fast Scalp)</option>
-        <option value="5m" selected>5m (Recommended)</option>
-        <option value="15m">15m</option>
-        <option value="1h">1h</option>
-      </select>
-      <select id="mt5Enabled">
-        <option value="false">PC MT5 Auto-Trade OFF</option>
-        <option value="true">PC MT5 Auto-Trade ON (Windows Local)</option>
-      </select>
-      <select id="mt5AllowLive">
-        <option value="false">Demo MT5 Account Only (Safe)</option>
-        <option value="true">Allow Real-Money MT5 Account</option>
-      </select>
-      <button onclick="saveMt5Settings()">Save Windows MT5</button>
+    <div class="controls" style="margin-top:10px;">
+      <button id="saveCloudBtn" class="btn-primary" onclick="saveCloudSettings()">Save &amp; Connect Delta Exchange</button>
+      <button type="button" class="btn-ghost" onclick="resetCloudSaved()">Clear / Reset Saved Keys</button>
+    </div>
+    <div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-top:12px;background:#0d1322;font-size:12px;line-height:1.65;">
+      <strong>Delta Exchange Demo Account कैसे कनेक्ट करें (Step-by-Step Guide):</strong>
+      <ol style="margin:6px 0 0 18px;padding:0;color:var(--muted);">
+        <li><strong>अकाउंट खोलें (No KYC for Demo):</strong> मोबाइल या लैपटॉप ब्राउज़र में <strong>demo.delta.exchange</strong> पर Sign Up / Login करें।</li>
+        <li><strong>API Key बनाएँ:</strong> ऊपर दाएँ <strong>Profile &rarr; API Keys &rarr; Create New API Key</strong> खोलें। कोई नाम दें, <strong>Trading</strong> अनुमति ON करें (IP Whitelist में ऊपर दिख रहा Server IP कॉपी करके डालें या खाली छोड़ें यदि विकल्प हो)।</li>
+        <li><strong>ऊपर बॉक्स में डालें:</strong> जनरेट हुई <strong>Delta API Key</strong> व <strong>Delta API Secret</strong> ऊपर दोनों बॉक्स में पेस्ट करें और Environment में <strong>Demo (Free Testnet - India)</strong> चुनें।</li>
+        <li><strong>Save &amp; Connect दबाएँ:</strong> ऊपर स्टेटस हरा (<strong>24/7 Cloud ON (DELTA DEMO)</strong>) दिखते ही अकाउंट जुड़ जाएगा।</li>
+        <li><strong>ऑटो-ट्रेडिंग:</strong> जुड़ने के बाद जब भी बॉट को बंद कैंडल पर नया BUY/SELL सिग्नल मिलेगा, वह <strong>BTC-USD (BTCUSD)</strong>, <strong>ETH-USD (ETHUSD)</strong>, <strong>SOL-USD (SOLUSD)</strong> और डेल्टा प्रोडक्ट्स में उपलब्ध होने पर <strong>Gold (XAUUSD &rarr; PAXGUSD)</strong> पर स्वतः ट्रेड व SL/Target लगाएगा।</li>
+      </ol>
     </div>
   </div>
 
@@ -432,25 +392,18 @@ let cloudSyncAttempted = false;
     const rawCloud = localStorage.getItem("dhan_cloud_cfg");
     if (rawCloud) {
       const c = JSON.parse(rawCloud);
-      if (c.cloud_provider) document.getElementById("cloudProvider").value = c.cloud_provider;
-      if (c.cloud_symbols) document.getElementById("cloudSymbols").value = c.cloud_symbols;
+      document.getElementById("cloudProvider").value = "delta";
+      if (c.cloud_symbols && String(c.cloud_symbols).includes("BTC-USD")) document.getElementById("cloudSymbols").value = c.cloud_symbols;
       if (c.cloud_lot_size) document.getElementById("cloudLot").value = c.cloud_lot_size;
       if (c.cloud_timeframe) document.getElementById("cloudTimeframe").value = c.cloud_timeframe;
       if (typeof c.cloud_enabled === "boolean") document.getElementById("cloudEnabled").value = c.cloud_enabled ? "true" : "false";
       if (typeof c.cloud_allow_live_trading === "boolean") document.getElementById("cloudAllowLive").value = c.cloud_allow_live_trading ? "true" : "false";
-      if (c.metaapi_token) document.getElementById("metaapiToken").value = c.metaapi_token;
-      if (c.metaapi_account_id) document.getElementById("metaapiAccountId").value = c.metaapi_account_id;
-      if (c.metaapi_region !== undefined) document.getElementById("metaapiRegion").value = c.metaapi_region;
-      if (c.mt5_login) document.getElementById("mt5LoginCloud").value = c.mt5_login;
-      if (c.mt5_password) document.getElementById("mt5PasswordCloud").value = c.mt5_password;
-      if (c.mt5_server) document.getElementById("mt5ServerCloud").value = c.mt5_server;
-      if (c.oanda_api_token) document.getElementById("oandaToken").value = c.oanda_api_token;
-      if (c.oanda_account_id) document.getElementById("oandaAccountId").value = c.oanda_account_id;
-      if (c.oanda_env) document.getElementById("oandaEnv").value = c.oanda_env;
-      if (!c.explicit_off && c.metaapi_token && c.mt5_login && c.mt5_password && c.mt5_server) {
+      if (c.delta_api_key) document.getElementById("deltaApiKey").value = c.delta_api_key;
+      if (c.delta_api_secret) document.getElementById("deltaApiSecret").value = c.delta_api_secret;
+      if (c.delta_env) document.getElementById("deltaEnv").value = c.delta_env;
+      if (!c.explicit_off && c.delta_api_key && c.delta_api_secret) {
         document.getElementById("cloudEnabled").value = "true";
       }
-      toggleCloudProviderFields();
     }
   } catch (_) {}
 })();
@@ -470,24 +423,24 @@ function toggleTgBox() {
   document.getElementById("tgBox").classList.toggle("open");
 }
 
-function toggleMt5Box() {
-  const box = document.getElementById("mt5Box");
+function toggleDeltaBox() {
+  const box = document.getElementById("deltaBox");
   box.classList.toggle("open");
   if (box.classList.contains("open")) {
     refreshCloudStatus();
-    refreshMt5Status();
   }
+}
+
+function toggleSecretMask(inputId, btn) {
+  const inp = document.getElementById(inputId);
+  if (!inp) return;
+  const hidden = inp.type === "password";
+  inp.type = hidden ? "text" : "password";
+  if (btn) btn.textContent = hidden ? "Hide" : "Show";
 }
 
 function autoEnableCloud() {
   document.getElementById("cloudEnabled").value = "true";
-}
-
-function toggleCloudProviderFields() {
-  const prov = document.getElementById("cloudProvider").value;
-  document.getElementById("metaapiFields").style.display = prov === "metaapi" ? "grid" : "none";
-  document.getElementById("oandaFields").style.display = prov === "oanda" ? "grid" : "none";
-  document.getElementById("deltaFields").style.display = prov === "delta" ? "grid" : "none";
 }
 
 function copyDeltaIp() {
@@ -497,98 +450,6 @@ function copyDeltaIp() {
   }
 }
 
-let cloudDeployTimer = null;
-
-function scheduleCloudVerifyRetry(delayMs = 5000, attempt = 1) {
-  if (cloudDeployTimer) clearTimeout(cloudDeployTimer);
-  cloudDeployTimer = setTimeout(async () => {
-    cloudDeployTimer = null;
-    try {
-      const raw = localStorage.getItem("dhan_cloud_cfg");
-      if (!raw) return;
-      const c = JSON.parse(raw);
-      if (!c || c.explicit_off) return;
-      if (/^\d+$/.test(String(c.metaapi_account_id || "").trim())) {
-        c.metaapi_account_id = "";
-        localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-      }
-      const stEl = document.getElementById("cloudStatusMsg");
-      let res;
-      let body;
-      if (c.metaapi_account_id) {
-        res = await apiFetch("/api/cloud/status");
-        body = await readJsonSafe(res);
-      } else {
-        const stFirst = await apiFetch("/api/cloud/status");
-        const stBody = await readJsonSafe(stFirst);
-        if (stFirst.ok && (stBody.connected || stBody.metaapi_account_id || stBody.deploy_blocked)) {
-          res = stFirst;
-          body = stBody;
-        } else {
-          res = await apiFetch("/api/cloud/settings", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(Object.assign({}, c, { cloud_enabled: true, verify: true })),
-          });
-          body = await readJsonSafe(res);
-        }
-      }
-      if (body.metaapi_account_id || body.metaapi_region || body.mt5_server || body.metaapi_tx_id) {
-        if (body.metaapi_account_id) c.metaapi_account_id = body.metaapi_account_id;
-        if (body.metaapi_region) c.metaapi_region = body.metaapi_region;
-        if (body.mt5_server) c.mt5_server = body.mt5_server;
-        if (body.metaapi_tx_id) c.metaapi_tx_id = body.metaapi_tx_id;
-        localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-      }
-      if (res.ok && body.connected) {
-        await refreshCloudStatus();
-        notify(body.message || "24/7 Mobile Cloud Connected (Live MT5)!");
-        await scanMarket(false);
-        return;
-      }
-      const errStr = String(body.last_error || body.detail || "").toLowerCase();
-      if (
-        body.deploy_blocked ||
-        errStr.includes("top up") ||
-        errStr.includes("forbiddenerror") ||
-        errStr.includes("(403)") ||
-        errStr.includes("billing") ||
-        errStr.includes("unauthorized") ||
-        errStr.includes("token") ||
-        errStr.includes("disabled")
-      ) {
-        await refreshCloudStatus();
-        return;
-      }
-      if (errStr.includes("not found") || errStr.includes("does not exist")) {
-        c.metaapi_account_id = "";
-        localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-        await refreshCloudStatus();
-        return;
-      }
-      if (body.validation_pending) {
-        const nextDelayMs = Math.max(10000, Number(body.retry_after_sec || 62) * 1000);
-        if (stEl) stEl.textContent = body.message || `MetaApi broker validation in progress — checking in ~${Math.round(nextDelayMs / 1000)}s...`;
-        if (attempt < 15) scheduleCloudVerifyRetry(nextDelayMs, attempt + 1);
-        else await refreshCloudStatus();
-        return;
-      }
-      const waitLonger = errStr.includes("429") || errStr.includes("cooldown");
-      const stillWarming = body.deploying || waitLonger || (c.metaapi_account_id && !errStr.includes("disabled"));
-      if (stillWarming && attempt < 15) {
-        if (stEl) {
-          stEl.textContent = waitLonger
-            ? "MetaApi rate-limit cooldown active — auto-retrying safely in ~15s..."
-            : `Waiting for MetaApi broker deploy... check (${attempt}/15)`;
-        }
-        scheduleCloudVerifyRetry(waitLonger ? 16000 : 5000, attempt + 1);
-      } else {
-        await refreshCloudStatus();
-      }
-    } catch (_) {}
-  }, delayMs);
-}
-
 async function refreshCloudStatus() {
   const el = document.getElementById("cloudStatusMsg");
   try {
@@ -596,105 +457,63 @@ async function refreshCloudStatus() {
     const d = await readJsonSafe(res);
     const rawCloud = localStorage.getItem("dhan_cloud_cfg");
     const hasLocalCloud = Boolean(rawCloud);
-    const serverHasConfig = Boolean(d.cloud_configured || d.metaapi_token_configured || d.oanda_token_configured);
+    const serverHasConfig = Boolean(d.cloud_provider === "delta" && (d.cloud_configured || d.delta_key_configured));
+    document.getElementById("cloudProvider").value = "delta";
     if (serverHasConfig || !hasLocalCloud) {
-      document.getElementById("cloudProvider").value = d.cloud_provider || "metaapi";
-      document.getElementById("cloudSymbols").value = (d.cloud_symbols || ["XAUUSD"]).join(",");
+      if (d.cloud_symbols && d.cloud_symbols.length && d.cloud_provider === "delta") {
+        document.getElementById("cloudSymbols").value = d.cloud_symbols.join(",");
+      }
       document.getElementById("cloudLot").value = d.cloud_lot_size || 0.01;
       document.getElementById("cloudTimeframe").value = d.cloud_timeframe || "sync";
-      document.getElementById("cloudEnabled").value = d.cloud_enabled ? "true" : "false";
+      document.getElementById("cloudEnabled").value = (d.cloud_provider === "delta" && d.cloud_enabled) ? "true" : "false";
       document.getElementById("cloudAllowLive").value = d.cloud_allow_live_trading ? "true" : "false";
     }
-    if (d.metaapi_account_id && !document.getElementById("metaapiAccountId").value) {
-      document.getElementById("metaapiAccountId").value = d.metaapi_account_id;
-    }
-    if (d.metaapi_region !== undefined && d.metaapi_region) {
-      document.getElementById("metaapiRegion").value = d.metaapi_region;
-    }
-    document.getElementById("metaapiTokenRow").style.display = "block";
-    if (d.metaapi_token_configured) {
-      document.getElementById("metaapiToken").placeholder = "MetaApi Token Already Saved on Server (paste new token here to update)";
-    } else {
-      document.getElementById("metaapiToken").placeholder = "Paste MetaApi Auth Token from app.metaapi.cloud/token";
-    }
-    if (d.oanda_token_configured) {
-      document.getElementById("oandaToken").placeholder = "OANDA Token Already Saved (leave blank to keep)";
-    }
-    if (d.oanda_env) document.getElementById("oandaEnv").value = d.oanda_env;
     if (d.delta_key_configured) {
       document.getElementById("deltaApiKey").placeholder = "Delta API Key Already Saved (leave blank to keep)";
+    } else {
+      document.getElementById("deltaApiKey").placeholder = "Paste Delta Exchange API Key here";
     }
     if (d.delta_secret_configured) {
       document.getElementById("deltaApiSecret").placeholder = "Delta API Secret Already Saved (leave blank to keep)";
+    } else {
+      document.getElementById("deltaApiSecret").placeholder = "Paste Delta Exchange API Secret here";
     }
     if (d.delta_env) document.getElementById("deltaEnv").value = d.delta_env;
     if (d.server_outbound_ip) {
       document.getElementById("deltaServerIp").textContent = d.server_outbound_ip;
       document.getElementById("deltaIpValueRow").style.display = "inline";
     }
-    toggleCloudProviderFields();
-    if (d.connected) {
+    if (d.connected && d.provider === "delta") {
       const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
       const miss = (d.missing_symbols || []).join(", ");
-      el.innerHTML = `<span class="pos">24/7 Cloud ON (${String(d.provider || "").toUpperCase()} ${String(d.trade_mode || "demo").toUpperCase()} | Balance: ${d.balance} ${d.currency}) | Active: ${avail}</span>` + (miss ? ` <span class="muted">| Skipped: ${miss}</span>` : "");
-    } else if (d.metaapi_token_configured && !d.metaapi_account_id && !d.last_error) {
-      el.textContent = "Server bridge ready — enter MT5 Login ID, Master Password & Broker Server below and click Save & Connect.";
-    } else if (d.last_error) {
-      el.innerHTML = `<span class="neg">Cloud Issue: ${d.last_error}</span>`;
+      el.innerHTML = `<span class="pos">24/7 Cloud ON (DELTA ${String(d.trade_mode || "demo").toUpperCase()} | Balance: ${d.balance} ${d.currency}) | Active: ${avail}</span>` + (miss ? ` <span class="muted">| Skipped: ${miss}</span>` : "");
+    } else if (d.last_error && d.cloud_provider === "delta") {
+      el.innerHTML = `<span class="neg">Delta Error: ${d.last_error}</span>`;
     } else {
-      el.textContent = "24/7 Mobile Auto-Trade NOT connected yet — pick Delta Exchange India (Free Demo) or MT5/MetaApi below and tap Save & Connect.";
+      el.textContent = "Delta Exchange NOT connected yet — paste your Demo API Key & Secret below and tap Save & Connect Delta Exchange.";
     }
   } catch (err) {
     if (el) el.textContent = err.message;
   }
 }
 
-async function clearMetaapiToken() {
-  const el = document.getElementById("metaapiToken");
-  if (el) {
-    el.value = "";
-    el.placeholder = "Paste NEW MetaApi Auth Token here";
-    el.focus();
-  }
-  document.getElementById("metaapiAccountId").value = "";
-  try {
-    const raw = localStorage.getItem("dhan_cloud_cfg");
-    if (raw) {
-      const c = JSON.parse(raw);
-      c.metaapi_token = "";
-      c.metaapi_account_id = "";
-      localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-    }
-  } catch (_) {}
-  notify("Token box cleared — now paste your new MetaApi Token & tap Save & Connect.");
-}
-
 async function resetCloudSaved() {
-  if (cloudDeployTimer) {
-    clearTimeout(cloudDeployTimer);
-    cloudDeployTimer = null;
-  }
   localStorage.removeItem("dhan_cloud_cfg");
-  document.getElementById("mt5LoginCloud").value = "";
-  document.getElementById("mt5PasswordCloud").value = "";
-  document.getElementById("mt5ServerCloud").value = "";
-  document.getElementById("metaapiToken").value = "";
-  document.getElementById("metaapiToken").placeholder = "Paste MetaApi Auth Token here";
-  document.getElementById("metaapiAccountId").value = "";
-  document.getElementById("metaapiRegion").value = "";
   document.getElementById("deltaApiKey").value = "";
+  document.getElementById("deltaApiKey").placeholder = "Paste Delta Exchange API Key here";
   document.getElementById("deltaApiSecret").value = "";
+  document.getElementById("deltaApiSecret").placeholder = "Paste Delta Exchange API Secret here";
   document.getElementById("cloudEnabled").value = "false";
   cloudSyncAttempted = true;
   try {
     await apiFetch("/api/cloud/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cloud_enabled: false, clear_saved: true, verify: false }),
+      body: JSON.stringify({ cloud_enabled: false, cloud_provider: "delta", clear_saved: true, verify: false }),
     });
   } catch (_) {}
   await refreshCloudStatus();
-  notify("All old MT5 & MetaApi details cleared cleanly — enter fresh details and tap Save & Connect.");
+  notify("Saved Delta Exchange details cleared — enter your fresh API Key & Secret and tap Save & Connect.");
 }
 
 async function saveCloudSettings() {
@@ -703,46 +522,25 @@ async function saveCloudSettings() {
   const origBtnTxt = saveBtn ? saveBtn.textContent : "";
   if (saveBtn) {
     saveBtn.disabled = true;
-    saveBtn.textContent = "Connecting MT5...";
+    saveBtn.textContent = "Connecting Delta...";
   }
   try {
-    const mt5Login = document.getElementById("mt5LoginCloud").value.trim();
-    const mt5Password = document.getElementById("mt5PasswordCloud").value;
-    const mt5Server = document.getElementById("mt5ServerCloud").value.trim();
-    const metaapiTok = document.getElementById("metaapiToken").value.trim();
-    const oandaTok = document.getElementById("oandaToken").value.trim();
     const deltaKey = document.getElementById("deltaApiKey").value.trim();
     const deltaSecret = document.getElementById("deltaApiSecret").value.trim();
-    const prov = document.getElementById("cloudProvider").value;
     let enabled = document.getElementById("cloudEnabled").value === "true";
-    const hasAnyInput = prov === "metaapi"
-      ? Boolean(mt5Login || mt5Password || mt5Server || metaapiTok)
-      : (prov === "delta" ? Boolean(deltaKey || deltaSecret) : Boolean(oandaTok || document.getElementById("oandaAccountId").value.trim()));
+    const hasAnyInput = Boolean(deltaKey || deltaSecret);
     const explicitOff = !enabled && !hasAnyInput;
     if (!enabled && hasAnyInput) {
       enabled = true;
       document.getElementById("cloudEnabled").value = "true";
     }
-    // Always let backend re-resolve account by MT5 Login+Server+Password instead of holding a stale/deleted hidden ID
-    if (prov === "metaapi" && mt5Login && mt5Password && mt5Server) {
-      document.getElementById("metaapiAccountId").value = "";
-    }
     const payload = {
       cloud_enabled: enabled,
-      cloud_provider: prov,
+      cloud_provider: "delta",
       cloud_allow_live_trading: document.getElementById("cloudAllowLive").value === "true",
       cloud_lot_size: Number(document.getElementById("cloudLot").value || 0.01),
-      cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "XAUUSD",
+      cloud_symbols: document.getElementById("cloudSymbols").value.trim() || "BTC-USD,ETH-USD,SOL-USD,XAUUSD",
       cloud_timeframe: document.getElementById("cloudTimeframe").value,
-      metaapi_token: metaapiTok,
-      metaapi_account_id: document.getElementById("metaapiAccountId").value.trim(),
-      metaapi_region: document.getElementById("metaapiRegion").value,
-      mt5_login: mt5Login,
-      mt5_password: mt5Password,
-      mt5_server: mt5Server,
-      oanda_api_token: oandaTok,
-      oanda_account_id: document.getElementById("oandaAccountId").value.trim(),
-      oanda_env: document.getElementById("oandaEnv").value,
       delta_api_key: deltaKey,
       delta_api_secret: deltaSecret,
       delta_env: document.getElementById("deltaEnv").value,
@@ -751,9 +549,7 @@ async function saveCloudSettings() {
     const storageCfg = Object.assign({}, payload, { explicit_off: explicitOff });
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
     if (statusEl) {
-      statusEl.textContent = prov === "delta"
-        ? "Connecting Delta Exchange India Demo/Live API..."
-        : (prov === "oanda" ? "Connecting OANDA Cloud API..." : "Connecting real MT5 account via MetaApi...");
+      statusEl.textContent = "Connecting Delta Exchange India Demo/Live API...";
     }
     const res = await apiFetch("/api/cloud/settings", {
       method: "POST",
@@ -764,44 +560,13 @@ async function saveCloudSettings() {
     if (!res.ok) {
       const detail = String(body.detail || res.statusText || "");
       if (statusEl) statusEl.innerHTML = `<span class="neg">Not Connected: ${detail}</span>`;
-      if (detail.includes("MetaApi Auth Token") || detail.includes("METAAPI_TOKEN")) {
-        document.getElementById("metaapiTokenRow").style.display = "block";
-        document.getElementById("metaapiToken").focus();
-      }
-      return notify("Cloud Auto-Trade error: " + detail);
-    }
-    if (body.metaapi_account_id && !/^\d+$/.test(String(body.metaapi_account_id).trim())) {
-      document.getElementById("metaapiAccountId").value = body.metaapi_account_id;
-      storageCfg.metaapi_account_id = body.metaapi_account_id;
-    }
-    if (body.metaapi_tx_id) {
-      storageCfg.metaapi_tx_id = body.metaapi_tx_id;
-    }
-    if (body.metaapi_region) {
-      document.getElementById("metaapiRegion").value = body.metaapi_region;
-      storageCfg.metaapi_region = body.metaapi_region;
-    }
-    if (body.mt5_server) {
-      document.getElementById("mt5ServerCloud").value = body.mt5_server;
-      storageCfg.mt5_server = body.mt5_server;
+      return notify("Delta Exchange error: " + detail);
     }
     storageCfg.explicit_off = explicitOff;
     localStorage.setItem("dhan_cloud_cfg", JSON.stringify(storageCfg));
-    notify(body.message);
-    if (body.validation_pending) {
-      const waitMs = Math.max(10000, Number(body.retry_after_sec || 62) * 1000);
-      if (statusEl) statusEl.textContent = body.message || `MT5 queued on MetaApi — completing automatically in ~${Math.round(waitMs / 1000)}s...`;
-      scheduleCloudVerifyRetry(waitMs, 1);
-    } else if (body.deploying) {
-      if (statusEl) statusEl.textContent = "MT5 login accepted — waiting cleanly for broker deploy (check every 5s)...";
-      scheduleCloudVerifyRetry(5000, 1);
-    } else if (String(body.last_error || "").includes("429") || String(body.message || "").includes("429")) {
-      if (statusEl) statusEl.textContent = "MetaApi rate-limit cooldown active — auto-retrying safely shortly...";
-      scheduleCloudVerifyRetry(16000, 1);
-    } else {
-      await refreshCloudStatus();
-      await scanMarket(false);
-    }
+    notify(body.message || "Delta Exchange Connected!");
+    await refreshCloudStatus();
+    await scanMarket(false);
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     if (statusEl) statusEl.innerHTML = `<span class="neg">Connect Error: ${msg}</span>`;
@@ -812,49 +577,6 @@ async function saveCloudSettings() {
       saveBtn.textContent = origBtnTxt;
     }
   }
-}
-
-async function refreshMt5Status() {
-  const el = document.getElementById("mt5StatusMsg");
-  try {
-    const res = await apiFetch("/api/mt5/status");
-    const d = await res.json();
-    document.getElementById("mt5Symbols").value = (d.mt5_symbols || ["XAUUSD"]).join(",");
-    document.getElementById("mt5Lot").value = d.mt5_lot_size || 0.01;
-    document.getElementById("mt5Timeframe").value = d.mt5_timeframe || "5m";
-    document.getElementById("mt5Enabled").value = d.mt5_enabled ? "true" : "false";
-    document.getElementById("mt5AllowLive").value = d.mt5_allow_live_trading ? "true" : "false";
-    if (d.connected) {
-      const avail = Object.keys(d.available_symbols || {}).join(", ") || "None";
-      const miss = (d.missing_symbols || []).join(", ");
-      el.textContent = `Connected (${String(d.trade_mode || "demo").toUpperCase()} #${d.account_login}) | Active: ${avail}` + (miss ? ` | Missing on broker: ${miss}` : "");
-    } else if (!d.mt5_supported) {
-      el.textContent = "Cloud/Linux mode: run start_mt5_autotrade.bat on your Windows PC alongside MetaTrader 5 to auto-trade XAUUSD.";
-    } else {
-      el.textContent = d.last_error ? `MT5 Note: ${d.last_error}` : "MT5 ready on Windows — open MetaTrader 5 and click Save & Connect MT5.";
-    }
-  } catch (err) {
-    if (el) el.textContent = err.message;
-  }
-}
-
-async function saveMt5Settings() {
-  const payload = {
-    mt5_enabled: document.getElementById("mt5Enabled").value === "true",
-    mt5_allow_live_trading: document.getElementById("mt5AllowLive").value === "true",
-    mt5_lot_size: Number(document.getElementById("mt5Lot").value || 0.01),
-    mt5_symbols: document.getElementById("mt5Symbols").value.trim() || "XAUUSD",
-    mt5_timeframe: document.getElementById("mt5Timeframe").value,
-  };
-  const res = await apiFetch("/api/mt5/settings", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  const body = await res.json();
-  if (!res.ok) return notify("MT5 error: " + (body.detail || res.statusText));
-  notify(body.message);
-  await refreshMt5Status();
 }
 
 function pricePrec(sym, val) {
@@ -955,63 +677,23 @@ async function scanMarket(manual = false) {
       if (rawCloud) {
         try {
           const c = JSON.parse(rawCloud);
-          const hasMetaapiCreds = Boolean(
-            c && (c.cloud_provider || "metaapi") === "metaapi" && c.metaapi_token && c.mt5_login && c.mt5_password && c.mt5_server
-          );
-          const hasOandaCreds = Boolean(
-            c && c.cloud_provider === "oanda" && c.oanda_api_token && c.oanda_account_id
-          );
           const hasDeltaCreds = Boolean(
             c && c.cloud_provider === "delta" && c.delta_api_key && c.delta_api_secret
           );
-          if (c && !c.explicit_off && (c.cloud_enabled || hasMetaapiCreds || hasOandaCreds || hasDeltaCreds)) {
+          if (c && !c.explicit_off && c.cloud_provider === "delta" && (c.cloud_enabled || hasDeltaCreds)) {
             cloudSyncAttempted = true;
-            if (/^\d+$/.test(String(c.metaapi_account_id || "").trim())) {
-              c.metaapi_account_id = "";
-              document.getElementById("metaapiAccountId").value = "";
-              localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-            }
-            const needsProv = (c.cloud_provider || "metaapi") === "metaapi" && c.metaapi_token && !c.metaapi_account_id && c.mt5_login && c.mt5_password && c.mt5_server;
-            const syncBody = needsProv
-              ? Object.assign({}, c, { cloud_enabled: true, verify: true })
-              : Object.assign({}, c, { cloud_enabled: true, verify: true, mt5_login: "", mt5_password: "", mt5_server: "" });
+            const syncBody = Object.assign({}, c, { cloud_provider: "delta", cloud_enabled: true, verify: true });
             const syncRes = await apiFetch("/api/cloud/settings", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify(syncBody),
             });
             const syncData = await readJsonSafe(syncRes);
-            if (syncData.metaapi_account_id || syncData.metaapi_region || syncData.mt5_server) {
-              if (syncData.metaapi_account_id) {
-                c.metaapi_account_id = syncData.metaapi_account_id;
-                document.getElementById("metaapiAccountId").value = syncData.metaapi_account_id;
-              }
-              if (syncData.metaapi_region) {
-                c.metaapi_region = syncData.metaapi_region;
-                document.getElementById("metaapiRegion").value = syncData.metaapi_region;
-              }
-              if (syncData.mt5_server) {
-                c.mt5_server = syncData.mt5_server;
-                document.getElementById("mt5ServerCloud").value = syncData.mt5_server;
-              }
-              c.cloud_enabled = true;
-              localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-            }
             if (!syncRes.ok) {
-              const detail = String(syncData.detail || syncRes.statusText || "Cloud sync failed");
-              if ((detail.toLowerCase().includes("not found") || detail.toLowerCase().includes("does not exist")) && hasMetaapiCreds) {
-                c.metaapi_account_id = "";
-                cloudSyncAttempted = false;
-                localStorage.setItem("dhan_cloud_cfg", JSON.stringify(c));
-              }
+              const detail = String(syncData.detail || syncRes.statusText || "Delta sync failed");
               const stEl = document.getElementById("cloudStatusMsg");
-              if (stEl) stEl.innerHTML = `<span class="neg">Auto-Sync Issue: ${detail}</span>`;
-              notify("Mobile Auto-Trade not connected: " + detail);
-            } else if (syncData.validation_pending) {
-              const waitMs = Math.max(10000, Number(syncData.retry_after_sec || 62) * 1000);
-              scheduleCloudVerifyRetry(waitMs, 1);
-            } else if (syncData.deploying) {
-              scheduleCloudVerifyRetry(5000, 1);
+              if (stEl) stEl.innerHTML = `<span class="neg">Delta Sync Issue: ${detail}</span>`;
+              notify("Delta Exchange not connected: " + detail);
             }
           }
         } catch (syncErr) {
@@ -1060,13 +742,13 @@ function renderStatus(data) {
   const bg = data.background_scanner ? " | 24/7 BG Monitor ON" : "";
   let cloudBadge = "";
   if (data.cloud_connected) {
-    cloudBadge = ` | Mobile Cloud: ${String(data.cloud_provider || "").toUpperCase()} Connected`;
+    cloudBadge = ` | Cloud: ${String(data.cloud_provider || "").toUpperCase()} Connected`;
   } else if (data.last_cloud_error) {
-    cloudBadge = ` | Mobile Cloud ISSUE: ${data.last_cloud_error}`;
+    cloudBadge = ` | Delta ISSUE: ${data.last_cloud_error}`;
   } else if (data.cloud_enabled && data.cloud_configured) {
-    cloudBadge = ` | Mobile Cloud: Connecting...`;
+    cloudBadge = ` | Delta: Connecting...`;
   } else {
-    cloudBadge = ` | Mobile Auto-Trade: OFF (Tap Mobile/MT5)`;
+    cloudBadge = ` | Delta Auto-Trade: OFF (Tap Delta Exchange)`;
   }
   const tgBadge = data.telegram_configured ? " | Telegram ON" : " | Telegram OFF (Connect Alerts / Render Env)";
   const dhanText = (data.dhan_connected
