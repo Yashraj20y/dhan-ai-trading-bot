@@ -1,3 +1,13 @@
+---
+title: Dhan Deep AI Trading Bot
+emoji: 📈
+colorFrom: blue
+colorTo: green
+sdk: docker
+app_port: 8080
+pinned: false
+---
+
 # Dhan Deep AI Market Scanner & Trading Dashboard
 
 NSE + 24/7 Crypto Market Scanner & Chrome/Mobile Trading Dashboard with **DhanHQ v2 API**, **EMA(9/21/50) + MACD + RSI + ADX + VWAP + Pullback Confluence**, **OHLC Candlestick Chart**, **Auto Trailing Stop-Loss (`T1 -> Entry`, `T2 -> T1`)**, and **24/7 Background Scanner**.
