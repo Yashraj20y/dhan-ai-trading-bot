@@ -1,0 +1,317 @@
+"""Deeepr AI style crypto/multi-asset verdict engine, natural-language Copilot, and Strategy Builder."""
+
+import re
+from typing import Any, Literal, Sequence
+
+from dhan_bot.scanner import (
+    Candle,
+    ScanSignal,
+    compute_adx,
+    compute_atr,
+    compute_ema,
+    compute_macd,
+    compute_rsi,
+    compute_vwap,
+    price_precision,
+)
+from dhan_bot.trade_memory import TradeMemoryEngine
+
+_SCAN_TRIGGER_PHRASES = (
+    "scan market",
+    "market scan",
+    "scan now",
+    "स्कैन मार्केट",
+    "मार्केट स्कैन",
+    "स्कैन करो",
+)
+
+
+def is_scan_command(text: str) -> bool:
+    """Return True when the user's prompt or voice input explicitly commands a market scan."""
+    low = (text or "").strip().lower()
+    return any(p in low for p in _SCAN_TRIGGER_PHRASES)
+
+
+def build_deeepr_verdict(sig: ScanSignal, memory: TradeMemoryEngine | None = None) -> dict[str, Any]:
+    """Generate structured Deeepr AI conviction thesis, volatility check, and Risk:Reward breakdown."""
+    prec = price_precision(sig.symbol, sig.dhan_segment, sig.price)
+    atr_pct = round((sig.atr / sig.price) * 100.0, 3) if sig.price > 0 else 0.0
+    vol_regime = "High Volatility" if atr_pct >= 0.65 else ("Moderate Volatility" if atr_pct >= 0.2 else "Low Volatility")
+    risk_dist = abs(sig.entry_price - sig.stop_loss) if (sig.entry_price and sig.stop_loss) else sig.atr
+    t1_rr = round(abs((sig.target_1 or 0.0) - (sig.entry_price or 0.0)) / risk_dist, 2) if (sig.target_1 and risk_dist > 0) else 0.0
+    t3_rr = round(abs((sig.target_3 or 0.0) - (sig.entry_price or 0.0)) / risk_dist, 2) if (sig.target_3 and risk_dist > 0) else 0.0
+
+    sym_lessons = [l for l in (memory.state.lessons if memory else []) if l.symbol == sig.symbol.upper()][:3]
+    sym_rules = [r for r in (memory.state.rules if memory else []) if r.symbol == sig.symbol.upper() and r.enabled]
+
+    if sig.action == "BUY":
+        thesis_hi = (
+            f"{sig.symbol} ({sig.timeframe}) में बुलिश ट्रेंड सक्रिय है: कीमत EMA{sig.ema_fast}/{sig.ema_slow} और "
+            f"VWAP ({round(sig.vwap, prec)}) से तालमेल में है (ADX {sig.adx}, RSI {sig.rsi})।"
+        )
+        thesis_en = f"Bullish alignment in {sig.symbol} ({sig.timeframe}) with ADX {sig.adx} and RSI {sig.rsi}; max TP3 R:R {t3_rr}R."
+    elif sig.action == "SELL":
+        thesis_hi = (
+            f"{sig.symbol} ({sig.timeframe}) में बेयरिश दबाव साफ़ है: ब्रेकडाउन मोमेंटम (ADX {sig.adx}, RSI {sig.rsi}) "
+            f"नीचे टारगेट {sig.target_1}–{sig.target_3} की ओर संकेत दे रहा है।"
+        )
+        thesis_en = f"Bearish breakdown structure in {sig.symbol} ({sig.timeframe}) with ADX {sig.adx} and RSI {sig.rsi}; R:R up to {t3_rr}R."
+    else:
+        thesis_hi = (
+            f"{sig.symbol} ({sig.timeframe}) अभी कन्फ़र्मेशन का इंतज़ार कर रहा है — {sig.reason}। बिना पूरे सिग्नल के एंट्री सुरक्षित नहीं है।"
+        )
+        thesis_en = f"Standby on {sig.symbol} ({sig.timeframe}): {sig.reason}."
+
+    return {
+        "symbol": sig.symbol,
+        "timeframe": sig.timeframe,
+        "action": sig.action,
+        "conviction": sig.confidence,
+        "market_regime": sig.market_regime,
+        "volatility_regime": vol_regime,
+        "atr_pct": atr_pct,
+        "rr_t1": t1_rr,
+        "rr_t3": t3_rr,
+        "setup_count": sig.hist_trades,
+        "wins": sig.hist_wins,
+        "losses": sig.hist_losses,
+        "tp1_hits": sig.hist_tp1_hits,
+        "tp2_hits": sig.hist_tp2_hits,
+        "tp3_hits": sig.hist_tp3_hits,
+        "win_rate": sig.hist_win_rate,
+        "support": sig.support_level,
+        "resistance": sig.resistance_level,
+        "active_memory_guards": [r.title for r in sym_rules],
+        "recent_sl_notes": [l.diagnosis_hi for l in sym_lessons if l.outcome != "WIN"][:2],
+        "thesis_hi": thesis_hi,
+        "thesis_en": thesis_en,
+    }
+
+
+def _resolve_symbol_from_query(query: str, signals: Sequence[ScanSignal]) -> str | None:
+    q = query.upper()
+    aliases = {
+        "GOLD": "XAUUSD",
+        "XAU": "XAUUSD",
+        "BITCOIN": "BTC-USD",
+        "BTC": "BTC-USD",
+        "ETHEREUM": "ETH-USD",
+        "ETH": "ETH-USD",
+        "SOLANA": "SOL-USD",
+        "SOL": "SOL-USD",
+        "EUR": "EURUSD",
+        "GBP": "GBPUSD",
+        "JPY": "USDJPY",
+        "NIFTY": "NIFTY50",
+        "BANKNIFTY": "BANKNIFTY",
+        "RELIANCE": "RELIANCE",
+    }
+    for s in signals:
+        if s.symbol.upper() in q:
+            return s.symbol
+    for word, target in aliases.items():
+        if word in q:
+            return target
+    return signals[0].symbol if signals else None
+
+
+def answer_copilot_query(
+    question: str,
+    signals: Sequence[ScanSignal],
+    memory: TradeMemoryEngine,
+    selected_symbol: str | None = None,
+) -> dict[str, Any]:
+    """Answer live-data trading questions cleanly in Deeepr AI Copilot style."""
+    q = (question or "").strip()
+    if is_scan_command(q):
+        return {
+            "trigger_scan": True,
+            "symbol": selected_symbol,
+            "reply": "ऑन-डिमांड मार्केट स्कैन शुरू किया जा रहा है — अभी ताज़ा सिग्नल्स और Deeepr AI विश्लेषण लोड हो रहा है।",
+            "bullets": ["Live candles fetched fresh", "Trade memory self-correction rules applied"],
+        }
+
+    if not signals:
+        return {
+            "trigger_scan": False,
+            "symbol": selected_symbol,
+            "reply": "अभी कोई लाइव स्कैन सिग्नल लोड नहीं है क्योंकि On-Demand मोड चालू है। पहले 'Scan Market' दबाएँ या बोलें, फिर मैं हर पेयर का पूरा Deeepr AI विश्लेषण बताऊँगी।",
+            "bullets": [
+                f"Active Memory Rules: {sum(1 for r in memory.state.rules if r.enabled)}",
+                f"SL Losses Learned: {memory.state.total_sl_losses} | Wins: {memory.state.total_wins}",
+            ],
+        }
+
+    sym = _resolve_symbol_from_query(q, signals) or selected_symbol or signals[0].symbol
+    sig = next((s for s in signals if s.symbol.upper() == sym.upper()), signals[0])
+    verdict = build_deeepr_verdict(sig, memory)
+
+    q_low = q.lower()
+    if any(k in q_low for k in ("sl", "loss", "mistake", "memory", "गलती", "मेमोरी", "स्टॉप", "क्यों")):
+        losses = [l for l in memory.state.lessons if l.outcome != "WIN"][:3]
+        rules = [r for r in memory.state.rules if r.enabled]
+        if losses:
+            reply = f"मेमोरी रिपोर्ट ({sig.symbol}): कुल {memory.state.total_sl_losses} SL लॉस विश्लेषित, {len(rules)} ऑटो-करेक्शन नियम सक्रिय। पिछला मुख्य कारण: {losses[0].diagnosis_hi}"
+        else:
+            reply = f"अभी तक कोई SL लॉस दर्ज नहीं हुआ है — {sig.symbol} पर सभी {memory.state.total_wins} ट्रेड साफ रिकॉर्ड में हैं।"
+        bullets = [f"Guard: {r.title} (बचाव: {r.avoided_count} बार)" for r in rules[:4]] or [verdict["thesis_hi"]]
+        return {"trigger_scan": False, "symbol": sig.symbol, "reply": reply, "verdict": verdict, "bullets": bullets}
+
+    reply = (
+        f"Deeepr AI विश्लेषण — {sig.symbol} ({sig.timeframe}): अभी सिग्नल {sig.action} "
+        f"(Score {sig.confidence}% | {sig.market_regime}) है, LTP {sig.price}। {verdict['thesis_hi']}"
+    )
+    bullets = [
+        f"Indicators: RSI {sig.rsi} | ADX {sig.adx} | EMA {sig.ema_fast}/{sig.ema_slow} | VWAP {sig.vwap}",
+        f"Zones: Support {sig.support_level} | Resistance {sig.resistance_level} | Volatility {verdict['volatility_regime']} ({verdict['atr_pct']}%)",
+        (
+            f"Plan: Entry {sig.entry_price} | SL {sig.stop_loss} | T1 {sig.target_1} → T3 {sig.target_3} ({verdict['rr_t3']}R)"
+            if sig.action != "WAIT"
+            else f"Standby Reason: {sig.reason}"
+        ),
+    ]
+    if verdict["active_memory_guards"]:
+        bullets.append("Memory Guards Active: " + ", ".join(verdict["active_memory_guards"]))
+    return {"trigger_scan": False, "symbol": sig.symbol, "reply": reply, "verdict": verdict, "bullets": bullets}
+
+
+def compile_and_backtest_strategy(
+    rule_text: str,
+    symbol: str,
+    timeframe: str,
+    candles: Sequence[Candle],
+) -> dict[str, Any]:
+    """Parse plain-English trading rules (Deeepr Strategy Builder) and backtest on live bars."""
+    if len(candles) < 40:
+        raise ValueError(f"Need at least 40 candles to backtest {symbol}, got {len(candles)}.")
+
+    txt = (rule_text or "").strip().lower()
+    m_ema = re.search(r"ema\s*\(?\s*(\d+)\s*[/,> ]+\s*(\d+)\s*\)?", txt)
+    ema_fast_p = max(3, min(30, int(m_ema.group(1)))) if m_ema else 9
+    ema_slow_p = max(ema_fast_p + 2, min(100, int(m_ema.group(2)))) if m_ema else 21
+
+    m_rsi_buy = re.search(r"rsi\s*(?:<|below|under|<=)\s*(\d+(?:\.\d+)?)", txt)
+    rsi_buy_max = float(m_rsi_buy.group(1)) if m_rsi_buy else 68.0
+    m_rsi_sell = re.search(r"rsi\s*(?:>|above|over|>=)\s*(\d+(?:\.\d+)?)", txt)
+    rsi_sell_min = float(m_rsi_sell.group(1)) if m_rsi_sell else 32.0
+
+    m_adx = re.search(r"adx\s*(?:>|>=|above)\s*(\d+(?:\.\d+)?)", txt)
+    adx_min = float(m_adx.group(1)) if m_adx else 18.0
+
+    m_sl = re.search(r"sl\s*(\d+(?:\.\d+)?)\s*x?\s*atr", txt)
+    sl_mult = max(0.5, min(5.0, float(m_sl.group(1)))) if m_sl else 1.5
+    m_tp = re.search(r"tp\s*(\d+(?:\.\d+)?)\s*x?\s*atr", txt)
+    tp_mult = max(0.8, min(8.0, float(m_tp.group(1)))) if m_tp else 2.5
+
+    allow_buy = ("sell only" not in txt) and ("short only" not in txt)
+    allow_sell = ("buy only" not in txt) and ("long only" not in txt)
+    use_macd = "macd" in txt
+    use_vwap = "vwap" in txt
+
+    closes = [c.close for c in candles]
+    ema_f = compute_ema(closes, ema_fast_p)
+    ema_s = compute_ema(closes, ema_slow_p)
+    rsi_arr = compute_rsi(closes, 14)
+
+    trades: list[dict[str, Any]] = []
+    pos: dict[str, Any] | None = None
+    equity = 100.0
+    peak_eq = 100.0
+    max_dd = 0.0
+    wins = 0
+    gross_win = 0.0
+    gross_loss = 0.0
+
+    start_idx = max(ema_slow_p + 10, 35)
+    for i in range(start_idx, len(candles)):
+        bar = candles[i]
+        if pos is not None:
+            hit_exit: tuple[float, str] | None = None
+            if pos["side"] == "BUY":
+                if bar.low <= pos["sl"]:
+                    hit_exit = (pos["sl"], "SL")
+                elif bar.high >= pos["tp"]:
+                    hit_exit = (pos["tp"], "TP")
+            else:
+                if bar.high >= pos["sl"]:
+                    hit_exit = (pos["sl"], "SL")
+                elif bar.low <= pos["tp"]:
+                    hit_exit = (pos["tp"], "TP")
+
+            if hit_exit is not None:
+                exit_px, res_tag = hit_exit
+                ret_pct = ((exit_px - pos["entry"]) / pos["entry"] * 100.0) * (1.0 if pos["side"] == "BUY" else -1.0)
+                equity *= 1.0 + (ret_pct / 100.0)
+                peak_eq = max(peak_eq, equity)
+                max_dd = max(max_dd, (peak_eq - equity) / peak_eq * 100.0)
+                if ret_pct >= 0:
+                    wins += 1
+                    gross_win += ret_pct
+                else:
+                    gross_loss += abs(ret_pct)
+                trades.append({
+                    "side": pos["side"],
+                    "entry": round(pos["entry"], 4),
+                    "exit": round(exit_px, 4),
+                    "result": res_tag,
+                    "return_pct": round(ret_pct, 3),
+                })
+                pos = None
+                continue
+
+        window = candles[: i + 1]
+        atr = max(compute_atr(window, 14), bar.close * 0.001)
+        adx = compute_adx(window[-40:], 14)
+        _, _, mh = compute_macd(closes[: i + 1], 12, 26, 9) if i >= 35 else (0.0, 0.0, 0.0)
+        vwap = compute_vwap(window[-25:])
+        rsi = rsi_arr[i]
+        if adx < adx_min:
+            continue
+
+        bull_ok = (
+            allow_buy
+            and ema_f[i] > ema_s[i]
+            and bar.close > ema_f[i]
+            and 40.0 <= rsi <= rsi_buy_max
+            and (not use_macd or mh > 0)
+            and (not use_vwap or bar.close >= vwap)
+        )
+        bear_ok = (
+            allow_sell
+            and ema_f[i] < ema_s[i]
+            and bar.close < ema_f[i]
+            and rsi_sell_min <= rsi <= 60.0
+            and (not use_macd or mh < 0)
+            and (not use_vwap or bar.close <= vwap)
+        )
+        if bull_ok:
+            pos = {"side": "BUY", "entry": bar.close, "sl": bar.close - atr * sl_mult, "tp": bar.close + atr * tp_mult}
+        elif bear_ok:
+            pos = {"side": "SELL", "entry": bar.close, "sl": bar.close + atr * sl_mult, "tp": bar.close - atr * tp_mult}
+
+    total = len(trades)
+    win_rate = round((wins / total) * 100.0, 1) if total else 0.0
+    net_ret = round(equity - 100.0, 2)
+    pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else 0.0)
+    return {
+        "symbol": symbol.upper(),
+        "timeframe": timeframe,
+        "parsed_rules": {
+            "ema_fast": ema_fast_p,
+            "ema_slow": ema_slow_p,
+            "rsi_buy_max": rsi_buy_max,
+            "rsi_sell_min": rsi_sell_min,
+            "adx_min": adx_min,
+            "sl_atr": sl_mult,
+            "tp_atr": tp_mult,
+            "macd_filter": use_macd,
+            "vwap_filter": use_vwap,
+        },
+        "total_trades": total,
+        "wins": wins,
+        "win_rate_pct": win_rate,
+        "profit_factor": pf,
+        "net_return_pct": net_ret,
+        "max_drawdown_pct": round(max_dd, 2),
+        "recent_trades": trades[-8:][::-1],
+    }

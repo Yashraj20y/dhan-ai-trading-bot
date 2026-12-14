@@ -63,6 +63,14 @@ class ScanSignal(BaseModel):
     market_regime: str = "Ranging"
     volume_ratio: float = 1.0
     vwap: float = 0.0
+    macd_hist: float = 0.0
+    hist_win_rate: float = 0.0
+    hist_trades: int = 0
+    hist_wins: int = 0
+    hist_losses: int = 0
+    hist_tp1_hits: int = 0
+    hist_tp2_hits: int = 0
+    hist_tp3_hits: int = 0
     hist_win_rate: float = 0.0
     hist_trades: int = 0
     ai_factors: list[str] = []
@@ -190,58 +198,121 @@ def compute_vwap(candles: Sequence[Candle]) -> float:
     return total_pv / total_vol
 
 
-def compute_historical_winrate(candles: Sequence[Candle], lookback: int = 120) -> tuple[float, int]:
-    """Evaluate recent closed-bar EMA(9/21) + ATR(1:1.5) win rate for quick confidence context."""
-    window = candles[-min(len(candles), lookback):]
+def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 360) -> dict[str, float | int]:
+    """Evaluate closed-bar EMA(9/21) + ATR(14) setup frequency, win rate, and TP1/TP2/TP3 hit counts."""
+    if len(candles) <= lookback:
+        window = candles
+    else:
+        start = ((len(candles) - lookback) // 30) * 30
+        window = candles[start : start + lookback]
     if len(window) < 40:
-        return 0.0, 0
+        return {"win_rate": 0.0, "trades": 0, "wins": 0, "losses": 0, "tp1_hits": 0, "tp2_hits": 0, "tp3_hits": 0}
 
     closes = [c.close for c in window]
     ema_f = compute_ema(closes, 9)
     ema_s = compute_ema(closes, 21)
 
+    atr_series: list[float] = [max(window[0].high - window[0].low, window[0].close * 0.002)]
+    for i in range(1, len(window)):
+        c = window[i]
+        prev_c = window[i - 1].close
+        tr = max(c.high - c.low, abs(c.high - prev_c), abs(c.low - prev_c))
+        atr_series.append((atr_series[-1] * 13.0 + tr) / 14.0)
+
     wins = 0
+    losses = 0
     trades = 0
+    tp1_hits = 0
+    tp2_hits = 0
+    tp3_hits = 0
     pos_side: Literal["BUY", "SELL"] | None = None
     sl = 0.0
-    tp = 0.0
+    tp1 = 0.0
+    tp2 = 0.0
+    tp3 = 0.0
+    hit1 = False
+    hit2 = False
 
     for i in range(22, len(window)):
         bar = window[i]
         if pos_side is not None:
             if pos_side == "BUY":
-                if bar.low <= sl:
-                    trades += 1
-                    pos_side = None
-                elif bar.high >= tp:
+                if not hit1 and bar.high >= tp1:
+                    hit1 = True
+                    tp1_hits += 1
+                if not hit2 and bar.high >= tp2:
+                    hit2 = True
+                    tp2_hits += 1
+                if bar.high >= tp3:
+                    tp3_hits += 1
                     trades += 1
                     wins += 1
+                    pos_side = None
+                elif bar.low <= sl:
+                    trades += 1
+                    if hit1:
+                        wins += 1
+                    else:
+                        losses += 1
                     pos_side = None
             else:
-                if bar.high >= sl:
-                    trades += 1
-                    pos_side = None
-                elif bar.low <= tp:
+                if not hit1 and bar.low <= tp1:
+                    hit1 = True
+                    tp1_hits += 1
+                if not hit2 and bar.low <= tp2:
+                    hit2 = True
+                    tp2_hits += 1
+                if bar.low <= tp3:
+                    tp3_hits += 1
                     trades += 1
                     wins += 1
+                    pos_side = None
+                elif bar.high >= sl:
+                    trades += 1
+                    if hit1:
+                        wins += 1
+                    else:
+                        losses += 1
                     pos_side = None
             continue
 
         prev_diff = ema_f[i - 1] - ema_s[i - 1]
         curr_diff = ema_f[i] - ema_s[i]
-        rng = max(bar.high - bar.low, bar.close * 0.002)
+        rng = max(atr_series[i], bar.close * 0.002)
         if prev_diff <= 0 and curr_diff > 0:
             pos_side = "BUY"
             sl = bar.close - rng * 1.5
-            tp = bar.close + rng * 2.0
+            tp1 = bar.close + rng * 1.5
+            tp2 = bar.close + rng * 2.5
+            tp3 = bar.close + rng * 3.5
+            hit1 = False
+            hit2 = False
         elif prev_diff >= 0 and curr_diff < 0:
             pos_side = "SELL"
             sl = bar.close + rng * 1.5
-            tp = bar.close - rng * 2.0
+            tp1 = bar.close - rng * 1.5
+            tp2 = bar.close - rng * 2.5
+            tp3 = bar.close - rng * 3.5
+            hit1 = False
+            hit2 = False
 
     if trades == 0:
-        return 0.0, 0
-    return round((wins / trades) * 100.0, 1), trades
+        return {"win_rate": 0.0, "trades": 0, "wins": 0, "losses": 0, "tp1_hits": 0, "tp2_hits": 0, "tp3_hits": 0}
+    return {
+        "win_rate": round((wins / trades) * 100.0, 1),
+        "trades": trades,
+        "wins": wins,
+        "losses": losses,
+        "tp1_hits": tp1_hits,
+        "tp2_hits": tp2_hits,
+        "tp3_hits": tp3_hits,
+    }
+
+
+def compute_historical_winrate(candles: Sequence[Candle], lookback: int = 360) -> tuple[float, int]:
+    """Evaluate closed-bar EMA(9/21) + ATR(14) win rate on a chunk-anchored window for stable confidence."""
+    stats = compute_historical_setup_stats(candles, lookback=lookback)
+    return float(stats["win_rate"]), int(stats["trades"])
 
 
 def detect_candle_pattern(candles: Sequence[Candle]) -> str:
@@ -396,8 +467,8 @@ def analyze_symbol(
     )
     bar_rng = max(cur_bar.high - cur_bar.low, price * 1e-6)
     bar_body = abs(cur_bar.close - cur_bar.open)
-    solid_bull_bar = cur_bar.close > cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close > prev_bar.close
-    solid_bear_bar = cur_bar.close < cur_bar.open and (bar_body / bar_rng) >= 0.42 and cur_bar.close < prev_bar.close
+    solid_bull_bar = cur_bar.close > cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close >= cur_bar.high - bar_rng * 0.25) and cur_bar.close > prev_bar.close
+    solid_bear_bar = cur_bar.close < cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close <= cur_bar.low + bar_rng * 0.25) and cur_bar.close < prev_bar.close
     early_adx_min = 15.0 if is_scalp else 17.5
     early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (70.0 if vol_breakout else 66.0)
     early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (30.0 if vol_breakout else 34.0)
@@ -436,6 +507,58 @@ def analyze_symbol(
         and htf_bias != "BULL"
         and (adx >= early_adx_min or (fresh_cross_window and vol_breakout))
         and early_not_overextended
+    )
+
+    trend_rev_adx_min = 19.0 if is_scalp else 21.0
+    trend_rev_bull = (
+        adx >= trend_rev_adx_min
+        and fast_now > slow_now
+        and fast_now > fast_prev
+        and meaningful_cross
+        and price > fast_now
+        and solid_bull_bar
+        and scalp_bull_ok
+        and macd_hist > 0
+        and price >= vwap * 0.9985
+        and 44.0 <= rsi <= (88.0 if adx >= 28.0 else 74.0)
+        and early_not_overextended
+    )
+    trend_rev_bear = (
+        adx >= trend_rev_adx_min
+        and fast_now < slow_now
+        and fast_now < fast_prev
+        and meaningful_cross
+        and price < fast_now
+        and solid_bear_bar
+        and scalp_bear_ok
+        and macd_hist < 0
+        and price <= vwap * 1.0015
+        and (12.0 if adx >= 28.0 else 26.0) <= rsi <= 56.0
+        and early_not_overextended
+    )
+    strong_cont_bull = (
+        adx >= (21.5 if is_scalp else 24.0)
+        and macro_bull_ok
+        and fast_now > slow_now
+        and cur_bar.close > cur_bar.open
+        and price > fast_now
+        and macd_hist > 0
+        and 42.0 <= rsi <= (88.0 if adx >= 28.0 else 76.0)
+        and not_overextended
+        and (htf_bias != "BEAR" or (is_scalp and price >= vwap and (macd_hist > macd_prev or adx >= 24.0)))
+        and scalp_vol_ok
+    )
+    strong_cont_bear = (
+        adx >= (21.5 if is_scalp else 24.0)
+        and macro_bear_ok
+        and fast_now < slow_now
+        and cur_bar.close < cur_bar.open
+        and price < fast_now
+        and macd_hist < 0
+        and (12.0 if adx >= 28.0 else 24.0) <= rsi <= 58.0
+        and not_overextended
+        and (htf_bias != "BULL" or (is_scalp and price <= vwap and (macd_hist < macd_prev or adx >= 24.0)))
+        and scalp_vol_ok
     )
 
     if adx < adx_min and not (early_bull or early_bear):
@@ -490,11 +613,19 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(84, int(73 + max(0.0, adx - early_adx_min)))
         reason = f"Early Fast SELL: Breakdown Below EMA{fast_p}/{slow_p} + Falling MACD (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bull_score >= 4 and macro_bull_ok and fast_now > slow_now and price > fast_now and macd_hist > 0 and (44.0 <= rsi <= (84.0 if adx >= 28.0 else 68.0)) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended:
+    elif trend_rev_bull:
+        action = "BUY"
+        confidence = min(83, int(74 + min(adx - trend_rev_adx_min, 9)))
+        reason = f"Fast Reversal BUY: Trend Shift Above EMA{fast_p}/{slow_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif trend_rev_bear:
+        action = "SELL"
+        confidence = min(83, int(74 + min(adx - trend_rev_adx_min, 9)))
+        reason = f"Fast Reversal SELL: Trend Shift Below EMA{fast_p}/{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif (bull_score >= 4 and macro_bull_ok and fast_now > slow_now and price > fast_now and macd_hist > 0 and (44.0 <= rsi <= (84.0 if adx >= 28.0 else 68.0)) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended) or strong_cont_bull:
         action = "BUY"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed BUY Trend: EMA{fast_p} > EMA{slow_p} + MACD+ (ADX {adx:.1f}, RSI {rsi:.1f})"
-    elif bear_score >= 4 and macro_bear_ok and fast_now < slow_now and price < fast_now and macd_hist < 0 and ((0.0 if adx >= 28.0 else 32.0) <= rsi <= 56.0) and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended:
+    elif (bear_score >= 4 and macro_bear_ok and fast_now < slow_now and price < fast_now and macd_hist < 0 and ((0.0 if adx >= 28.0 else 32.0) <= rsi <= 56.0) and adx >= adx_trend_min and htf_bias != "BULL" and scalp_bear_ok and not_overextended) or strong_cont_bear:
         action = "SELL"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed SELL Trend: EMA{fast_p} < EMA{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
@@ -534,9 +665,10 @@ def analyze_symbol(
         target_3 = None
     elif action == "SELL":
         recent_high = max(c.high for c in candles[-swing_bars:])
-        limit_zone = round(min(fast_now - atr * 0.20, price + atr * 0.30), prec)
-        # Propose an early high-fill Sell Limit retest on extended impulse so entries are not missed or chased
-        entry_price = round(max(price, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price, prec)
+        limit_buffer = max(atr * (0.12 if is_scalp else 0.25), price * 0.0003)
+        limit_zone = round(min(max(fast_now - atr * 0.10, price + limit_buffer), price + atr * 0.55), prec)
+        # Always propose a pullback Sell Limit slightly above LTP so limit orders can be placed cleanly
+        entry_price = round(max(price + limit_buffer, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price + limit_buffer, prec)
         # Add liquidity-sweep buffer behind swing high so wicks do not prematurely tag SL
         raw_risk = max((recent_high - entry_price) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
@@ -546,9 +678,10 @@ def analyze_symbol(
         target_3 = round(entry_price - risk * tp_mults[2], prec)
     else:
         recent_low = min(c.low for c in candles[-swing_bars:])
-        limit_zone = round(max(fast_now + atr * 0.20, price - atr * 0.30), prec)
-        # Propose an early high-fill Buy Limit pullback on extended impulse so entries are not missed or chased
-        entry_price = round(min(price, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price, prec)
+        limit_buffer = max(atr * (0.12 if is_scalp else 0.25), price * 0.0003)
+        limit_zone = round(max(min(fast_now + atr * 0.10, price - limit_buffer), price - atr * 0.55), prec)
+        # Always propose a pullback Buy Limit slightly below LTP so limit orders can be placed cleanly
+        entry_price = round(min(price - limit_buffer, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price - limit_buffer, prec)
         # Add liquidity-sweep buffer below swing low so wicks do not prematurely tag SL
         raw_risk = max((entry_price - recent_low) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
@@ -561,7 +694,14 @@ def analyze_symbol(
     support_level = round(min(c.low for c in lookback), prec)
     resistance_level = round(max(c.high for c in lookback), prec)
     candle_pattern = detect_candle_pattern(candles)
-    hist_win_rate, hist_trades = compute_historical_winrate(candles, lookback=140)
+    hist_stats = compute_historical_setup_stats(candles, lookback=360)
+    hist_win_rate = float(hist_stats["win_rate"])
+    hist_trades = int(hist_stats["trades"])
+    hist_wins = int(hist_stats["wins"])
+    hist_losses = int(hist_stats["losses"])
+    hist_tp1_hits = int(hist_stats["tp1_hits"])
+    hist_tp2_hits = int(hist_stats["tp2_hits"])
+    hist_tp3_hits = int(hist_stats["tp3_hits"])
 
     # Slight confidence boost when price agrees with VWAP institutional anchor (and volume surge on 1m)
     if action == "BUY" and price >= vwap:
@@ -589,7 +729,9 @@ def analyze_symbol(
         f"Key Zones: Support {support_level:.{prec}f} | Resistance {resistance_level:.{prec}f}",
     ]
     if hist_trades > 0:
-        ai_factors.append(f"Recent Backtest: {hist_win_rate:.1f}% Win Rate over {hist_trades} setups")
+        ai_factors.append(
+            f"Setup History: {hist_trades}x formed | {hist_wins} Wins ({hist_win_rate:.1f}%) | TP1: {hist_tp1_hits}, TP2: {hist_tp2_hits}, TP3: {hist_tp3_hits} | SL: {hist_losses}"
+        )
     if htf_bias:
         ai_factors.append(f"Higher Timeframe Bias: {htf_bias}")
 
@@ -620,6 +762,11 @@ def analyze_symbol(
         vwap=round(vwap, prec),
         hist_win_rate=hist_win_rate,
         hist_trades=hist_trades,
+        hist_wins=hist_wins,
+        hist_losses=hist_losses,
+        hist_tp1_hits=hist_tp1_hits,
+        hist_tp2_hits=hist_tp2_hits,
+        hist_tp3_hits=hist_tp3_hits,
         ai_factors=ai_factors,
         chart_closes=[round(v, prec) for v in closes[-120:]],
         chart_candles=[

@@ -80,8 +80,8 @@ def test_analyze_symbol_buy_and_sell_targets_ordering() -> None:
     )
     assert buy_sig.action == "BUY"
     assert buy_sig.confidence >= 74
-    assert buy_sig.entry_price == buy_sig.price
-    assert buy_sig.stop_loss < buy_sig.price < buy_sig.target_1 < buy_sig.target_2 < buy_sig.target_3
+    assert buy_sig.entry_price is not None and buy_sig.entry_price < buy_sig.price
+    assert buy_sig.stop_loss < buy_sig.entry_price < buy_sig.target_1 < buy_sig.target_2 < buy_sig.target_3
     assert buy_sig.support_level < buy_sig.resistance_level
     assert buy_sig.vwap > 0
     assert len(buy_sig.ai_factors) >= 6
@@ -93,7 +93,8 @@ def test_analyze_symbol_buy_and_sell_targets_ordering() -> None:
     )
     assert sell_sig.action == "SELL"
     assert sell_sig.confidence >= 74
-    assert sell_sig.stop_loss > sell_sig.price > sell_sig.target_1 > sell_sig.target_2 > sell_sig.target_3
+    assert sell_sig.entry_price is not None and sell_sig.entry_price > sell_sig.price
+    assert sell_sig.stop_loss > sell_sig.entry_price > sell_sig.target_1 > sell_sig.target_2 > sell_sig.target_3
 
 
 def test_analyze_symbol_filters_choppy_sideways_market() -> None:
@@ -2820,6 +2821,417 @@ async def test_cloud_delta_india_demo_gold_crypto_hmac_and_endpoints(tmp_path: P
                 await trader.sync_signals([buy_xau])
     finally:
         await trader.close()
+
+
+def test_mt5_sell_invalid_stops_10016_prevention_and_recovery(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from dhan_bot.mt5_client import (
+        ACCOUNT_TRADE_MODE_DEMO,
+        ORDER_TYPE_SELL,
+        TRADE_ACTION_DEAL,
+        TRADE_ACTION_SLTP,
+        TRADE_RETCODE_DONE,
+        TRADE_RETCODE_INVALID_STOPS,
+        MT5Trader,
+    )
+    from dhan_bot.scanner import ScanSignal
+
+    class _StrictStopsMT5:
+        def __init__(self, fail_inline_stops_once: bool = False, fail_all_inline_stops: bool = False) -> None:
+            self.fail_inline_stops_once = fail_inline_stops_once
+            self.fail_all_inline_stops = fail_all_inline_stops
+            self.attempts = 0
+            self.orders_sent: list[dict] = []
+            self.open_positions: list[SimpleNamespace] = []
+
+        def initialize(self, **kwargs) -> bool:
+            return True
+
+        def shutdown(self) -> None:
+            return None
+
+        def account_info(self):
+            return SimpleNamespace(login=116822911, server="MetaQuotes-Demo", balance=40000.0, equity=40000.0, currency="USD", trade_mode=ACCOUNT_TRADE_MODE_DEMO)
+
+        def terminal_info(self):
+            return SimpleNamespace(trade_allowed=True)
+
+        def symbols_get(self):
+            return [SimpleNamespace(name="XAUUSD")]
+
+        def symbol_info(self, sym: str):
+            return SimpleNamespace(name="XAUUSD", digits=2, point=0.01, trade_stops_level=0, trade_freeze_level=0, spread=15, volume_min=0.01, volume_max=50.0, volume_step=0.01, filling_mode=2)
+
+        def symbol_select(self, sym: str, enable: bool) -> bool:
+            return True
+
+        def symbol_info_tick(self, sym: str):
+            return SimpleNamespace(bid=3779.27, ask=3779.42)
+
+        def positions_get(self):
+            return list(self.open_positions)
+
+        def orders_get(self):
+            return []
+
+        def order_send(self, req: dict):
+            self.orders_sent.append(req)
+            if req["action"] == TRADE_ACTION_DEAL:
+                self.attempts += 1
+                if self.fail_all_inline_stops and (req["sl"] != 0.0 or req["tp"] != 0.0):
+                    return SimpleNamespace(retcode=TRADE_RETCODE_INVALID_STOPS, order=0, comment="Invalid stops")
+                if self.fail_inline_stops_once and self.attempts == 1:
+                    return SimpleNamespace(retcode=TRADE_RETCODE_INVALID_STOPS, order=0, comment="Invalid stops")
+                # Reject any SELL whose SL is not strictly above Ask + spread buffer
+                if req["type"] == ORDER_TYPE_SELL and req["sl"] > 0 and req["sl"] < 3779.42 + 0.15 - 1e-6:
+                    return SimpleNamespace(retcode=TRADE_RETCODE_INVALID_STOPS, order=0, comment="Invalid stops")
+                self.open_positions.append(
+                    SimpleNamespace(
+                        ticket=9001, symbol="XAUUSD", type=ORDER_TYPE_SELL, volume=req["volume"],
+                        price_open=req["price"], price_current=req["price"], sl=req["sl"], tp=req["tp"], profit=0.0, magic=req["magic"],
+                    )
+                )
+                return SimpleNamespace(retcode=TRADE_RETCODE_DONE, order=9001, comment="ok")
+            if req["action"] == TRADE_ACTION_SLTP:
+                for p in self.open_positions:
+                    if p.ticket == req["position"]:
+                        p.sl, p.tp = req["sl"], req["tp"]
+                return SimpleNamespace(retcode=TRADE_RETCODE_DONE, order=9001, comment="sltp ok")
+            return SimpleNamespace(retcode=TRADE_RETCODE_DONE, order=9001, comment="ok")
+
+    sell_tight = ScanSignal(
+        symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+        price=3779.27, change_pct=-0.2, action="SELL", confidence=90,
+        entry_price=3779.27, stop_loss=3779.30, target_1=3779.25, target_2=3779.20, target_3=3779.22,
+        ema_fast=3780.0, ema_slow=3782.0, rsi=38.0, atr=4.0, adx=25.0, reason="SELL tight offset",
+    )
+
+    # 1) Stops level=0 with tight feed-offset SELL SL clamps safely above Ask + spread (prevents 10016)
+    mt5_ok = _StrictStopsMT5()
+    trader_ok = MT5Trader(Settings(data_dir=tmp_path / "d1", mt5_enabled=True, mt5_symbols="XAUUSD", mt5_timeframe="1m"), mt5_api=mt5_ok)
+    trader_ok.connect()
+    evs_ok = trader_ok.sync_signals([sell_tight])
+    assert len(evs_ok) == 1 and evs_ok[0]["action"] == "SELL"
+    assert evs_ok[0]["sl"] >= 3779.57
+    assert evs_ok[0]["tp"] <= 3779.12
+
+    # 2) Dynamic 10016 on initial send recovers automatically on retry with wider stop distance
+    mt5_retry = _StrictStopsMT5(fail_inline_stops_once=True)
+    trader_retry = MT5Trader(Settings(data_dir=tmp_path / "d2", mt5_enabled=True, mt5_symbols="XAUUSD", mt5_timeframe="1m"), mt5_api=mt5_retry)
+    trader_retry.connect()
+    evs_retry = trader_retry.sync_signals([sell_tight])
+    assert len(evs_retry) == 1 and mt5_retry.attempts == 2
+    assert evs_retry[0]["sl"] >= 3779.92
+
+    # 3) Persistent 10016 fills market order bare and attaches SL/TP via TRADE_ACTION_SLTP
+    mt5_bare = _StrictStopsMT5(fail_all_inline_stops=True)
+    trader_bare = MT5Trader(Settings(data_dir=tmp_path / "d3", mt5_enabled=True, mt5_symbols="XAUUSD", mt5_timeframe="1m"), mt5_api=mt5_bare)
+    trader_bare.connect()
+    evs_bare = trader_bare.sync_signals([sell_tight])
+    assert len(evs_bare) == 1 and mt5_bare.open_positions[0].sl >= 3779.92
+
+
+def test_mt5_cli_respects_env_timeframe_and_lot(monkeypatch, tmp_path: Path) -> None:
+    from dhan_bot import cli
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("MT5_SYMBOLS=XAUUSD\nMT5_TIMEFRAME=1m\nMT5_LOT_SIZE=0.25\nMT5_ORDER_MODE=market\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    captured: dict = {}
+
+    async def _fake_loop(settings, source_url=None, timeframe=None, poll_sec=5.0, once=False):
+        captured["symbols"] = settings.mt5_symbols
+        captured["timeframe"] = settings.mt5_timeframe
+        captured["lot"] = settings.mt5_lot_size
+        captured["mode"] = settings.mt5_order_mode
+        captured["arg_tf"] = timeframe
+        captured["source_url"] = source_url
+        return 0
+
+    monkeypatch.setattr(cli, "run_mt5_bridge_loop", _fake_loop)
+    rc = cli.main(["mt5-bridge", "--source-url", "", "--once"])
+    assert rc == 0
+    assert captured["symbols"] == "XAUUSD"
+    assert captured["timeframe"] == "1m"
+    assert captured["lot"] == pytest.approx(0.25)
+    assert captured["mode"] == "market"
+    assert captured["arg_tf"] is None
+    assert captured["source_url"] == ""
+
+
+def test_fast_trend_reversal_catches_1m_uptrend_and_mt5_risk_management(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from dhan_bot.mt5_client import ACCOUNT_TRADE_MODE_DEMO, ORDER_TYPE_BUY, TRADE_ACTION_DEAL, TRADE_ACTION_SLTP, TRADE_RETCODE_DONE, MT5Trader
+    from dhan_bot.scanner import Candle, analyze_symbol
+
+    # Downtrend followed by realistic pullback-staircase 1m uptrend reversal before EMA50 & HTF flip
+    prices = [3800.0 - i * 0.9 for i in range(44)]
+    cur = prices[-1]
+    for k in range(16):
+        step = -0.50 if k % 3 == 1 and k < 14 else 1.05
+        cur = round(cur + step, 2)
+        prices.append(cur)
+    bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=round(prices[i - 1] if i > 0 else p, 2),
+            high=round(max(p, prices[i - 1] if i > 0 else p) + 0.35, 2),
+            low=round(min(p, prices[i - 1] if i > 0 else p) - 0.35, 2),
+            close=p,
+            volume=1600.0 if i >= 44 else 1000.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    rev_sig = analyze_symbol("XAUUSD", "Gold", "1m", bars, source="nse_public", dhan_segment="COMMODITY", htf_bias="BEAR")
+    assert rev_sig.action == "BUY"
+    assert "Fast Reversal BUY" in rev_sig.reason
+
+    # Symmetric fast 1m downtrend reversal before EMA50 & HTF flip away from BULL
+    down_px = [3740.0 + i * 0.9 for i in range(44)]
+    dcur = down_px[-1]
+    for k in range(16):
+        step = 0.50 if k % 3 == 1 and k < 14 else -1.05
+        dcur = round(dcur + step, 2)
+        down_px.append(dcur)
+    down_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=round(down_px[i - 1] if i > 0 else p, 2),
+            high=round(max(p, down_px[i - 1] if i > 0 else p) + 0.35, 2),
+            low=round(min(p, down_px[i - 1] if i > 0 else p) - 0.35, 2),
+            close=p,
+            volume=1600.0 if i >= 44 else 1000.0,
+        )
+        for i, p in enumerate(down_px)
+    ]
+    rev_sell = analyze_symbol("XAUUSD", "Gold", "1m", down_bars, source="nse_public", dhan_segment="COMMODITY", htf_bias="BULL")
+    assert rev_sell.action == "SELL"
+    assert "Fast Reversal SELL" in rev_sell.reason
+
+    # MT5 equity risk cap + Breakeven (+0.6R) + 60% Profit Lock (>+1.1R)
+    class _RiskMT5:
+        def __init__(self) -> None:
+            self.bid = 3786.0
+            self.ask = 3786.15
+            self.open_positions: list[SimpleNamespace] = []
+
+        def initialize(self, **kwargs) -> bool:
+            return True
+
+        def shutdown(self) -> None:
+            return None
+
+        def account_info(self):
+            return SimpleNamespace(login=116822911, server="Demo", balance=10000.0, equity=10000.0, currency="USD", trade_mode=ACCOUNT_TRADE_MODE_DEMO)
+
+        def terminal_info(self):
+            return SimpleNamespace(trade_allowed=True)
+
+        def symbols_get(self):
+            return [SimpleNamespace(name="XAUUSD")]
+
+        def symbol_info(self, sym: str):
+            return SimpleNamespace(name="XAUUSD", digits=2, point=0.01, trade_stops_level=0, trade_freeze_level=0, spread=15, volume_min=0.01, volume_max=50.0, volume_step=0.01, trade_tick_value=1.0, trade_tick_size=0.01, filling_mode=2)
+
+        def symbol_select(self, sym: str, enable: bool) -> bool:
+            return True
+
+        def symbol_info_tick(self, sym: str):
+            return SimpleNamespace(bid=self.bid, ask=self.ask)
+
+        def positions_get(self):
+            return list(self.open_positions)
+
+        def orders_get(self):
+            return []
+
+        def order_send(self, req: dict):
+            if req["action"] == TRADE_ACTION_DEAL:
+                self.open_positions.append(
+                    SimpleNamespace(
+                        ticket=777, symbol="XAUUSD", type=ORDER_TYPE_BUY, volume=req["volume"],
+                        price_open=req["price"], price_current=self.bid, sl=req["sl"], tp=req["tp"], profit=0.0, magic=req["magic"],
+                    )
+                )
+            elif req["action"] == TRADE_ACTION_SLTP:
+                self.open_positions[0].sl = req["sl"]
+            return SimpleNamespace(retcode=TRADE_RETCODE_DONE, order=777, comment="ok")
+
+    rmt5 = _RiskMT5()
+    cfg = Settings(data_dir=tmp_path / "mt5", mt5_enabled=True, mt5_symbols="XAUUSD", mt5_timeframe="1m", mt5_lot_size=1.0, mt5_max_risk_pct=2.0)
+    trader = MT5Trader(cfg, mt5_api=rmt5)
+    trader.connect()
+
+    # $10 SL on 1.0 lot XAUUSD = $1,000 risk (10% of $10,000) -> auto-scaled to 0.20 lot ($200 = 2%)
+    buy_sig = rev_sig.model_copy(update={"entry_price": 3786.15, "stop_loss": 3776.15, "target_3": 3816.15})
+    evs = trader.sync_signals([buy_sig])
+    assert evs[0]["volume"] == pytest.approx(0.20, abs=0.01)
+
+    # Price rallies +0.7R ($7 -> 3793.15) -> auto-trails SL above Breakeven!
+    rmt5.bid, rmt5.ask = 3793.15, 3793.30
+    trails1 = trader.sync_signals([buy_sig])
+    assert trails1 and trails1[0]["action"] == "TRAIL_SL" and rmt5.open_positions[0].sl >= 3786.15
+
+    # Price rallies +1.5R ($15 -> 3801.15) -> auto-locks 60% profit!
+    rmt5.bid, rmt5.ask = 3801.15, 3801.30
+    trails2 = trader.sync_signals([buy_sig])
+    assert trails2 and trails2[0]["action"] == "TRAIL_SL" and rmt5.open_positions[0].sl >= 3795.00
+
+
+def test_api_scan_sets_no_store_cache_headers_and_lan_url(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", enable_background_scanner=False)
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(_candles(_uptrend_with_pullbacks(62))),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+    with TestClient(app) as client:
+        res = client.get("/api/scan?timeframe=1m")
+        assert res.status_code == 200
+        assert "no-store" in res.headers.get("cache-control", "")
+        assert "no-cache" in res.headers.get("pragma", "")
+        assert "lan_url" in res.json()
+
+
+def test_1m_strong_uptrend_with_hammer_close_and_rsi_70_emits_buy() -> None:
+    # Regression for live XAUUSD Strong Uptrend (ADX ~24, RSI ~70, bullish lower-wick pinbar)
+    prices = [3780.0 - i * 0.45 for i in range(42)]
+    cur = prices[-1]
+    for k in range(18):
+        cur = round(cur + (-0.25 if k % 4 == 1 and k < 16 else 0.78), 2)
+        prices.append(cur)
+    bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=round(prices[-1] - 0.20, 2) if i == len(prices) - 1 else round(prices[i - 1] if i > 0 else p, 2),
+            high=round(prices[-1], 2) if i == len(prices) - 1 else round(max(p, prices[i - 1] if i > 0 else p) + 0.25, 2),
+            low=round(prices[-1] - 0.66, 2) if i == len(prices) - 1 else round(min(p, prices[i - 1] if i > 0 else p) - 0.25, 2),
+            close=p,
+            volume=1500.0 if i >= 42 else 1000.0,
+        )
+        for i, p in enumerate(prices)
+    ]
+    sig = analyze_symbol("XAUUSD", "Gold", "1m", bars, source="nse_public", dhan_segment="COMMODITY", htf_bias="BEAR")
+    assert sig.action == "BUY"
+
+
+def test_trade_memory_learns_from_sl_loss_and_prevents_repeated_mistake(tmp_path: Path) -> None:
+    from dhan_bot.scanner import ScanSignal
+    from dhan_bot.trade_memory import TradeMemoryEngine
+
+    mem = TradeMemoryEngine(tmp_path / "data")
+    bad_sell = ScanSignal(
+        symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+        price=3770.0, change_pct=-0.1, action="SELL", confidence=78,
+        entry_price=3770.0, stop_loss=3772.0, target_1=3768.0, target_2=3766.0, target_3=3764.0,
+        ema_fast=3770.5, ema_slow=3771.0, rsi=45.0, atr=3.0, adx=18.5, vwap=3768.0,
+        market_regime="Choppy / Range-Bound", reason="Weak SELL", dhan_segment="COMMODITY",
+    )
+    mem.record_entry("t-1", "XAUUSD", "SELL", "mt5", 3770.0, 3772.0, signal=bad_sell, htf_bias="BULL")
+    lesson = mem.record_close("t-1", "XAUUSD", "SELL", "mt5", 3770.0, 3772.0, -200.0, "Stop-Loss Hit")
+    assert lesson.outcome == "LOSS_SL"
+    assert "COUNTER_HTF" in lesson.causes and "LOW_ADX_CHOP" in lesson.causes
+    assert len(mem.state.rules) >= 2
+
+    # Subsequent weak counter-HTF SELL setup must be blocked automatically to WAIT
+    guarded_sig, notes = mem.apply_rules(bad_sell, htf_bias="BULL")
+    assert guarded_sig.action == "WAIT"
+    assert notes and mem.summary()["avoided_mistakes_count"] >= 1
+
+
+def test_deeepr_ai_copilot_strategy_builder_and_on_demand_scan_endpoints(tmp_path: Path) -> None:
+    cfg = Settings(data_dir=tmp_path / "data", on_demand_scan_only=True, enable_background_scanner=False)
+    bull_bars = _candles(_uptrend_with_pullbacks(65))
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(bull_bars),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+    with TestClient(app) as tc:
+        h = tc.get("/health").json()
+        assert h["on_demand_scan_only"] is True
+        assert h["background_scanner"] is False
+
+        wl = tc.get("/api/watchlist?timeframe=5m").json()
+        assert len(wl["pairs"]) >= 10 and all(p["action"] == "STANDBY" for p in wl["pairs"])
+
+        home = tc.get("/").text
+        assert "Deeepr AI Copilot" in home
+        assert "Voice: Scan Market" in home
+        assert "Bot Self-Learning Memory" in home
+        assert "initDashboardStandby()" in home
+
+        # Before manual scan, Copilot prompts on-demand or triggers scan when asked
+        c_idle = tc.post("/api/ai/copilot", json={"question": "BTC-USD kaisa lag raha hai?", "timeframe": "5m"}).json()
+        assert c_idle["trigger_scan"] is False and "On-Demand" in c_idle["reply"]
+
+        c_scan = tc.post("/api/ai/copilot", json={"question": "Scan Market", "timeframe": "5m"}).json()
+        assert c_scan["trigger_scan"] is True
+
+        # Manual scan returns signals + Deeepr AI verdicts + memory summary
+        sc = tc.get("/api/scan?timeframe=5m&trigger=manual").json()
+        assert sc["trigger"] == "manual"
+        assert "verdicts" in sc and "BTC-USD" in sc["verdicts"]
+        assert sc["verdicts"]["BTC-USD"]["conviction"] >= 70
+
+        # Live Copilot now answers using fresh scanned signals
+        c_live = tc.post("/api/ai/copilot", json={"question": "BTC-USD kaisa lag raha hai?", "timeframe": "5m"}).json()
+        assert c_live["symbol"] == "BTC-USD" and c_live["verdict"]["action"] in ("BUY", "SELL", "WAIT")
+
+        # Deeepr AI Strategy Builder compiles plain-English rules and backtests
+        strat = tc.post(
+            "/api/ai/strategy",
+            json={"rule_text": "BUY when EMA(9,21), RSI < 68, ADX > 18; SL 1.5x ATR, TP 2.5x ATR", "symbol": "BTC-USD", "timeframe": "5m"},
+        ).json()
+        assert strat["parsed_rules"]["ema_fast"] == 9 and strat["parsed_rules"]["ema_slow"] == 21
+        assert "win_rate_pct" in strat and "profit_factor" in strat
+
+
+def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
+    from dhan_bot.scanner import compute_historical_winrate
+
+    # 1. Standby /api/candles returns OHLC + EMAs without triggering BUY/SELL signals
+    cfg = Settings(data_dir=tmp_path / "data", on_demand_scan_only=True, enable_background_scanner=False)
+    bull_bars = _candles(_uptrend_with_pullbacks(90))
+    app = create_app(
+        settings=cfg,
+        dhan_client=_FakeDhan(),  # type: ignore[arg-type]
+        public_feed=_FakeFeed(bull_bars),  # type: ignore[arg-type]
+        env_path=tmp_path / ".env",
+    )
+    with TestClient(app) as tc:
+        c_res = tc.get("/api/candles?symbol=XAUUSD&timeframe=1m")
+        assert c_res.status_code == 200
+        payload = c_res.json()
+        assert payload["symbol"] == "XAUUSD"
+        assert payload["action"] == "STANDBY"
+        assert len(payload["chart_candles"]) == 90
+        assert len(payload["chart_ema_fast"]) == 90
+        assert len(payload["chart_ema_slow"]) == 90
+        assert payload["support_level"] <= payload["resistance_level"]
+
+    # 2. Win rate stays stable across small new-bar updates instead of flickering every tick
+    osc_prices = [100.0 + (2.5 if (i // 12) % 2 == 0 else -2.5) + (i * 0.03) for i in range(180)]
+    bars = _candles(osc_prices)
+    wr1, t1 = compute_historical_winrate(bars[:-2])
+    wr2, t2 = compute_historical_winrate(bars[:-1])
+    assert t1 >= 1 and t2 == t1
+    assert wr1 == wr2
+
+    # 3. Single-pair /api/scan?symbol=BTC-USD scans ONLY that selected pair + returns TP1/TP2/TP3 setup stats
+    with TestClient(app) as tc:
+        single = tc.get("/api/scan?timeframe=1m&symbol=BTC-USD&trigger=manual").json()
+        assert len(single["signals"]) == 1
+        sig = single["signals"][0]
+        assert sig["symbol"] == "BTC-USD"
+        assert "hist_tp3_hits" in sig and "hist_wins" in sig and "hist_losses" in sig
+        assert "tp3_hits" in single["verdicts"]["BTC-USD"]
+
+
+
+
 
 
 

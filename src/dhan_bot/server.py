@@ -4,13 +4,14 @@ import asyncio
 import hmac
 import json
 import logging
+import socket
 import time
 from contextlib import asynccontextmanager
 from html import escape as html_escape
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,11 @@ logger = logging.getLogger("dhan_bot.server")
 
 from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
 from dhan_bot.config import Settings
+from dhan_bot.deeepr_ai import (
+    answer_copilot_query,
+    build_deeepr_verdict,
+    compile_and_backtest_strategy,
+)
 from dhan_bot.dhan_client import (
     DEFAULT_WATCHLIST,
     DhanAPIError,
@@ -28,7 +34,8 @@ from dhan_bot.dhan_client import (
 from dhan_bot.mt5_client import MT5Error, MT5Trader, is_mt5_available, parse_mt5_symbols
 from dhan_bot.notifier import TelegramNotifier
 from dhan_bot.paper_store import PaperStore
-from dhan_bot.scanner import ScanSignal, analyze_symbol, get_htf_bias, price_precision
+from dhan_bot.scanner import ScanSignal, analyze_symbol, compute_ema, get_htf_bias, price_precision
+from dhan_bot.trade_memory import TradeMemoryEngine
 
 STATIC_INDEX = Path(__file__).parent / "static" / "index.html"
 
@@ -110,6 +117,29 @@ class CloudSettingsRequest(BaseModel):
     clear_saved: bool = False
 
 
+class ScanModeRequest(BaseModel):
+    """Toggle between strict On-Demand Scan Only and automated background scanning."""
+
+    on_demand_scan_only: bool = True
+    enable_background_scanner: bool = False
+
+
+class CopilotRequest(BaseModel):
+    """Deeepr AI Copilot natural-language query."""
+
+    question: str
+    symbol: str | None = None
+    timeframe: Literal["1m", "5m", "15m", "1h"] = "1m"
+
+
+class StrategyBuilderRequest(BaseModel):
+    """Deeepr AI plain-English strategy backtest request."""
+
+    rule_text: str
+    symbol: str = "BTC-USD"
+    timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
+
+
 def _persist_env(env_path: Path, updates: dict[str, str]) -> None:
     lines: list[str] = []
     seen: set[str] = set()
@@ -145,6 +175,7 @@ def create_app(
     mt5 = mt5_trader or (MT5Trader(cfg) if is_mt5_available() else None)
     cloud = cloud_trader or CloudTrader(cfg)
     store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
+    memory = TradeMemoryEngine(cfg.data_dir)
     watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
     resolved_env_path = env_path or Path(".env")
     locks_file = cfg.data_dir / "locked_signals.json"
@@ -570,6 +601,9 @@ def create_app(
     async def _run_background_loop() -> None:
         cycle = 0
         while True:
+            if cfg.on_demand_scan_only:
+                await asyncio.sleep(3)
+                continue
             active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
             other_tfs = [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
             # Always keep 1m monitored frequently alongside active_tf so fast 1m entries and exits are never missed
@@ -627,8 +661,31 @@ def create_app(
             raise HTTPException(status_code=401, detail="Invalid or missing DASHBOARD_PIN.")
 
     app = FastAPI(title="Dhan Market Scanner & Trading Dashboard", version="0.1.0", lifespan=lifespan)
+
+    @app.middleware("http")
+    async def _no_store_api(request: Request, call_next):
+        resp = await call_next(request)
+        if request.url.path.startswith("/api/") or request.url.path == "/health":
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            resp.headers["Pragma"] = "no-cache"
+        return resp
+
+    def _detect_lan_url() -> str | None:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("8.8.8.8", 80))
+                ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return f"http://{ip}:{cfg.server_port}"
+        except Exception:
+            pass
+        return None
+
+    lan_url = _detect_lan_url()
     app.state.settings = cfg
     app.state.store = store
+    app.state.trade_memory = memory
+    app.state.latest_signals_by_tf = {}
     app.state.watchlist = watchlist
     app.state.last_background_scan_ts = None
     app.state.last_scan_errors = []
@@ -770,16 +827,9 @@ def create_app(
         if sig.action in ("BUY", "SELL") and sig.entry_price is not None and sig.stop_loss is not None:
             is_buy = sig.action == "BUY"
             orig_risk = abs(sig.entry_price - sig.stop_loss)
-            missed_limit_runaway = sig.target_2 is not None and (
-                (is_buy and live_bar.close >= sig.target_2) or (not is_buy and live_bar.close <= sig.target_2)
-            )
-            past_t1 = (
-                missed_limit_runaway
-                if is_limit_setup
-                else (
-                    sig.target_1 is not None
-                    and ((is_buy and live_bar.close >= sig.target_1) or (not is_buy and live_bar.close <= sig.target_1))
-                )
+            runaway_lvl = sig.target_3 if (is_limit_setup and timeframe == "1m" and sig.target_3 is not None) else sig.target_1
+            past_t1 = runaway_lvl is not None and (
+                (is_buy and live_bar.close >= runaway_lvl) or (not is_buy and live_bar.close <= runaway_lvl)
             )
             still_valid = (live_bar.close > sig.stop_loss and not past_t1) if is_buy else (live_bar.close < sig.stop_loss and not past_t1)
             if past_t1 and (item.symbol, timeframe) not in locked_signals:
@@ -861,11 +911,13 @@ def create_app(
                     "reason": "Live candle rallying above fast EMA/SL — SELL blocked",
                 }
             )
+        sig, _ = memory.apply_rules(sig, htf_bias=htf_bias)
         return _apply_signal_lock(item, timeframe, sig, live_candle=live_bar, candles=candles)
 
     async def _scan_item(item: WatchlistItem, timeframe: str, errors: list[str]) -> ScanSignal | None:
         # Use closed candles (candles[:-1]) for stable Signal/Conf/SL/Targets,
         # and use candles[-1] for live LTP, wick-SL detection, and counter-candle guard.
+        htf_task = asyncio.create_task(_fetch_htf_bias(item, timeframe))
         if cfg.has_dhan_credentials and item.dhan_security_id:
             try:
                 candles = await dhan.fetch_intraday_candles(
@@ -877,7 +929,7 @@ def create_app(
                 if len(candles) >= 53:
                     if timeframe in ("5m", "15m", "1h"):
                         htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
-                    htf_bias = await _fetch_htf_bias(item, timeframe)
+                    htf_bias = await htf_task
                     return _finalize_scan(item, timeframe, candles, "dhan", htf_bias)
             except Exception as exc:
                 logger.warning("Dhan chart error for %s: %s", item.symbol, exc)
@@ -887,10 +939,12 @@ def create_app(
             if len(candles) >= 53:
                 if timeframe in ("5m", "15m", "1h"):
                     htf_cache[(item.symbol, timeframe)] = (time.time(), get_htf_bias(candles[:-1]))
-                htf_bias = await _fetch_htf_bias(item, timeframe)
+                htf_bias = await htf_task
                 return _finalize_scan(item, timeframe, candles, "nse_public", htf_bias)
+            htf_task.cancel()
             errors.append(f"{item.symbol}: insufficient bars ({len(candles)})")
         except Exception as exc:
+            htf_task.cancel()
             logger.warning("Scan failed for %s: %s", item.symbol, exc)
             errors.append(f"{item.symbol}: {exc}")
             return None
@@ -913,6 +967,7 @@ def create_app(
             "dhan_configured": cfg.has_dhan_credentials,
             "mt5_supported": mt5 is not None or is_mt5_available(),
             "mt5_enabled": cfg.mt5_enabled,
+            "lan_url": lan_url,
             "cloud_enabled": cfg.cloud_enabled and cloud.is_configured,
             "cloud_provider": cfg.cloud_provider if (cfg.cloud_enabled and cloud.is_configured) else None,
             "cloud_configured": cloud.is_configured,
@@ -924,19 +979,33 @@ def create_app(
             "last_telegram_error": getattr(tg, "last_error", None),
             "pin_required": bool(cfg.dashboard_pin.strip()),
             "background_scanner": cfg.enable_background_scanner,
+            "on_demand_scan_only": cfg.on_demand_scan_only,
+            "memory_rules_count": sum(1 for r in memory.state.rules if r.enabled),
             "last_background_scan_ts": app.state.last_background_scan_ts,
         }
 
-    async def run_scan_cycle(timeframe: str) -> list[ScanSignal]:
+    async def run_scan_cycle(timeframe: str, target_symbol: str | None = None) -> list[ScanSignal]:
         async with scan_lock:
             errors: list[str] = []
-            results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in watchlist])
+            items_to_scan = watchlist
+            if target_symbol:
+                sym_u = target_symbol.strip().upper()
+                items_to_scan = [w for w in watchlist if w.symbol == sym_u]
+                if not items_to_scan:
+                    raise HTTPException(status_code=404, detail=f"Symbol '{sym_u}' not in watchlist.")
+            results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in items_to_scan])
             signals = [sig for sig in results if sig is not None]
+            if target_symbol:
+                existing = [s for s in app.state.latest_signals_by_tf.get(timeframe, []) if s.symbol != target_symbol.strip().upper()]
+                app.state.latest_signals_by_tf[timeframe] = signals + existing
+            else:
+                app.state.latest_signals_by_tf[timeframe] = signals
             price_map = {s.symbol: s.price for s in signals}
             closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
             if closed_trades:
                 cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
                 for ct in closed_trades:
+                    memory.record_close(ct.id, ct.symbol, ct.side, "paper", ct.entry_price, ct.exit_price, ct.pnl_inr, ct.reason)
                     for lk in [k for k in locked_signals if k[0] == ct.symbol]:
                         locked_signals.pop(lk, None)
                         lock_bar_ts.pop(lk, None)
@@ -967,24 +1036,69 @@ def create_app(
                     f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
                 )
 
-            # Optional local MetaTrader 5 automated execution (runs on Windows when enabled)
+            # Optional local MetaTrader 5 automated execution
             if cfg.mt5_enabled and mt5 is not None and timeframe == cfg.mt5_timeframe:
-                try:
-                    mt5_events = mt5.sync_signals(signals)
-                    app.state.last_mt5_error = None
-                    for ev in mt5_events:
-                        details = (
-                            f"Price: {ev['price']} | SL: {ev['sl']} | TP: {ev['tp']}"
-                            if "sl" in ev
-                            else (f"New SL: {ev['new_sl']}" if "new_sl" in ev else f"Price: {ev.get('price', '-')}")
-                        )
-                        pending_alerts.append(
-                            f"🤖 <b>MT5 AUTO-TRADE: {html_escape(str(ev.get('action')))} {html_escape(str(ev.get('mt5_symbol')))}</b>\n"
-                            f"Lot: {ev.get('volume', '-')} | {html_escape(details)}"
-                        )
-                except MT5Error as exc:
-                    app.state.last_mt5_error = str(exc)
-                    logger.warning("MT5 auto-trade error: %s", exc)
+                if getattr(mt5, "_using_real_mt5", False):
+                    # Real Windows MetaTrader5 C-extension can block 60s+ on IPC if terminal64.exe is unresponsive;
+                    # run it in a background thread so /api/scan returns immediately (<2s).
+                    if not getattr(app.state, "_mt5_sync_busy", False):
+                        import threading
+
+                        app.state._mt5_sync_busy = True
+
+                        def _bg_mt5_sync(sig_copy: list[ScanSignal]) -> None:
+                            try:
+                                mt5.sync_signals(sig_copy)
+                                app.state.last_mt5_error = None
+                            except MT5Error as exc:
+                                app.state.last_mt5_error = str(exc)
+                                logger.warning("MT5 auto-trade error: %s", exc)
+                            finally:
+                                app.state._mt5_sync_busy = False
+
+                        threading.Thread(target=_bg_mt5_sync, args=(list(signals),), daemon=True).start()
+                else:
+                    try:
+                        mt5_events = mt5.sync_signals(signals)
+                        app.state.last_mt5_error = None
+                        for ev in mt5_events:
+                            act = str(ev.get("action") or "")
+                            bot_sym = str(ev.get("bot_symbol") or "")
+                            sig_ref = next((s for s in signals if s.symbol == bot_sym), None)
+                            if act in ("BUY", "BUY_LIMIT", "SELL", "SELL_LIMIT"):
+                                side_lit: Literal["BUY", "SELL"] = "BUY" if act.startswith("BUY") else "SELL"
+                                memory.record_entry(
+                                    str(ev.get("order_ticket") or bot_sym),
+                                    bot_sym,
+                                    side_lit,
+                                    "mt5",
+                                    float(ev.get("price") or 0.0),
+                                    float(ev.get("sl") or 0.0),
+                                    signal=sig_ref,
+                                )
+                            elif act == "CLOSE":
+                                memory.record_close(
+                                    str(ev.get("ticket") or bot_sym),
+                                    bot_sym,
+                                    "BUY" if ev.get("side") == "BUY" else "SELL",
+                                    "mt5",
+                                    float(ev.get("price") or 0.0),
+                                    float(ev.get("price") or 0.0),
+                                    float(ev.get("profit") or 0.0),
+                                    str(ev.get("reason") or "MT5 Close"),
+                                )
+                            details = (
+                                f"Price: {ev['price']} | SL: {ev['sl']} | TP: {ev['tp']}"
+                                if "sl" in ev
+                                else (f"New SL: {ev['new_sl']}" if "new_sl" in ev else f"Price: {ev.get('price', '-')}")
+                            )
+                            pending_alerts.append(
+                                f"🤖 <b>MT5 AUTO-TRADE: {html_escape(str(ev.get('action')))} {html_escape(str(ev.get('mt5_symbol')))}</b>\n"
+                                f"Lot: {ev.get('volume', '-')} | {html_escape(details)}"
+                            )
+                    except (MT5Error, TimeoutError) as exc:
+                        app.state.last_mt5_error = str(exc)
+                        logger.warning("MT5 auto-trade error: %s", exc)
 
             # Optional 24/7 Cloud/Mobile automated execution (MetaApi MT5 Cloud or OANDA v20)
             nonlocal last_cloud_tg_err
@@ -1086,11 +1200,14 @@ def create_app(
     @app.get("/api/scan", dependencies=[Depends(_require_pin)])
     async def scan_market(
         timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
+        trigger: Literal["manual", "auto"] = Query(default="manual"),
+        symbol: str | None = Query(default=None),
     ) -> dict[str, object]:
         app.state.active_timeframe = timeframe
         active_tf_file.parent.mkdir(parents=True, exist_ok=True)
         active_tf_file.write_text(timeframe, encoding="utf-8")
-        signals = await run_scan_cycle(timeframe)
+        signals = await run_scan_cycle(timeframe, target_symbol=symbol)
+        verdicts = {s.symbol: build_deeepr_verdict(s, memory) for s in signals}
 
         dhan_connected = False
         dhan_balance: float | None = None
@@ -1116,7 +1233,14 @@ def create_app(
             "last_cloud_error": getattr(app.state, "last_cloud_error", None),
             "telegram_configured": tg.is_configured,
             "background_scanner": cfg.enable_background_scanner,
+            "on_demand_scan_only": cfg.on_demand_scan_only,
+            "trigger": trigger,
+            "mt5_supported": mt5 is not None or is_mt5_available(),
+            "mt5_enabled": cfg.mt5_enabled,
+            "lan_url": lan_url,
             "scan_errors": app.state.last_scan_errors,
+            "memory": memory.summary(),
+            "verdicts": verdicts,
             "signals": [s.model_dump() for s in signals],
         }
 
@@ -1220,6 +1344,16 @@ def create_app(
             target_2=req.target_2,
             target_3=req.target_3,
         )
+        sig_ref = next(
+            (
+                s
+                for sig_list in app.state.latest_signals_by_tf.values()
+                for s in sig_list
+                if s.symbol == symbol
+            ),
+            None,
+        )
+        memory.record_entry(pos.id, symbol, req.side, "paper", pos.entry_price, pos.stop_loss, signal=sig_ref)
         return {
             "mode": "paper",
             "message": f"Paper {req.side} {req.quantity} {symbol} @ Rs {pos.entry_price} (SL: {pos.stop_loss}, T1/T2/T3: {pos.target_1}/{pos.target_2}/{pos.target_3})",
@@ -1230,6 +1364,7 @@ def create_app(
     async def close_trade(position_id: str, exit_price: float = Query(..., gt=0.0)) -> dict[str, object]:
         try:
             closed = store.close_position(position_id, exit_price, "Manual Dashboard Close")
+            memory.record_close(closed.id, closed.symbol, closed.side, "paper", closed.entry_price, closed.exit_price, closed.pnl_inr, closed.reason)
             return closed.model_dump()
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1667,5 +1802,176 @@ def create_app(
                 app.state.last_cloud_error = str(exc)
                 raise HTTPException(status_code=400, detail=f"Saved, but Cloud connect failed: {exc}") from exc
         return {"connected": False, "message": "Cloud Auto-Trade disabled."}
+
+    @app.get("/api/memory", dependencies=[Depends(_require_pin)])
+    async def get_trade_memory() -> dict[str, object]:
+        return memory.summary()
+
+    @app.get("/api/watchlist", dependencies=[Depends(_require_pin)])
+    async def get_watchlist_standby(
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
+    ) -> dict[str, object]:
+        """Return all watchlist pairs and live LTP in Standby mode without generating BUY/SELL signals."""
+        async def _price_for(w: WatchlistItem) -> tuple[str, float]:
+            try:
+                bar = await feed.fetch_live_tick(w.yahoo_symbol, timeframe=timeframe)
+                if bar is not None:
+                    prec = price_precision(w.symbol, w.dhan_segment, bar.close)
+                    return w.symbol, round(bar.close, prec)
+            except Exception:
+                pass
+            return w.symbol, 0.0
+
+        px_results = await asyncio.gather(*[_price_for(w) for w in watchlist], return_exceptions=True)
+        prices = {r[0]: r[1] for r in px_results if isinstance(r, tuple)}
+        return {
+            "timeframe": timeframe,
+            "on_demand_scan_only": cfg.on_demand_scan_only,
+            "pairs": [
+                {
+                    "symbol": w.symbol,
+                    "display_name": w.display_name,
+                    "dhan_segment": w.dhan_segment,
+                    "price": prices.get(w.symbol, 0.0),
+                    "action": "STANDBY",
+                }
+                for w in watchlist
+            ],
+        }
+
+    @app.get("/api/candles", dependencies=[Depends(_require_pin)])
+    async def get_pair_candles(
+        symbol: str = Query(...),
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
+    ) -> dict[str, object]:
+        sym = symbol.strip().upper()
+        item = next((w for w in watchlist if w.symbol == sym), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not in watchlist.")
+        candles = []
+        if cfg.has_dhan_credentials and item.dhan_security_id:
+            try:
+                candles = await dhan.fetch_intraday_candles(
+                    item.dhan_security_id,
+                    item.dhan_segment,
+                    item.dhan_instrument,
+                    timeframe=timeframe,
+                )
+            except Exception:
+                candles = []
+        if not candles:
+            try:
+                candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=timeframe)
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Candles unavailable for {sym}: {exc}") from exc
+        if not candles:
+            raise HTTPException(status_code=503, detail=f"Candles unavailable for {sym}.")
+
+        prec = price_precision(item.symbol, item.dhan_segment, candles[-1].close)
+        tail = candles[-90:]
+        closes_all = [c.close for c in candles]
+        ema_f_all = compute_ema(closes_all, 9)
+        ema_s_all = compute_ema(closes_all, 21)
+        ema_f = [round(v, prec) for v in ema_f_all[-len(tail):]]
+        ema_s = [round(v, prec) for v in ema_s_all[-len(tail):]]
+        look = tail[-30:]
+        return {
+            "symbol": item.symbol,
+            "display_name": item.display_name,
+            "dhan_segment": item.dhan_segment,
+            "timeframe": timeframe,
+            "action": "STANDBY",
+            "market_regime": "Standby Chart (Click Scan Market for Signals)",
+            "candle_pattern": "Live Price Action",
+            "volume_ratio": 1.0,
+            "adx": 0.0,
+            "rsi": 50.0,
+            "macd_hist": 0.0,
+            "ema_fast": ema_f[-1] if ema_f else round(tail[-1].close, prec),
+            "ema_slow": ema_s[-1] if ema_s else round(tail[-1].close, prec),
+            "price": round(tail[-1].close, prec),
+            "precision": prec,
+            "support_level": round(min(c.low for c in look), prec),
+            "resistance_level": round(max(c.high for c in look), prec),
+            "chart_candles": [
+                {
+                    "t": c.ts,
+                    "o": round(c.open, prec),
+                    "h": round(c.high, prec),
+                    "l": round(c.low, prec),
+                    "c": round(c.close, prec),
+                }
+                for c in tail
+            ],
+            "chart_ema_fast": ema_f,
+            "chart_ema_slow": ema_s,
+            "chart_closes": [round(c.close, prec) for c in tail],
+            "ai_factors": ["Standby chart loaded. Click 'Scan Market Now' to generate BUY/SELL signals."],
+        }
+
+    @app.post("/api/memory/rules/{rule_id}/toggle", dependencies=[Depends(_require_pin)])
+    async def toggle_memory_rule(rule_id: str) -> dict[str, object]:
+        try:
+            rule = memory.toggle_rule(rule_id)
+            return {"rule": rule.model_dump(), "memory": memory.summary()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/memory/reset", dependencies=[Depends(_require_pin)])
+    async def reset_trade_memory() -> dict[str, object]:
+        memory.reset_memory()
+        return {"reset": True, "memory": memory.summary()}
+
+    @app.post("/api/scan-mode", dependencies=[Depends(_require_pin)])
+    async def update_scan_mode(req: ScanModeRequest) -> dict[str, object]:
+        cfg.on_demand_scan_only = req.on_demand_scan_only
+        cfg.enable_background_scanner = req.enable_background_scanner
+        _persist_env(
+            resolved_env_path,
+            {
+                "ON_DEMAND_SCAN_ONLY": "true" if cfg.on_demand_scan_only else "false",
+                "ENABLE_BACKGROUND_SCANNER": "true" if cfg.enable_background_scanner else "false",
+            },
+        )
+        return {
+            "on_demand_scan_only": cfg.on_demand_scan_only,
+            "background_scanner": cfg.enable_background_scanner,
+            "message": "On-Demand Manual Scan Only ON (signals fire only when you press or say Scan Market)."
+            if cfg.on_demand_scan_only
+            else "Automated background scanning enabled.",
+        }
+
+    @app.post("/api/ai/copilot", dependencies=[Depends(_require_pin)])
+    async def deeepr_ai_copilot(req: CopilotRequest) -> dict[str, object]:
+        signals = app.state.latest_signals_by_tf.get(req.timeframe) or []
+        if not signals and app.state.latest_signals_by_tf:
+            signals = next(iter(app.state.latest_signals_by_tf.values()), [])
+        return answer_copilot_query(req.question, signals, memory, selected_symbol=req.symbol)
+
+    @app.post("/api/ai/strategy", dependencies=[Depends(_require_pin)])
+    async def deeepr_ai_strategy(req: StrategyBuilderRequest) -> dict[str, object]:
+        sym = req.symbol.strip().upper()
+        item = next((w for w in watchlist if w.symbol == sym), None)
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Symbol '{sym}' not found in watchlist.")
+        candles = []
+        if cfg.has_dhan_credentials and item.dhan_security_id:
+            try:
+                candles = await dhan.fetch_intraday_candles(
+                    item.dhan_security_id,
+                    item.dhan_segment,
+                    item.dhan_instrument,
+                    timeframe=req.timeframe,
+                )
+            except Exception:
+                candles = []
+        if len(candles) < 40:
+            try:
+                candles = await feed.fetch_candles(item.yahoo_symbol, timeframe=req.timeframe)
+            except Exception as exc:
+                raise HTTPException(status_code=503, detail=f"Failed to fetch candles for {sym}: {exc}") from exc
+        if len(candles) < 40:
+            raise HTTPException(status_code=400, detail=f"Insufficient candles ({len(candles)}) for {sym}.")
+        return compile_and_backtest_strategy(req.rule_text, sym, req.timeframe, candles)
 
     return app

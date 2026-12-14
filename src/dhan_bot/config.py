@@ -27,7 +27,8 @@ class Settings(BaseSettings):
     dashboard_pin: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    enable_background_scanner: bool = True
+    enable_background_scanner: bool = False
+    on_demand_scan_only: bool = True
     background_scan_sec: int = Field(default=20, ge=10)
     scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "15m"
     default_qty: int = Field(default=1, ge=1)
@@ -42,6 +43,7 @@ class Settings(BaseSettings):
     mt5_server: str = ""
     mt5_terminal_path: str = ""
     mt5_lot_size: float = Field(default=0.01, gt=0.0)
+    mt5_max_risk_pct: float = Field(default=2.0, ge=0.0)
     mt5_symbols: str = "XAUUSD,BTC-USD,ETH-USD,SOL-USD"
     mt5_timeframe: Literal["1m", "5m", "15m", "1h"] = "5m"
     mt5_max_open_positions: int = Field(default=3, ge=1)
