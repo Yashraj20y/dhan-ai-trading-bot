@@ -21,6 +21,7 @@ from dhan_bot.cloud_trader import CloudTrader, CloudTraderError
 from dhan_bot.config import Settings
 from dhan_bot.deeepr_ai import (
     answer_copilot_query,
+    apply_custom_strategy_signal,
     build_deeepr_verdict,
     compile_and_backtest_strategy,
 )
@@ -700,6 +701,15 @@ def create_app(
     outbound_ip_cache: tuple[str, float] = ("", 0.0)
     app.state.htf_cache = htf_cache
     app.state.active_timeframe = _load_active_tf()
+    custom_strategy_file = cfg.data_dir / "custom_strategy.json"
+    try:
+        app.state.custom_strategy_rule = (
+            json.loads(custom_strategy_file.read_text(encoding="utf-8")).get("rule_text", "")
+            if custom_strategy_file.exists()
+            else ""
+        )
+    except Exception:
+        app.state.custom_strategy_rule = ""
 
     def _finalize_scan(
         item: WatchlistItem,
@@ -718,6 +728,8 @@ def create_app(
             dhan_segment=item.dhan_segment,
             htf_bias=htf_bias,
         )
+        if getattr(app.state, "custom_strategy_rule", ""):
+            sig = apply_custom_strategy_signal(app.state.custom_strategy_rule, sig, candles[:-1])
         live_bar = candles[-1]
         prev_closed = candles[-2]
         if sig.action == "WAIT" and len(candles) >= 53:
@@ -984,7 +996,11 @@ def create_app(
             "last_background_scan_ts": app.state.last_background_scan_ts,
         }
 
-    async def run_scan_cycle(timeframe: str, target_symbol: str | None = None) -> list[ScanSignal]:
+    async def run_scan_cycle(
+        timeframe: str,
+        target_symbol: str | None = None,
+        force_fresh: bool = False,
+    ) -> list[ScanSignal]:
         async with scan_lock:
             errors: list[str] = []
             items_to_scan = watchlist
@@ -993,6 +1009,11 @@ def create_app(
                 items_to_scan = [w for w in watchlist if w.symbol == sym_u]
                 if not items_to_scan:
                     raise HTTPException(status_code=404, detail=f"Symbol '{sym_u}' not in watchlist.")
+            if force_fresh:
+                for w in items_to_scan:
+                    locked_signals.pop((w.symbol, timeframe), None)
+                    lock_bar_ts.pop((w.symbol, timeframe), None)
+                _save_locks(locked_signals)
             results = await asyncio.gather(*[_scan_item(item, timeframe, errors) for item in items_to_scan])
             signals = [sig for sig in results if sig is not None]
             if target_symbol:
@@ -1202,11 +1223,12 @@ def create_app(
         timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
         trigger: Literal["manual", "auto"] = Query(default="manual"),
         symbol: str | None = Query(default=None),
+        fresh: bool = Query(default=False),
     ) -> dict[str, object]:
         app.state.active_timeframe = timeframe
         active_tf_file.parent.mkdir(parents=True, exist_ok=True)
         active_tf_file.write_text(timeframe, encoding="utf-8")
-        signals = await run_scan_cycle(timeframe, target_symbol=symbol)
+        signals = await run_scan_cycle(timeframe, target_symbol=symbol, force_fresh=fresh)
         verdicts = {s.symbol: build_deeepr_verdict(s, memory) for s in signals}
 
         dhan_connected = False
@@ -1240,6 +1262,7 @@ def create_app(
             "lan_url": lan_url,
             "scan_errors": app.state.last_scan_errors,
             "memory": memory.summary(),
+            "custom_strategy": getattr(app.state, "custom_strategy_rule", ""),
             "verdicts": verdicts,
             "signals": [s.model_dump() for s in signals],
         }
@@ -1973,5 +1996,20 @@ def create_app(
         if len(candles) < 40:
             raise HTTPException(status_code=400, detail=f"Insufficient candles ({len(candles)}) for {sym}.")
         return compile_and_backtest_strategy(req.rule_text, sym, req.timeframe, candles)
+
+    @app.post("/api/ai/strategy/activate", dependencies=[Depends(_require_pin)])
+    async def activate_custom_strategy(req: StrategyBuilderRequest) -> dict[str, object]:
+        rule = req.rule_text.strip()
+        app.state.custom_strategy_rule = rule
+        custom_strategy_file.parent.mkdir(parents=True, exist_ok=True)
+        custom_strategy_file.write_text(json.dumps({"rule_text": rule}), encoding="utf-8")
+        return {"active": bool(rule), "rule_text": rule}
+
+    @app.post("/api/ai/strategy/clear", dependencies=[Depends(_require_pin)])
+    async def clear_custom_strategy() -> dict[str, object]:
+        app.state.custom_strategy_rule = ""
+        if custom_strategy_file.exists():
+            custom_strategy_file.unlink()
+        return {"active": False, "rule_text": ""}
 
     return app

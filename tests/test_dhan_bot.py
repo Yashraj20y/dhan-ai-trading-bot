@@ -3229,6 +3229,18 @@ def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
         assert "hist_tp3_hits" in sig and "hist_wins" in sig and "hist_losses" in sig
         assert "tp3_hits" in single["verdicts"]["BTC-USD"]
 
+        # 4. Custom Strategy Activate & Clear in Live Scan
+        act = tc.post(
+            "/api/ai/strategy/activate",
+            json={"rule_text": "BUY when EMA(9,21), RSI < 75, ADX > 15; SL 1.5x ATR, TP 2.5x ATR", "symbol": "BTC-USD", "timeframe": "5m"},
+        ).json()
+        assert act["active"] is True
+        sc_custom = tc.get("/api/scan?timeframe=5m&symbol=BTC-USD&trigger=manual").json()
+        assert sc_custom["custom_strategy"]
+        assert "Custom Strategy" in sc_custom["signals"][0]["reason"]
+        clr = tc.post("/api/ai/strategy/clear").json()
+        assert clr["active"] is False
+
 
 
 

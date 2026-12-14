@@ -315,3 +315,107 @@ def compile_and_backtest_strategy(
         "max_drawdown_pct": round(max_dd, 2),
         "recent_trades": trades[-8:][::-1],
     }
+
+
+def apply_custom_strategy_signal(
+    rule_text: str,
+    base_sig: ScanSignal,
+    candles: Sequence[Candle],
+) -> ScanSignal:
+    """Evaluate a user-defined plain-English strategy on live closed bars and override BUY/SELL/WAIT."""
+    if not rule_text.strip() or len(candles) < 35:
+        return base_sig
+
+    low = rule_text.lower()
+    ema_nums = re.findall(r"ema\s*\(?\s*(\d+)\s*,\s*(\d+)", low)
+    ema_fast_p = int(ema_nums[0][0]) if ema_nums else 9
+    ema_slow_p = int(ema_nums[0][1]) if ema_nums else 21
+    rsi_buy_m = re.search(r"rsi\s*<\s*(\d+)", low)
+    rsi_sell_m = re.search(r"rsi\s*>\s*(\d+)", low)
+    adx_m = re.search(r"adx\s*>\s*(\d+)", low)
+    sl_m = re.search(r"sl\s*([\d.]+)", low)
+    tp_m = re.search(r"tp\s*([\d.]+)", low)
+
+    rsi_buy_max = float(rsi_buy_m.group(1)) if rsi_buy_m else 70.0
+    rsi_sell_min = float(rsi_sell_m.group(1)) if rsi_sell_m else 30.0
+    adx_min = float(adx_m.group(1)) if adx_m else 18.0
+    sl_mult = max(0.5, float(sl_m.group(1))) if sl_m else 1.5
+    tp_mult = max(1.0, float(tp_m.group(1))) if tp_m else 2.5
+    use_macd = "macd" in low
+    use_vwap = "vwap" in low or "market" in low
+    allow_buy = "only sell" not in low and ("buy" in low or "sell" not in low)
+    allow_sell = "only buy" not in low and ("sell" in low or "buy" not in low)
+
+    closes = [c.close for c in candles]
+    ema_f = compute_ema(closes, ema_fast_p)[-1]
+    ema_s = compute_ema(closes, ema_slow_p)[-1]
+    rsi = compute_rsi(closes, 14)[-1]
+    atr = max(compute_atr(candles, 14), base_sig.price * 0.001)
+    adx = compute_adx(candles[-40:], 14)
+    _, _, mh = compute_macd(closes, 12, 26, 9)
+    vwap = compute_vwap(candles[-25:])
+    price = closes[-1]
+    prec = price_precision(base_sig.symbol, base_sig.dhan_segment, price)
+
+    bull_ok = (
+        allow_buy
+        and adx >= adx_min
+        and ema_f > ema_s
+        and price > ema_f
+        and 40.0 <= rsi <= rsi_buy_max
+        and (not use_macd or mh > 0)
+        and (not use_vwap or price >= vwap)
+    )
+    bear_ok = (
+        allow_sell
+        and adx >= adx_min
+        and ema_f < ema_s
+        and price < ema_f
+        and rsi_sell_min <= rsi <= 60.0
+        and (not use_macd or mh < 0)
+        and (not use_vwap or price <= vwap)
+    )
+
+    buf = max(atr * (0.12 if base_sig.timeframe == "1m" else 0.25), price * 0.0003)
+    if bull_ok:
+        entry = round(price - buf, prec)
+        risk = max(atr * sl_mult, price * 0.001)
+        return base_sig.model_copy(
+            update={
+                "action": "BUY",
+                "confidence": 82,
+                "entry_price": entry,
+                "stop_loss": round(entry - risk, prec),
+                "target_1": round(entry + risk * 1.0, prec),
+                "target_2": round(entry + risk * (tp_mult * 0.8), prec),
+                "target_3": round(entry + risk * tp_mult, prec),
+                "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
+            }
+        )
+    if bear_ok:
+        entry = round(price + buf, prec)
+        risk = max(atr * sl_mult, price * 0.001)
+        return base_sig.model_copy(
+            update={
+                "action": "SELL",
+                "confidence": 82,
+                "entry_price": entry,
+                "stop_loss": round(entry + risk, prec),
+                "target_1": round(entry - risk * 1.0, prec),
+                "target_2": round(entry - risk * (tp_mult * 0.8), prec),
+                "target_3": round(entry - risk * tp_mult, prec),
+                "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
+            }
+        )
+    return base_sig.model_copy(
+        update={
+            "action": "WAIT",
+            "confidence": 45,
+            "entry_price": None,
+            "stop_loss": None,
+            "target_1": None,
+            "target_2": None,
+            "target_3": None,
+            "reason": f"Custom Strategy WAIT (ADX {adx:.1f}, RSI {rsi:.1f})",
+        }
+    )

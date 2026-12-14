@@ -339,6 +339,8 @@
         <div class="controls" style="margin-top:6px;">
           <input id="strategyRuleInput" value="BUY when EMA(9,21), RSI < 65, ADX > 18; SL 1.5x ATR, TP 2.5x ATR" style="flex:1;" />
           <button class="btn-primary" onclick="runStrategyBacktest()">Backtest</button>
+          <button class="btn-buy" onclick="activateCustomStrategy()">Use in Live Scan</button>
+          <button class="btn-ghost" onclick="clearCustomStrategy()">Clear</button>
         </div>
         <div id="strategyResult" class="muted" style="margin-top:8px;font-size:12px;">Test any rule on live candle history before trading.</div>
       </div>
@@ -771,7 +773,8 @@ async function scanMarket(manual = false, scanAll = false) {
 
     const scanReqStartedAt = Date.now();
     const symQuery = targetSym ? `&symbol=${encodeURIComponent(targetSym)}` : "";
-    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}`);
+    const freshQuery = manual ? "&fresh=true" : "";
+    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}${freshQuery}`);
     if (!res.ok) {
       const errBody = await readJsonSafe(res);
       throw new Error(errBody.detail || `Scan failed (${res.status})`);
@@ -1882,6 +1885,29 @@ async function runStrategyBacktest() {
     out.innerHTML = `<strong>${data.symbol} (${data.timeframe}):</strong> ${data.total_trades} Trades | Win Rate: <strong>${data.win_rate_pct}%</strong> | Profit Factor: <strong>${data.profit_factor}</strong> | Net: <strong class="${cls}">${data.net_return_pct >= 0 ? "+" : ""}${data.net_return_pct}%</strong> | Max DD: <strong>${data.max_drawdown_pct}%</strong>`;
   } catch (err) {
     out.innerHTML = `<span class="neg">${err.message}</span>`;
+  }
+}
+
+async function activateCustomStrategy() {
+  const rule = document.getElementById("strategyRuleInput").value.trim();
+  if (!rule) return;
+  const out = document.getElementById("strategyResult");
+  const res = await apiFetch("/api/ai/strategy/activate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rule_text: rule, symbol: selectedSymbol, timeframe: document.getElementById("timeframe").value }),
+  });
+  if (res.ok) {
+    out.innerHTML = `<span class="pos">Custom Strategy Activated for Live Scans!</span> Click <strong>Scan Selected Pair</strong> to test.`;
+    notify("Custom Strategy activated in live scanner.");
+  }
+}
+
+async function clearCustomStrategy() {
+  const res = await apiFetch("/api/ai/strategy/clear", { method: "POST" });
+  if (res.ok) {
+    document.getElementById("strategyResult").textContent = "Default Deeepr AI + Market Structure engine active.";
+    notify("Custom Strategy cleared — back to default engine.");
   }
 }
 

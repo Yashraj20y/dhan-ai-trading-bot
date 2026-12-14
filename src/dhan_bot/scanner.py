@@ -561,7 +561,30 @@ def analyze_symbol(
         and scalp_vol_ok
     )
 
-    if adx < adx_min and not (early_bull or early_bear):
+    # Market-Structure Price-Action Breakout / VWAP Reclaim (symmetric, independent of slow EMA lag)
+    struct_win = candles[-16:-1] if len(candles) >= 17 else candles[:-1]
+    struct_hi = max(c.high for c in struct_win) if struct_win else cur_bar.high
+    struct_lo = min(c.low for c in struct_win) if struct_win else cur_bar.low
+    structure_bull = (
+        solid_bull_bar
+        and price > struct_hi
+        and price > vwap
+        and volume_ratio >= 1.15
+        and 44.0 <= rsi <= 76.0
+        and htf_bias != "BEAR"
+        and early_not_overextended
+    )
+    structure_bear = (
+        solid_bear_bar
+        and price < struct_lo
+        and price < vwap
+        and volume_ratio >= 1.15
+        and 24.0 <= rsi <= 56.0
+        and htf_bias != "BULL"
+        and early_not_overextended
+    )
+
+    if adx < adx_min and not (early_bull or early_bear or structure_bull or structure_bear):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Weak / Choppy Trend (ADX {adx:.1f} < {adx_min:.0f}, RSI {rsi:.1f})"
@@ -621,6 +644,14 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(83, int(74 + min(adx - trend_rev_adx_min, 9)))
         reason = f"Fast Reversal SELL: Trend Shift Below EMA{fast_p}/{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif structure_bull:
+        action = "BUY"
+        confidence = min(85, int(75 + min(volume_ratio * 3.0, 10)))
+        reason = f"Market Structure BUY Breakout: Above Swing High + VWAP ({volume_ratio:.1f}x Vol, RSI {rsi:.1f})"
+    elif structure_bear:
+        action = "SELL"
+        confidence = min(85, int(75 + min(volume_ratio * 3.0, 10)))
+        reason = f"Market Structure SELL Breakdown: Below Swing Low + VWAP ({volume_ratio:.1f}x Vol, RSI {rsi:.1f})"
     elif (bull_score >= 4 and macro_bull_ok and fast_now > slow_now and price > fast_now and macd_hist > 0 and (44.0 <= rsi <= (84.0 if adx >= 28.0 else 68.0)) and adx >= adx_trend_min and htf_bias != "BEAR" and scalp_bull_ok and not_overextended) or strong_cont_bull:
         action = "BUY"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
