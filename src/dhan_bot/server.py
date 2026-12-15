@@ -604,12 +604,12 @@ def create_app(
         while True:
             if cfg.on_demand_scan_only or not cfg.enable_background_scanner:
                 # On-Demand mode: never generate unsolicited BUY/SELL signals,
-                # but ALWAYS monitor open positions so TP1/TP2 Trailing SL & Exit alerts fire!
-                if store.state.open_positions:
+                # but ALWAYS monitor open positions & active locked signals so TP1/TP2 Trailing SL & Exit alerts fire!
+                if store.state.open_positions or (tg.is_configured and locked_signals):
                     try:
-                        open_syms = {p.symbol for p in store.state.open_positions}
+                        watch_syms = {p.symbol for p in store.state.open_positions} | {k[0] for k in locked_signals}
                         price_map: dict[str, float] = {}
-                        for sym in open_syms:
+                        for sym in watch_syms:
                             item = next((w for w in watchlist if w.symbol == sym), None)
                             if item is not None:
                                 bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=getattr(app.state, "active_timeframe", cfg.scan_timeframe))
@@ -626,6 +626,14 @@ def create_app(
                                     f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
                                     f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
                                 )
+                            # Also evaluate TP1/TP2/TP3/SL milestones for active scanned signals in locked_signals
+                            for (lk_sym, lk_tf), lk_sig in list(locked_signals.items()):
+                                px = price_map.get(lk_sym)
+                                item = next((w for w in watchlist if w.symbol == lk_sym), None)
+                                if px is not None and item is not None:
+                                    from dhan_bot.scanner import Candle
+                                    tick_bar = Candle(ts=int(time.time()), open=px, high=px, low=px, close=px, volume=0.0)
+                                    _apply_signal_lock(item, lk_tf, lk_sig, live_candle=tick_bar)
                             if tg.is_configured and pending_alerts:
                                 alerts_to_send = list(pending_alerts)
                                 pending_alerts.clear()

@@ -993,7 +993,11 @@ async function refreshLiveTablePrices() {
 }
 
 function getSelectedSig() {
-  return latestSignals.find(x => x.symbol === selectedSymbol) || latestSignals[0] || null;
+  return latestSignals.find(x => x.symbol === selectedSymbol)
+    || (standbyChartData && standbyChartData.symbol === selectedSymbol ? standbyChartData : null)
+    || latestSignals[0]
+    || standbyChartData
+    || null;
 }
 
 function applyLiveCandleTick(symbol, timeframe, bar, precision) {
