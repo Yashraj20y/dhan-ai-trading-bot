@@ -1523,15 +1523,34 @@ def create_app(
         return {"connected": False, "message": "Telegram alerts disabled."}
 
     @app.post("/api/signals/reset", dependencies=[Depends(_require_pin)])
-    async def reset_locked_signals() -> dict[str, object]:
+    async def reset_locked_signals(symbol: str | None = Query(default=None)) -> dict[str, object]:
+        if symbol:
+            sym_u = symbol.strip().upper()
+            removed = 0
+            for k in [k for k in locked_signals if k[0] == sym_u]:
+                locked_signals.pop(k, None)
+                lock_bar_ts.pop(k, None)
+                notified_actions.pop(k, None)
+                last_trade_directions.pop(k, None)
+                sl_cooldown.pop(k, None)
+                removed += 1
+            for tf_k, sig_list in list(app.state.latest_signals_by_tf.items()):
+                app.state.latest_signals_by_tf[tf_k] = [s for s in sig_list if s.symbol != sym_u]
+            _save_locks(locked_signals)
+            _save_latest_signals()
+            return {"cleared": removed, "symbol": sym_u}
+
         count = len(locked_signals)
         locked_signals.clear()
+        lock_bar_ts.clear()
         notified_actions.clear()
         last_trade_directions.clear()
         sl_cooldown.clear()
         reversal_warnings.clear()
+        app.state.latest_signals_by_tf.clear()
         _save_locks(locked_signals)
-        return {"cleared": count}
+        _save_latest_signals()
+        return {"cleared": count, "symbol": None}
 
     @app.post("/api/watchlist/add", dependencies=[Depends(_require_pin)])
     async def add_watchlist(req: WatchlistAddRequest) -> dict[str, object]:

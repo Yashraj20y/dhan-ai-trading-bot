@@ -162,6 +162,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true, false)">Scan Selected Pair</button>
       <button id="scanAllBtn" class="btn-ghost" onclick="scanMarket(true, true)" title="Scan all watchlist pairs">Scan All</button>
+      <button id="resetAllBtn" class="btn-ghost" onclick="resetAllSignals()" title="Reset all signals back to Standby">Reset All Signals</button>
       <button id="voiceScanBtn" class="btn-voice" onclick="startVoiceScanCommand()" title="Say 'Scan Market'">🎙️ Voice: Scan Market</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
       <button class="btn-ghost" onclick="toggleDeltaBox()">Delta Exchange Auto-Trade</button>
@@ -702,9 +703,30 @@ function savePinAndRetry() {
 }
 
 async function resetSignalLocks() {
+  const sym = selectedSymbol || "";
+  const qs = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
+  await apiFetch(`/api/signals/reset${qs}`, { method: "POST" });
+  if (sym) {
+    latestSignals = latestSignals.filter(x => x.symbol !== sym);
+    delete latestVerdicts[sym];
+    renderSignals();
+    await loadStandbyChart(sym);
+    notify(`${sym} signal reset to Standby.`);
+  } else {
+    latestSignals = [];
+    latestVerdicts = {};
+    renderSignals();
+    notify("Signals reset to Standby.");
+  }
+}
+
+async function resetAllSignals() {
   await apiFetch("/api/signals/reset", { method: "POST" });
-  notify("Signal locks cleared. Running fresh scan...");
-  await scanMarket(true);
+  latestSignals = [];
+  latestVerdicts = {};
+  renderSignals();
+  if (selectedSymbol) await loadStandbyChart(selectedSymbol);
+  notify("All signals reset to Standby.");
 }
 
 async function scanMarket(manual = false, scanAll = false) {
@@ -1367,10 +1389,10 @@ function renderDeepAI() {
       lastRenderedMaxTs = lastSeriesTime;
       tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.12, bottom: 0.12 } });
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 6, barSpacing: window.innerWidth <= 640 ? 11 : 9, minBarSpacing: 4 },
       });
       const total = sortedCandles.length;
-      const viewBars = window.innerWidth <= 640 ? 34 : 50;
+      const viewBars = window.innerWidth <= 640 ? 28 : 50;
       if (total > viewBars) {
         tvChart.timeScale().setVisibleLogicalRange({ from: total - viewBars, to: total + 4 });
       } else {
