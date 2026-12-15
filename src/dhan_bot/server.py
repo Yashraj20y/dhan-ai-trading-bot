@@ -602,8 +602,41 @@ def create_app(
     async def _run_background_loop() -> None:
         cycle = 0
         while True:
-            if cfg.on_demand_scan_only:
-                await asyncio.sleep(3)
+            if cfg.on_demand_scan_only or not cfg.enable_background_scanner:
+                # On-Demand mode: never generate unsolicited BUY/SELL signals,
+                # but ALWAYS monitor open positions so TP1/TP2 Trailing SL & Exit alerts fire!
+                if store.state.open_positions:
+                    try:
+                        open_syms = {p.symbol for p in store.state.open_positions}
+                        price_map: dict[str, float] = {}
+                        for sym in open_syms:
+                            item = next((w for w in watchlist if w.symbol == sym), None)
+                            if item is not None:
+                                bar = await feed.fetch_live_tick(item.yahoo_symbol, timeframe=getattr(app.state, "active_timeframe", cfg.scan_timeframe))
+                                if bar is not None:
+                                    price_map[sym] = round(bar.close, price_precision(item.symbol, item.dhan_segment, bar.close))
+                        if price_map:
+                            closed_trades, milestone_events = store.evaluate_auto_exits(price_map)
+                            for msg in milestone_events:
+                                pending_alerts.append(msg)
+                            for ct in closed_trades:
+                                emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
+                                pending_alerts.append(
+                                    f"{emoji} <b>{html_escape(ct.symbol)} {html_escape(ct.side)} Closed</b> ({html_escape(ct.reason)})\n"
+                                    f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
+                                    f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
+                                )
+                            if tg.is_configured and pending_alerts:
+                                alerts_to_send = list(pending_alerts)
+                                pending_alerts.clear()
+                                for msg in alerts_to_send:
+                                    if not await tg.send_message(msg):
+                                        pending_alerts.append(msg)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("Open-position alert monitor error: %s", exc)
+                await asyncio.sleep(5)
                 continue
             active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
             other_tfs = [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
@@ -625,9 +658,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        bg_task: asyncio.Task[None] | None = None
-        if cfg.enable_background_scanner:
-            bg_task = asyncio.create_task(_run_background_loop())
+        bg_task: asyncio.Task[None] | None = asyncio.create_task(_run_background_loop())
         try:
             yield
         finally:

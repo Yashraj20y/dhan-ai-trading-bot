@@ -305,7 +305,7 @@
           </div>
         </div>
         <div class="chart-box">
-          <div id="aiTvChart" style="width:100%;height:100%;"></div>
+          <div id="aiTvChart" style="width:100%;height:100%;touch-action:none;"></div>
           <svg id="aiSvg" viewBox="0 0 640 370" style="width:100%;height:100%;display:none;background:#070b17;"></svg>
         </div>
       </div>
@@ -1215,8 +1215,8 @@ function renderDeepAI() {
             return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
           },
         },
-        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
-        handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+        handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true },
+        handleScale: { axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true }, mouseWheel: true, pinch: true },
       });
       tvCandleSeries = tvChart.addCandlestickSeries({
         upColor: "#16c784", downColor: "#ea3943",
@@ -1368,9 +1368,10 @@ function renderDeepAI() {
       tvChart.applyOptions({
         timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 8, barSpacing: 9 },
       });
-      const total = tvCandles.length;
-      if (total > 50) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: total - 50, to: total + 5 });
+      const total = sortedCandles.length;
+      const viewBars = window.innerWidth <= 640 ? 34 : 50;
+      if (total > viewBars) {
+        tvChart.timeScale().setVisibleLogicalRange({ from: total - viewBars, to: total + 4 });
       } else {
         tvChart.timeScale().fitContent();
       }

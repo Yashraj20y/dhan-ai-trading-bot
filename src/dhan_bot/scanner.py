@@ -708,10 +708,10 @@ def analyze_symbol(
         target_3 = None
     elif action == "SELL":
         recent_high = max(c.high for c in candles[-swing_bars:])
-        limit_buffer = max(atr * (0.12 if is_scalp else 0.25), price * 0.0003)
-        limit_zone = round(min(max(fast_now - atr * 0.10, price + limit_buffer), price + atr * 0.55), prec)
-        # Always propose a pullback Sell Limit slightly above LTP so limit orders can be placed cleanly
-        entry_price = round(max(price + limit_buffer, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price + limit_buffer, prec)
+        micro_buf = max(atr * 0.04, 10 ** -prec)
+        limit_zone = round(min(max(fast_now - atr * 0.05, price + micro_buf), price + atr * 0.10), prec)
+        # Keep Sell Limit tightly anchored right near breakout so limit orders fill reliably
+        entry_price = round(max(price + micro_buf, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price + micro_buf, prec)
         # Add liquidity-sweep buffer behind swing high so wicks do not prematurely tag SL
         raw_risk = max((recent_high - entry_price) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
@@ -721,10 +721,10 @@ def analyze_symbol(
         target_3 = round(entry_price - risk * tp_mults[2], prec)
     else:
         recent_low = min(c.low for c in candles[-swing_bars:])
-        limit_buffer = max(atr * (0.12 if is_scalp else 0.25), price * 0.0003)
-        limit_zone = round(max(min(fast_now + atr * 0.10, price - limit_buffer), price - atr * 0.55), prec)
-        # Always propose a pullback Buy Limit slightly below LTP so limit orders can be placed cleanly
-        entry_price = round(min(price - limit_buffer, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price - limit_buffer, prec)
+        micro_buf = max(atr * 0.04, 10 ** -prec)
+        limit_zone = round(max(min(fast_now + atr * 0.05, price - micro_buf), price - atr * 0.10), prec)
+        # Keep Buy Limit tightly anchored right near breakout so limit orders fill reliably
+        entry_price = round(min(price - micro_buf, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price - micro_buf, prec)
         # Add liquidity-sweep buffer below swing low so wicks do not prematurely tag SL
         raw_risk = max((entry_price - recent_low) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
