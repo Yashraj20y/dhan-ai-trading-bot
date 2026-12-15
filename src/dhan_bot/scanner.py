@@ -200,7 +200,7 @@ def compute_vwap(candles: Sequence[Candle]) -> float:
 
 def compute_historical_setup_stats(
     candles: Sequence[Candle],
-    lookback: int = 360,
+    lookback: int = 1000,
     timeframe: str = "5m",
 ) -> dict[str, float | int]:
     """Evaluate closed-bar EMA + ATR(14) setup frequency, win rate, and exact TP1/TP2/TP3 hit counts."""
@@ -552,25 +552,25 @@ def analyze_symbol(
         adx >= (21.5 if is_scalp else 24.0)
         and macro_bull_ok
         and fast_now > slow_now
-        and cur_bar.close > cur_bar.open
+        and (cur_bar.close > cur_bar.open or adx >= 26.0)
         and price > fast_now
         and macd_hist > 0
         and 42.0 <= rsi <= (88.0 if adx >= 28.0 else 76.0)
         and not_overextended
-        and (htf_bias != "BEAR" or adx >= 32.0)
-        and scalp_vol_ok
+        and (htf_bias != "BEAR" or adx >= 28.0)
+        and (scalp_vol_ok or adx >= 26.0)
     )
     strong_cont_bear = (
         adx >= (21.5 if is_scalp else 24.0)
         and macro_bear_ok
         and fast_now < slow_now
-        and cur_bar.close < cur_bar.open
+        and (cur_bar.close < cur_bar.open or adx >= 26.0)
         and price < fast_now
         and macd_hist < 0
-        and (12.0 if adx >= 28.0 else 24.0) <= rsi <= 58.0
+        and (12.0 if adx >= 28.0 else 22.0) <= rsi <= 58.0
         and not_overextended
-        and (htf_bias != "BULL" or adx >= 32.0)
-        and scalp_vol_ok
+        and (htf_bias != "BULL" or adx >= 28.0)
+        and (scalp_vol_ok or adx >= 26.0)
     )
 
     # Market-Structure Price-Action Breakout / VWAP Reclaim (symmetric, independent of slow EMA lag)
@@ -737,7 +737,7 @@ def analyze_symbol(
     support_level = round(min(c.low for c in lookback), prec)
     resistance_level = round(max(c.high for c in lookback), prec)
     candle_pattern = detect_candle_pattern(candles)
-    hist_stats = compute_historical_setup_stats(candles, lookback=360, timeframe=timeframe)
+    hist_stats = compute_historical_setup_stats(candles, lookback=1000, timeframe=timeframe)
     hist_win_rate = float(hist_stats["win_rate"])
     hist_trades = int(hist_stats["trades"])
     hist_wins = int(hist_stats["wins"])

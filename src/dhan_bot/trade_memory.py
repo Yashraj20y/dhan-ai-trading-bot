@@ -79,6 +79,9 @@ class MemoryState(BaseModel):
 
     total_wins: int = 0
     total_sl_losses: int = 0
+    consecutive_wins: int = 0
+    adaptive_adx_floor: float = 18.0
+    adaptive_sl_boost: float = 0.0
     open_snapshots: dict[str, TradeSnapshot] = Field(default_factory=dict)
     rules: list[LearnedRule] = Field(default_factory=list)
     lessons: list[MemoryLesson] = Field(default_factory=list)
@@ -295,6 +298,10 @@ class TradeMemoryEngine:
 
         if outcome == "WIN":
             self.state.total_wins += 1
+            self.state.consecutive_wins += 1
+            if self.state.consecutive_wins >= 3:
+                self.state.adaptive_adx_floor = round(max(18.0, self.state.adaptive_adx_floor - 0.5), 1)
+                self.state.adaptive_sl_boost = round(max(0.0, self.state.adaptive_sl_boost - 0.05), 2)
             for r in self.state.rules:
                 if r.symbol == sym_u and r.enabled:
                     r.wins_after += 1
@@ -315,9 +322,14 @@ class TradeMemoryEngine:
             )
         else:
             self.state.total_sl_losses += 1
+            self.state.consecutive_wins = 0
             sl_val = snap.stop_loss if snap else exit_price
             causes, diag_hi, diag_en = self._diagnose_sl_causes(snap, side, entry_price, sl_val)
             activated = [self._activate_rule(sym_u, c) for c in causes]
+            if "LOW_ADX_CHOP" in causes:
+                self.state.adaptive_adx_floor = round(min(25.0, self.state.adaptive_adx_floor + 1.5), 1)
+            if "TIGHT_SL_WICK" in causes:
+                self.state.adaptive_sl_boost = round(min(0.50, self.state.adaptive_sl_boost + 0.15), 2)
             lesson = MemoryLesson(
                 id=uuid.uuid4().hex[:8],
                 symbol=sym_u,
@@ -347,12 +359,12 @@ class TradeMemoryEngine:
 
         sym_u = sig.symbol.upper()
         active_rules = [r for r in self.state.rules if r.enabled and r.symbol in (sym_u, "ALL")]
-        if not active_rules:
-            return sig, []
-
         notes: list[str] = []
         blocked_reasons: list[str] = []
-        sl_boost_atr = 0.0
+        sl_boost_atr = self.state.adaptive_sl_boost
+
+        if self.state.adaptive_adx_floor > 18.0 and sig.adx < self.state.adaptive_adx_floor:
+            blocked_reasons.append(f"Self-Tuned ADX Floor ({sig.adx:.1f} < {self.state.adaptive_adx_floor:.1f})")
 
         for r in active_rules:
             if r.cause == "COUNTER_HTF" and (
@@ -407,7 +419,7 @@ class TradeMemoryEngine:
             orig_risk = abs(sig.entry_price - sig.stop_loss)
             new_risk = round(orig_risk + sig.atr * sl_boost_atr, prec)
             sign = 1 if sig.action == "BUY" else -1
-            tp_mults = (0.75, 1.35, 2.0) if sig.timeframe == "1m" else (1.0, 2.0, 3.0)
+            tp_mults = (0.75, 1.35, 2.0) if sig.timeframe == "1m" else (1.0, 1.85, 2.75)
             notes.append(f"Memory Guard: Widened SL +{sl_boost_atr:.2f}x ATR against wick stop-outs")
             sig = sig.model_copy(
                 update={
@@ -440,6 +452,11 @@ class TradeMemoryEngine:
         return {
             "total_wins": self.state.total_wins,
             "total_sl_losses": self.state.total_sl_losses,
+            "consecutive_wins": self.state.consecutive_wins,
+            "auto_tuned": {
+                "adx_floor": self.state.adaptive_adx_floor,
+                "sl_boost_atr": self.state.adaptive_sl_boost,
+            },
             "active_rules_count": sum(1 for r in self.state.rules if r.enabled),
             "avoided_mistakes_count": avoided_total,
             "rules": [r.model_dump() for r in self.state.rules],

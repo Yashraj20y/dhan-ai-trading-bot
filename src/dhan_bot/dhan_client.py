@@ -52,9 +52,9 @@ _DHAN_INTERVAL_MAP = {
 }
 
 _YAHOO_RANGE_MAP = {
-    "1m": "1d",
-    "5m": "5d",
-    "15m": "5d",
+    "1m": "5d",
+    "5m": "15d",
+    "15m": "1mo",
     "1h": "1mo",
 }
 
@@ -413,7 +413,7 @@ class PublicNSEFeed:
         rows = resp.json()
         if not isinstance(rows, list) or not rows:
             raise DhanAPIError(f"Empty Coinbase candles for {pair}")
-        rows_sorted = sorted(rows, key=lambda r: int(r[0]))[-150:]
+        rows_sorted = sorted(rows, key=lambda r: int(r[0]))[-300:]
         candles = [
             Candle(
                 ts=int(r[0]),
@@ -542,7 +542,7 @@ class PublicNSEFeed:
             bar = Candle(ts=bar.ts, open=bar.open, high=bar.high, low=bar.low, close=bar.close, volume=vol)
         return bar
 
-    async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str, limit: int = 150) -> list[Candle]:
+    async def _fetch_binance_crypto(self, yahoo_symbol: str, timeframe: str, limit: int = 300) -> list[Candle]:
         pair = self._binance_pair(yahoo_symbol) or f"{yahoo_symbol.split('-', 1)[0].upper()}USDT"
         url = f"https://data-api.binance.vision/api/v3/klines?symbol={pair}&interval={timeframe}&limit={limit}"
         resp = await self._http.get(url)
@@ -584,7 +584,7 @@ class PublicNSEFeed:
                 close=float(row[4]),
                 volume=float(row[6]) if len(row) > 6 else 0.0,
             )
-            for row in series[-250:]
+            for row in series[-300:]
         ]
         return self._bucket_candles(candles, timeframe)
 

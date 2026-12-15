@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     enable_background_scanner: bool = False
     on_demand_scan_only: bool = True
     background_scan_sec: int = Field(default=20, ge=10)
-    scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "15m"
+    scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "1m"
     default_qty: int = Field(default=1, ge=1)
     paper_capital_inr: float = Field(default=100_000.0, gt=0.0)
     data_dir: Path = Path("data")
