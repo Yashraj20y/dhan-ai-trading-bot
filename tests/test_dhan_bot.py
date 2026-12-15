@@ -3241,6 +3241,11 @@ def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
         clr = tc.post("/api/ai/strategy/clear").json()
         assert clr["active"] is False
 
+        # 5. /api/latest-signals restores scanned signals without resetting/re-scanning on page refresh
+        latest = tc.get("/api/latest-signals?timeframe=5m").json()
+        assert len(latest["signals"]) >= 1
+        assert latest["signals"][0]["symbol"] == "BTC-USD"
+
 
 
 

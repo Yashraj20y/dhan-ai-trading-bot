@@ -198,8 +198,12 @@ def compute_vwap(candles: Sequence[Candle]) -> float:
     return total_pv / total_vol
 
 
-def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 360) -> dict[str, float | int]:
-    """Evaluate closed-bar EMA(9/21) + ATR(14) setup frequency, win rate, and TP1/TP2/TP3 hit counts."""
+def compute_historical_setup_stats(
+    candles: Sequence[Candle],
+    lookback: int = 360,
+    timeframe: str = "5m",
+) -> dict[str, float | int]:
+    """Evaluate closed-bar EMA + ATR(14) setup frequency, win rate, and exact TP1/TP2/TP3 hit counts."""
     if len(candles) <= lookback:
         window = candles
     else:
@@ -208,9 +212,12 @@ def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 36
     if len(window) < 40:
         return {"win_rate": 0.0, "trades": 0, "wins": 0, "losses": 0, "tp1_hits": 0, "tp2_hits": 0, "tp3_hits": 0}
 
+    is_scalp = timeframe == "1m"
+    fast_p, slow_p = (5, 13) if is_scalp else (9, 21)
+    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 1.85, 2.75)
     closes = [c.close for c in window]
-    ema_f = compute_ema(closes, 9)
-    ema_s = compute_ema(closes, 21)
+    ema_f = compute_ema(closes, fast_p)
+    ema_s = compute_ema(closes, slow_p)
 
     atr_series: list[float] = [max(window[0].high - window[0].low, window[0].close * 0.002)]
     for i in range(1, len(window)):
@@ -233,7 +240,8 @@ def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 36
     hit1 = False
     hit2 = False
 
-    for i in range(22, len(window)):
+    start_idx = max(slow_p + 1, 22)
+    for i in range(start_idx, len(window)):
         bar = window[i]
         if pos_side is not None:
             if pos_side == "BUY":
@@ -278,21 +286,21 @@ def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 36
 
         prev_diff = ema_f[i - 1] - ema_s[i - 1]
         curr_diff = ema_f[i] - ema_s[i]
-        rng = max(atr_series[i], bar.close * 0.002)
+        risk = max(atr_series[i] * (1.6 if is_scalp else 1.8), bar.close * 0.002)
         if prev_diff <= 0 and curr_diff > 0:
             pos_side = "BUY"
-            sl = bar.close - rng * 1.5
-            tp1 = bar.close + rng * 1.5
-            tp2 = bar.close + rng * 2.5
-            tp3 = bar.close + rng * 3.5
+            sl = bar.close - risk
+            tp1 = bar.close + risk * tp_mults[0]
+            tp2 = bar.close + risk * tp_mults[1]
+            tp3 = bar.close + risk * tp_mults[2]
             hit1 = False
             hit2 = False
         elif prev_diff >= 0 and curr_diff < 0:
             pos_side = "SELL"
-            sl = bar.close + rng * 1.5
-            tp1 = bar.close - rng * 1.5
-            tp2 = bar.close - rng * 2.5
-            tp3 = bar.close - rng * 3.5
+            sl = bar.close + risk
+            tp1 = bar.close - risk * tp_mults[0]
+            tp2 = bar.close - risk * tp_mults[1]
+            tp3 = bar.close - risk * tp_mults[2]
             hit1 = False
             hit2 = False
 
@@ -309,9 +317,13 @@ def compute_historical_setup_stats(candles: Sequence[Candle], lookback: int = 36
     }
 
 
-def compute_historical_winrate(candles: Sequence[Candle], lookback: int = 360) -> tuple[float, int]:
-    """Evaluate closed-bar EMA(9/21) + ATR(14) win rate on a chunk-anchored window for stable confidence."""
-    stats = compute_historical_setup_stats(candles, lookback=lookback)
+def compute_historical_winrate(
+    candles: Sequence[Candle],
+    lookback: int = 360,
+    timeframe: str = "5m",
+) -> tuple[float, int]:
+    """Evaluate closed-bar EMA + ATR(14) win rate on a chunk-anchored window for stable confidence."""
+    stats = compute_historical_setup_stats(candles, lookback=lookback, timeframe=timeframe)
     return float(stats["win_rate"]), int(stats["trades"])
 
 
@@ -545,7 +557,7 @@ def analyze_symbol(
         and macd_hist > 0
         and 42.0 <= rsi <= (88.0 if adx >= 28.0 else 76.0)
         and not_overextended
-        and (htf_bias != "BEAR" or (is_scalp and price >= vwap and (macd_hist > macd_prev or adx >= 24.0)))
+        and (htf_bias != "BEAR" or adx >= 32.0)
         and scalp_vol_ok
     )
     strong_cont_bear = (
@@ -557,7 +569,7 @@ def analyze_symbol(
         and macd_hist < 0
         and (12.0 if adx >= 28.0 else 24.0) <= rsi <= 58.0
         and not_overextended
-        and (htf_bias != "BULL" or (is_scalp and price <= vwap and (macd_hist < macd_prev or adx >= 24.0)))
+        and (htf_bias != "BULL" or adx >= 32.0)
         and scalp_vol_ok
     )
 
@@ -684,7 +696,7 @@ def analyze_symbol(
     else:
         min_risk_pct = 0.0020 if is_scalp else 0.0030
         max_atr_mult = 2.1 if is_scalp else 2.6
-    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 2.0, 3.0)
+    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 1.85, 2.75)
     limit_ext_atr = 0.70 if is_scalp else 0.95
     sl_sweep_atr = 0.40 if is_scalp else 0.35
 
@@ -725,7 +737,7 @@ def analyze_symbol(
     support_level = round(min(c.low for c in lookback), prec)
     resistance_level = round(max(c.high for c in lookback), prec)
     candle_pattern = detect_candle_pattern(candles)
-    hist_stats = compute_historical_setup_stats(candles, lookback=360)
+    hist_stats = compute_historical_setup_stats(candles, lookback=360, timeframe=timeframe)
     hist_win_rate = float(hist_stats["win_rate"])
     hist_trades = int(hist_stats["trades"])
     hist_wins = int(hist_stats["wins"])

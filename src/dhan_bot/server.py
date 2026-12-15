@@ -686,7 +686,28 @@ def create_app(
     app.state.settings = cfg
     app.state.store = store
     app.state.trade_memory = memory
+    latest_signals_file = cfg.data_dir / "latest_signals.json"
     app.state.latest_signals_by_tf = {}
+    if latest_signals_file.exists():
+        try:
+            raw_sig_map = json.loads(latest_signals_file.read_text(encoding="utf-8"))
+            if isinstance(raw_sig_map, dict):
+                for tf_k, sig_list in raw_sig_map.items():
+                    if isinstance(sig_list, list):
+                        app.state.latest_signals_by_tf[str(tf_k)] = [ScanSignal(**item) for item in sig_list]
+        except Exception:
+            app.state.latest_signals_by_tf = {}
+
+    def _save_latest_signals() -> None:
+        try:
+            latest_signals_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                tf_k: [s.model_dump() for s in sig_list]
+                for tf_k, sig_list in app.state.latest_signals_by_tf.items()
+            }
+            latest_signals_file.write_text(json.dumps(payload), encoding="utf-8")
+        except Exception:
+            pass
     app.state.watchlist = watchlist
     app.state.last_background_scan_ts = None
     app.state.last_scan_errors = []
@@ -1214,9 +1235,24 @@ def create_app(
             signals.sort(key=lambda s: (s.action == "WAIT", -s.confidence))
             app.state.last_background_scan_ts = time.time()
             app.state.last_scan_errors = errors
+            _save_latest_signals()
             return signals
 
     app.state.run_scan_cycle = run_scan_cycle
+
+    @app.get("/api/latest-signals", dependencies=[Depends(_require_pin)])
+    async def get_latest_signals(
+        timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
+    ) -> dict[str, object]:
+        saved = app.state.latest_signals_by_tf.get(timeframe) or []
+        verdicts = {s.symbol: build_deeepr_verdict(s, memory) for s in saved}
+        return {
+            "timeframe": timeframe,
+            "signals": [s.model_dump() for s in saved],
+            "verdicts": verdicts,
+            "custom_strategy": getattr(app.state, "custom_strategy_rule", ""),
+            "memory": memory.summary(),
+        }
 
     @app.get("/api/scan", dependencies=[Depends(_require_pin)])
     async def scan_market(

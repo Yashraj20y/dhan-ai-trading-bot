@@ -773,8 +773,7 @@ async function scanMarket(manual = false, scanAll = false) {
 
     const scanReqStartedAt = Date.now();
     const symQuery = targetSym ? `&symbol=${encodeURIComponent(targetSym)}` : "";
-    const freshQuery = manual ? "&fresh=true" : "";
-    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}${freshQuery}`);
+    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}`);
     if (!res.ok) {
       const errBody = await readJsonSafe(res);
       throw new Error(errBody.detail || `Scan failed (${res.status})`);
@@ -1483,11 +1482,11 @@ function renderDeepAI() {
   const t1Txt = s.target_1 != null ? `${pfx}${fmt(s.target_1, s.symbol)}` : "&mdash;";
   const t2Txt = s.target_2 != null ? `${pfx}${fmt(s.target_2, s.symbol)}` : "&mdash;";
   const t3Txt = s.target_3 != null ? `${pfx}${fmt(s.target_3, s.symbol)}` : "&mdash;";
-  const wrTxt = (s.hist_trades || 0) > 0 ? `${s.hist_win_rate}% (${s.hist_wins || 0}/${s.hist_trades}t | TP3: ${s.hist_tp3_hits || 0})` : "N/A";
+  const wrTxt = (s.hist_trades || 0) > 0 ? `${s.hist_win_rate}% (${s.hist_wins || 0}/${s.hist_trades}t | TP3: ${s.hist_tp3_hits || 0})` : "0 setups";
   const confVal = s.confidence != null ? s.confidence : 0;
   const verdict = latestVerdicts[s.symbol] || null;
-  const setupStatsHtml = (s.hist_trades || 0) > 0
-    ? `<div style="margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);font-size:12px;"><strong>Deeepr Setup Stats:</strong> Formed <strong>${s.hist_trades}x</strong> | Wins: <strong class="pos">${s.hist_wins || 0}</strong> (${s.hist_win_rate}%) | TP1: <strong>${s.hist_tp1_hits || 0}</strong> | TP2: <strong>${s.hist_tp2_hits || 0}</strong> | TP3: <strong class="pos">${s.hist_tp3_hits || 0}</strong> | SL: <strong class="neg">${s.hist_losses || 0}</strong></div>`
+  const setupStatsHtml = s.action !== "STANDBY"
+    ? `<div style="margin-top:6px;padding:7px 10px;border-radius:8px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.25);font-size:12px;"><strong>Deeepr Setup Stats:</strong> Formed <strong>${s.hist_trades || 0}x</strong> | Wins: <strong class="pos">${s.hist_wins || 0}</strong> (${s.hist_win_rate || 0}%) | TP1: <strong>${s.hist_tp1_hits || 0}</strong> | TP2: <strong>${s.hist_tp2_hits || 0}</strong> | TP3: <strong class="pos">${s.hist_tp3_hits || 0}</strong> | SL: <strong class="neg">${s.hist_losses || 0}</strong></div>`
     : "";
   const verdictHtml = (verdict
     ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(34,211,238,0.08);border:1px solid rgba(34,211,238,0.28);font-size:12px;"><strong>Deeepr AI Verdict (${verdict.volatility_regime} | Max ${verdict.rr_t3}R):</strong><div class="muted" style="margin-top:2px;">${verdict.thesis_hi}</div></div>`
@@ -1592,7 +1591,7 @@ function renderSignals() {
       <td><strong>${s.symbol}</strong><div class="muted">${s.display_name} (${s.source})</div></td>
       <td><span id="ltp-${s.symbol}">${pfx}${fmt(s.price, s.symbol)}</span> <div class="${chgCls}">${s.change_pct >= 0 ? "+" : ""}${s.change_pct}%</div></td>
       <td><span class="badge badge-${s.action}">${s.action}</span></td>
-      <td>${s.confidence}%</td>
+      <td>${s.confidence}%<div class="muted" style="font-size:10px;">TP3: ${s.hist_tp3_hits || 0}/${s.hist_trades || 0}</div></td>
       <td><strong>${entryTxt}</strong></td>
       <td class="neg">${slTxt}</td>
       <td class="pos">${t1Txt}</td>
@@ -1969,6 +1968,19 @@ async function initDashboardStandby() {
     if (hRes.ok) renderStatus(await hRes.json());
   } catch (_) {}
   await loadStandbyWatchlist();
+  try {
+    const tf = document.getElementById("timeframe").value;
+    const savedRes = await apiFetch(`/api/latest-signals?timeframe=${encodeURIComponent(tf)}`);
+    if (savedRes.ok) {
+      const savedData = await savedRes.json();
+      if (savedData.signals && savedData.signals.length) {
+        latestSignals = savedData.signals;
+        latestVerdicts = savedData.verdicts || {};
+        renderSignals();
+        renderDeepAI();
+      }
+    }
+  } catch (_) {}
   if (!latestSignals.length && standbyPairs.length) {
     const firstSym = standbyPairs.some(p => p.symbol === selectedSymbol) ? selectedSymbol : standbyPairs[0].symbol;
     await loadStandbyChart(firstSym);
