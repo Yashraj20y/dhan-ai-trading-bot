@@ -1092,12 +1092,18 @@ function startLiveChartStream(sig, precision) {
   let rolloverTriggeredBucket = 0;
 
   let livePollInFlight = false;
+  let livePollStartedAt = 0;
   const pollLiveCandle = async (force = false) => {
-    if (selectedSymbol !== sig.symbol || livePollInFlight) return;
+    if (selectedSymbol !== sig.symbol) return;
+    if (livePollInFlight && (Date.now() - livePollStartedAt) < 6000) return;
     if (!force && liveWs && liveWs.readyState === WebSocket.OPEN && (Date.now() - lastWsTickMs) < 2200) return;
     livePollInFlight = true;
+    livePollStartedAt = Date.now();
     try {
-      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`);
+      const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      const to = ctrl ? setTimeout(() => ctrl.abort(), 5500) : null;
+      const res = await apiFetch(`/api/live-candle?symbol=${encodeURIComponent(sig.symbol)}&timeframe=${encodeURIComponent(tf)}`, ctrl ? { signal: ctrl.signal } : {});
+      if (to) clearTimeout(to);
       if (!res.ok) return;
       const payload = await res.json();
       if (payload && payload.bar) {
@@ -1972,9 +1978,17 @@ function startVoiceScanCommand() {
 
 document.getElementById("autoRefresh").addEventListener("change", restartAutoTimer);
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && document.getElementById("autoRefresh").checked) {
-    scanMarket(false);
-    restartAutoTimer();
+  if (!document.hidden) {
+    const cur = getSelectedSig();
+    if (cur) {
+      activeLiveKey = "";
+      startLiveChartStream(cur, pricePrec(cur.symbol, cur.price));
+    }
+    loadMemory();
+    if (document.getElementById("autoRefresh").checked) {
+      scanMarket(false);
+      restartAutoTimer();
+    }
   }
 });
 

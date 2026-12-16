@@ -415,6 +415,35 @@ def create_app(
                     cd_sec = {"1m": 180, "5m": 600, "15m": 1800, "1h": 3600}.get(timeframe, 600)
                     sl_cooldown[key] = (active.action, now_ts + cd_sec)
                     if open_pos is None:
+                        sig_tid = f"sig:{item.symbol}:{timeframe}:{active.entry_price}"
+                        htf_tf = {"1m": "5m", "5m": "15m", "15m": "1h"}.get(timeframe, "1h")
+                        htf_b = htf_cache.get((item.symbol, htf_tf), (0.0, None))[1]
+                        if sig_tid not in memory.state.open_snapshots:
+                            memory.record_entry(
+                                sig_tid,
+                                item.symbol,
+                                active.action,  # type: ignore[arg-type]
+                                "signal",
+                                float(active.entry_price or fresh.price),
+                                float(active.stop_loss or fresh.price),
+                                signal=active,
+                                htf_bias=htf_b,
+                            )
+                        pnl_est = round(
+                            (float(active.stop_loss or fresh.price) - float(active.entry_price or fresh.price))
+                            * (1 if active.action == "BUY" else -1),
+                            4,
+                        )
+                        memory.record_close(
+                            sig_tid,
+                            item.symbol,
+                            active.action,  # type: ignore[arg-type]
+                            "signal",
+                            float(active.entry_price or fresh.price),
+                            float(active.stop_loss or fresh.price),
+                            pnl_est,
+                            "Trailing SL Hit" if is_profit_trail else "Stop-Loss Hit",
+                        )
                         skey_warn = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "SL")
                         if skey_warn not in reversal_warnings:
                             reversal_warnings.add(skey_warn)
@@ -477,6 +506,22 @@ def create_app(
                             }
                         )
                 elif t3_hit:
+                    if open_pos is None and active.action in ("BUY", "SELL"):
+                        sig_tid = f"sig:{item.symbol}:{timeframe}:{active.entry_price}"
+                        pnl_est = round(
+                            abs(float(active.target_3 or fresh.price) - float(active.entry_price or fresh.price)),
+                            4,
+                        )
+                        memory.record_close(
+                            sig_tid,
+                            item.symbol,
+                            active.action,  # type: ignore[arg-type]
+                            "signal",
+                            float(active.entry_price or fresh.price),
+                            float(active.target_3 or fresh.price),
+                            pnl_est,
+                            "Target 3 Hit",
+                        )
                     notified_actions[key] = "WAIT"
                     tp_cd = {"1m": 120, "5m": 300, "15m": 900, "1h": 1800}.get(timeframe, 300)
                     sl_cooldown[key] = (active.action, now_ts + tp_cd)
@@ -620,6 +665,7 @@ def create_app(
                             for msg in milestone_events:
                                 pending_alerts.append(msg)
                             for ct in closed_trades:
+                                memory.record_close(ct.id, ct.symbol, ct.side, "paper", ct.entry_price, ct.exit_price, ct.pnl_inr, ct.reason)
                                 emoji = "✅" if ct.pnl_inr >= 0 else "🛑"
                                 pending_alerts.append(
                                     f"{emoji} <b>{html_escape(ct.symbol)} {html_escape(ct.side)} Closed</b> ({html_escape(ct.reason)})\n"
