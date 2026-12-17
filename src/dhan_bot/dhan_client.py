@@ -835,16 +835,21 @@ class PublicNSEFeed:
                 try:
                     candles = await self._fetch_yahoo_chart(yahoo_symbol, timeframe)
                 except Exception:
-                    if yahoo_symbol == "GC=F":
+                    candles = None
+                if yahoo_symbol == "GC=F":
+                    flat_cnt = sum(1 for c in (candles or [])[-30:] if c.high <= c.low)
+                    if not candles or len(candles) < 53 or flat_cnt >= 4:
                         try:
-                            candles = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                            paxg_bars = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                            if len(paxg_bars) >= 53:
+                                candles = paxg_bars
                         except Exception:
-                            candles = None
-                    if candles is None:
-                        if ckey in self._last_good_candles:
-                            candles = list(self._last_good_candles[ckey])
-                        else:
-                            raise
+                            pass
+                if candles is None:
+                    if ckey in self._last_good_candles:
+                        candles = list(self._last_good_candles[ckey])
+                    else:
+                        raise DhanAPIError(f"Failed to fetch candles for {yahoo_symbol}")
 
             # Backfill missing earlier or delayed COMEX GC=F bars using continuous spot-gold PAXGUSDT candles (v13)
             if yahoo_symbol == "GC=F" and candles:

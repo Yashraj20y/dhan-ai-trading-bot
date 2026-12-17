@@ -378,6 +378,7 @@
             <button class="btn-ghost" onclick="zoomChart(0.7)" title="Zoom In">Zoom +</button>
             <button class="btn-ghost" onclick="zoomChart(1.35)" title="Zoom Out">Zoom -</button>
             <button class="btn-ghost" onclick="fitChart()" title="Reset Zoom">Fit All</button>
+            <button id="refreshChartBtn" class="btn-ghost" onclick="refreshCurrentChart()" title="Refresh Chart">&#8635;</button>
           </div>
         </div>
         <div class="chart-box">
@@ -1327,6 +1328,25 @@ function fitChart() {
   if (tvChart) {
     tvChart.priceScale("right").applyOptions({ autoScale: true });
     tvChart.timeScale().fitContent();
+  }
+}
+
+async function refreshCurrentChart() {
+  const btn = document.getElementById("refreshChartBtn");
+  if (btn) btn.disabled = true;
+  try {
+    lastChartKey = "";
+    const sym = selectedSymbol || "XAUUSD";
+    const hasScanned = latestSignals.some(x => x.symbol === sym);
+    if (hasScanned) {
+      await scanMarket(false, false);
+    } else {
+      await loadStandbyChart(sym);
+    }
+    fitChart();
+    notify(`Chart refreshed for ${sym}.`);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
