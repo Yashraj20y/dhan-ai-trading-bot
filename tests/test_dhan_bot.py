@@ -3313,7 +3313,7 @@ def test_quant_council_freqtrade_protections_and_candle_spike_guard(tmp_path):
     assert merged.open == 3619.0 and merged.high == 3619.0 and merged.low == 3619.0
 
     # 5. Server + UI integration
-    cfg = Settings(data_dir=tmp_path, paper_state_file=tmp_path / "p.json", trades_log_file=tmp_path / "t.csv")
+    cfg = Settings(data_dir=tmp_path, paper_state_file=tmp_path / "p.json", trades_log_file=tmp_path / "t.csv", dashboard_pin="")
     feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
     app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
     with TestClient(app) as tc:
