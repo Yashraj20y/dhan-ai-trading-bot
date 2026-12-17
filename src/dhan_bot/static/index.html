@@ -10,20 +10,20 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #05060f;
-      --card: rgba(12, 17, 34, 0.86);
-      --card-2: rgba(18, 25, 48, 0.92);
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #e6e9f5;
-      --muted: #94a3b8;
+      --bg: #110724;
+      --card: rgba(31, 14, 62, 0.86);
+      --card-2: rgba(42, 20, 82, 0.92);
+      --border: rgba(192, 132, 252, 0.24);
+      --text: #f5f3ff;
+      --muted: #c4b5fd;
       --green: #10b981;
-      --green-bg: rgba(16, 185, 129, 0.14);
+      --green-bg: rgba(16, 185, 129, 0.16);
       --red: #f43f5e;
-      --red-bg: rgba(244, 63, 94, 0.15);
-      --amber: #f59e0b;
-      --amber-bg: rgba(245, 158, 11, 0.14);
-      --blue: #8b5cf6;
-      --cyan: #22d3ee;
+      --red-bg: rgba(244, 63, 94, 0.16);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.16);
+      --blue: #a855f7;
+      --cyan: #f59e0b;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -32,9 +32,9 @@
       overflow-x: hidden;
       font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
       background:
-        radial-gradient(900px 420px at 10% -5%, rgba(34, 211, 238, 0.12), transparent 60%),
-        radial-gradient(800px 400px at 90% 0%, rgba(59, 130, 246, 0.14), transparent 60%),
-        var(--bg);
+        radial-gradient(960px 480px at 12% -6%, rgba(168, 85, 247, 0.34), transparent 62%),
+        radial-gradient(840px 440px at 92% 4%, rgba(251, 191, 36, 0.18), transparent 60%),
+        linear-gradient(180deg, #130829 0%, #0d051d 100%);
       color: var(--text);
       line-height: 1.45;
     }
@@ -61,13 +61,13 @@
     @keyframes qpShimmer { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
     @keyframes qpFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     .topbar {
-      background: linear-gradient(135deg, rgba(16, 24, 48, 0.9), rgba(24, 18, 52, 0.88)) !important;
+      background: linear-gradient(135deg, rgba(46, 18, 89, 0.92), rgba(28, 11, 58, 0.92)) !important;
       backdrop-filter: blur(16px);
-      border: 1px solid rgba(34, 211, 238, 0.28) !important;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.09), 0 14px 38px rgba(0, 0, 0, 0.45) !important;
+      border: 1px solid rgba(251, 191, 36, 0.35) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 14px 38px rgba(10, 3, 24, 0.55) !important;
     }
     .brand h1 {
-      background: linear-gradient(92deg, #22d3ee 0%, #8b5cf6 50%, #f472b6 100%) !important;
+      background: linear-gradient(92deg, #e9d5ff 0%, #c084fc 45%, #fbbf24 100%) !important;
       background-size: 200% auto !important;
       animation: qpShimmer 6s ease infinite;
       -webkit-background-clip: text !important;
@@ -98,7 +98,7 @@
       border: 1px solid rgba(34, 211, 238, 0.45); border-radius: 16px;
       padding: 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
     }
-    .btn-primary { background: linear-gradient(135deg, #2563eb, #06b6d4, #8b5cf6); background-size: 200% auto; border-color: #38bdf8; color: #fff; animation: qpShimmer 5s ease infinite; }
+    .btn-primary { background: linear-gradient(135deg, #7c3aed, #a855f7, #f59e0b); background-size: 200% auto; border-color: #fbbf24; color: #fff; animation: qpShimmer 5s ease infinite; }
     .btn-voice { background: rgba(34, 211, 238, 0.14); border-color: var(--cyan); color: #cffafe; }
     .btn-voice.listening { background: var(--red-bg); border-color: var(--red); color: #fecaca; animation: qpPulse 1s infinite; }
     .btn-buy { background: linear-gradient(135deg, #10b981, #059669); border-color: var(--green); color: #041a10; padding: 6px 10px; }
