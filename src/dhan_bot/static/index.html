@@ -65,6 +65,17 @@
     .qp-why-list { display: grid; gap: 6px; margin-top: 8px; }
     .qp-why-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; padding: 6px 9px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,0.025); }
     .ft-guard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 8px; }
+    #pinBox {
+      position: fixed; inset: 0; z-index: 9999;
+      background: rgba(5, 6, 15, 0.97); backdrop-filter: blur(12px);
+      display: none; align-items: center; justify-content: center; padding: 20px; margin: 0;
+    }
+    #pinBox.open { display: flex; }
+    .pin-card {
+      width: 100%; max-width: 380px; background: var(--card-2);
+      border: 1px solid rgba(34, 211, 238, 0.45); border-radius: 16px;
+      padding: 20px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+    }
     .btn-primary { background: linear-gradient(135deg, #2563eb, #0891b2); border-color: #38bdf8; color: #fff; }
     .btn-voice { background: rgba(34, 211, 238, 0.14); border-color: var(--cyan); color: #cffafe; }
     .btn-voice.listening { background: var(--red-bg); border-color: var(--red); color: #fecaca; }
@@ -182,14 +193,17 @@
     </div>
   </div>
 
-  <div id="pinBox" class="dhan-box">
-    <div class="panel-head">
-      <h2>Dashboard PIN Required</h2>
-    </div>
-    <p class="muted" style="margin:4px 0 8px;">Enter your <code>DASHBOARD_PIN</code> to unlock scanner and trading controls.</p>
-    <div class="controls">
-      <input id="pinInput" type="password" placeholder="Enter Dashboard PIN" />
-      <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
+  <div id="pinBox">
+    <div class="pin-card">
+      <div class="panel-head">
+        <h2>&#128274; Dashboard PIN Required</h2>
+      </div>
+      <p class="muted" style="margin:6px 0 12px;">Enter your Dashboard Password to unlock scanner and trading controls.</p>
+      <div class="controls" style="flex-direction:column;align-items:stretch;">
+        <input id="pinInput" type="password" placeholder="Enter Dashboard Password" onkeydown="if(event.key==='Enter')savePinAndRetry()" />
+        <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
+      </div>
+      <div id="pinErrorMsg" class="neg" style="font-size:12px;margin-top:8px;"></div>
     </div>
   </div>
 
@@ -733,9 +747,13 @@ async function apiFetch(url, opts = {}) {
   const res = await fetch(reqUrl, Object.assign({ cache: "no-store" }, opts, { headers }));
   if (res.status === 401) {
     document.getElementById("pinBox").classList.add("open");
-    throw new Error("Dashboard PIN required. Enter PIN above.");
+    const errEl = document.getElementById("pinErrorMsg");
+    if (errEl && savedPin) errEl.textContent = "Incorrect password. Please try again.";
+    throw new Error("Dashboard PIN required. Enter password to unlock.");
   }
   document.getElementById("pinBox").classList.remove("open");
+  const errEl = document.getElementById("pinErrorMsg");
+  if (errEl) errEl.textContent = "";
   return res;
 }
 
@@ -743,7 +761,7 @@ function savePinAndRetry() {
   const val = document.getElementById("pinInput").value.trim();
   if (!val) return;
   localStorage.setItem("dhan_pin", val);
-  scanMarket(true);
+  initDashboardStandby();
 }
 
 async function resetSignalLocks() {
@@ -1467,14 +1485,14 @@ function renderDeepAI() {
     if (!isSameChart) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
-      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.12, bottom: 0.12 } });
+      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.06, bottom: 0.06 } });
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 6, barSpacing: window.innerWidth <= 640 ? 11 : 9, minBarSpacing: 4 },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 2, barSpacing: window.innerWidth <= 640 ? 13 : 10, minBarSpacing: 5 },
       });
       const total = sortedCandles.length;
-      const viewBars = window.innerWidth <= 640 ? 28 : 50;
+      const viewBars = window.innerWidth <= 640 ? 20 : 45;
       if (total > viewBars) {
-        tvChart.timeScale().setVisibleLogicalRange({ from: total - viewBars, to: total + 4 });
+        tvChart.timeScale().setVisibleLogicalRange({ from: total - viewBars, to: total + 2 });
       } else {
         tvChart.timeScale().fitContent();
       }
