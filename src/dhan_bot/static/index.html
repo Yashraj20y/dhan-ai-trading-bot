@@ -530,6 +530,8 @@ let standbyPairs = [];
 let latestVerdicts = {};
 let latestCouncils = {};
 let latestProtections = null;
+let continuousTrackTimer = null;
+let continuousTrackTarget = null;
 let timerId = null;
 let isScanning = false;
 let pendingScan = false;
@@ -919,6 +921,29 @@ async function scanMarket(manual = false, scanAll = false) {
     renderDeepAI();
     renderQuantCouncil();
     renderStatus(data);
+    // Auto-continue scanning active BUY/SELL signals until SL or Target is hit
+    const hasActiveTradeSig = latestSignals.some(x => x.action === "BUY" || x.action === "SELL");
+    if (hasActiveTradeSig) {
+      if (!continuousTrackTimer) {
+        continuousTrackTarget = targetSym || null;
+        continuousTrackTimer = setInterval(() => {
+          if (!isScanning && latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
+            scanMarket(false, !continuousTrackTarget);
+          } else if (!latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
+            clearInterval(continuousTrackTimer);
+            continuousTrackTimer = null;
+            continuousTrackTarget = null;
+            notify("Signal cycle completed (SL/Target hit) — Standby.");
+          }
+        }, 12000);
+      }
+      const cs = document.getElementById("connStatus");
+      if (cs) cs.textContent = "Continuous Scan Active (Monitoring until SL / Target)...";
+    } else if (continuousTrackTimer) {
+      clearInterval(continuousTrackTimer);
+      continuousTrackTimer = null;
+      continuousTrackTarget = null;
+    }
     if (data.memory) renderMemory(data.memory);
     await refreshPortfolio();
     document.getElementById("lastUpdated").textContent = "Last scan: " + new Date().toLocaleTimeString();

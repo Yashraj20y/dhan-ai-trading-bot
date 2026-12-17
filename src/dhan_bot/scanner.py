@@ -596,7 +596,15 @@ def analyze_symbol(
         and early_not_overextended
     )
 
-    if adx < adx_min and not (early_bull or early_bear or structure_bull or structure_bear):
+    box_win = candles[-10:]
+    box_range = (max(c.high for c in box_win) - min(c.low for c in box_win)) if box_win else 0.0
+    is_sideways_chop = adx < 18.5 and box_range < atr * 1.45 and volume_ratio < 1.35
+
+    if is_sideways_chop:
+        action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
+        confidence = 40
+        reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, Box {box_range:.2f} < 1.45x ATR)"
+    elif adx < adx_min and not (early_bull or early_bear or structure_bull or structure_bear):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Weak / Choppy Trend (ADX {adx:.1f} < {adx_min:.0f}, RSI {rsi:.1f})"

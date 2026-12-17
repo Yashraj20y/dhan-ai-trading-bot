@@ -577,6 +577,37 @@ def create_app(
                                 f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
                                 f"Target 1 Hit — Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b>."
                             )
+                # Sideways / Reversal Market Anomaly Protection: lock profit early & alert on Telegram
+                is_sideways_anom = (fresh.adx > 0 and fresh.adx < 16.0) or ("Choppy" in fresh.market_regime) or ("Sideways" in fresh.market_regime)
+                is_rev_anom = fresh.action in ("BUY", "SELL") and fresh.action != active.action and fresh.confidence >= 74
+                if (is_sideways_anom or is_rev_anom) and active.entry_price is not None and new_sl is not None:
+                    is_buy_a = active.action == "BUY"
+                    risk_a = abs(float(active.entry_price) - float(active.stop_loss or active.entry_price))
+                    profit_a = (fresh.price - active.entry_price) if is_buy_a else (active.entry_price - fresh.price)
+                    anom_key = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "ANOMALY")
+                    if profit_a >= max(risk_a * 0.25, 1e-9):
+                        lock_px = round(
+                            active.entry_price + (profit_a * 0.25 if is_buy_a else -profit_a * 0.25),
+                            4,
+                        )
+                        if (is_buy_a and lock_px > new_sl) or ((not is_buy_a) and lock_px < new_sl):
+                            new_sl = lock_px
+                            if open_pos is not None:
+                                open_pos.stop_loss = new_sl
+                                store.save()
+                            if anom_key not in reversal_warnings:
+                                reversal_warnings.add(anom_key)
+                                pending_alerts.append(
+                                    f"⚠️ <b>SIDEWAYS / ANOMALY PROFIT LOCK: {item.symbol} ({timeframe})</b>\n"
+                                    f"Market turned <b>{fresh.market_regime}</b> (ADX {fresh.adx}). "
+                                    f"Auto-tightened SL → <b>{new_sl}</b> to lock profit &amp; prevent SL hit!"
+                                )
+                    elif anom_key not in reversal_warnings:
+                        reversal_warnings.add(anom_key)
+                        pending_alerts.append(
+                            f"⚠️ <b>MARKET ANOMALY ALERT: {item.symbol} ({timeframe})</b>\n"
+                            f"Active <b>{active.action}</b> facing <b>{fresh.market_regime}</b> (ADX {fresh.adx}, {fresh.reason}). Monitor or tighten SL!"
+                        )
                 if new_sl != active.stop_loss and live_candle is not None:
                     # Reset wick baseline to the trail bar so pre-trail candle wicks never falsely trigger the newly moved SL
                     lock_bar_ts[key] = live_candle.ts
@@ -675,14 +706,21 @@ def create_app(
                                     f"Entry: {ct.entry_price} → Exit: {ct.exit_price}\n"
                                     f"PnL: <b>{ct.pnl_inr:+.2f}</b>"
                                 )
-                            # Also evaluate TP1/TP2/TP3/SL milestones for active scanned signals in locked_signals
+                            # Also evaluate TP1/TP2/TP3/SL milestones & sideways anomalies for active scanned signals
                             for (lk_sym, lk_tf), lk_sig in list(locked_signals.items()):
+                                if lk_sig.action in ("BUY", "SELL") and cycle % 3 == 0:
+                                    try:
+                                        await app.state.run_scan_cycle(lk_tf, target_symbol=lk_sym)
+                                        continue
+                                    except Exception:
+                                        pass
                                 px = price_map.get(lk_sym)
                                 item = next((w for w in watchlist if w.symbol == lk_sym), None)
                                 if px is not None and item is not None:
                                     from dhan_bot.scanner import Candle
                                     tick_bar = Candle(ts=int(time.time()), open=px, high=px, low=px, close=px, volume=0.0)
                                     _apply_signal_lock(item, lk_tf, lk_sig, live_candle=tick_bar)
+                            cycle += 1
                             if tg.is_configured and pending_alerts:
                                 alerts_to_send = list(pending_alerts)
                                 pending_alerts.clear()
