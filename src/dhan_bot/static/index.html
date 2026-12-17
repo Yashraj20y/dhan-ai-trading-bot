@@ -1248,7 +1248,10 @@ function startLiveChartStream(sig, precision) {
 }
 
 function fitChart() {
-  if (tvChart) tvChart.timeScale().fitContent();
+  if (tvChart) {
+    tvChart.priceScale("right").applyOptions({ autoScale: true });
+    tvChart.timeScale().fitContent();
+  }
 }
 
 function zoomChart(factor) {
@@ -1299,12 +1302,14 @@ function renderDeepAI() {
           },
         },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: "#27345a", scaleMargins: { top: 0.12, bottom: 0.12 } },
+        rightPriceScale: { borderColor: "#27345a", autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
         timeScale: {
           borderColor: "#27345a",
           timeVisible: true,
           secondsVisible: false,
-          rightOffset: 4,
+          rightOffset: 3,
+          barSpacing: (window.innerWidth <= 640 ? 11 : 10),
+          minBarSpacing: 5,
           tickMarkFormatter: (ts) => {
             const d = new Date(Number(ts) * 1000);
             return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
@@ -1430,6 +1435,9 @@ function renderDeepAI() {
     const sortedEma9 = sortAsc(tvEma9);
     const sortedEma21 = sortAsc(tvEma21);
 
+    if (!isSameChart) {
+      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } });
+    }
     tvCandleSeries.setData(sortedCandles);
     tvEma9Series.setData(sortedEma9);
     tvEma21Series.setData(sortedEma21);

@@ -552,7 +552,7 @@ def create_app(
                             }
                         )
             else:
-                new_sl = active.stop_loss
+                new_sl = open_pos.stop_loss if open_pos is not None else active.stop_loss
                 if open_pos is None and active.stop_loss is not None:
                     is_buy = active.action == "BUY"
                     hit_t2 = active.target_2 is not None and (hi >= active.target_2 if is_buy else lo <= active.target_2)
