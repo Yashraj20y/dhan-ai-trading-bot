@@ -3247,6 +3247,89 @@ def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
         assert latest["signals"][0]["symbol"] == "BTC-USD"
 
 
+def test_quant_council_freqtrade_protections_and_candle_spike_guard(tmp_path):
+    """Verify Quant Pilot 7-Agent Council, Freqtrade Protections/Metrics, 3-dot Memory Drawer, and 1m spike guard."""
+    from dhan_bot.dhan_client import PublicNSEFeed
+    from dhan_bot.protections import (
+        ProtectionConfig,
+        ProtectionManager,
+        compute_pro_metrics,
+        evaluate_roi_target,
+    )
+    from dhan_bot.quant_council import detect_liquidity_sweep, evaluate_quant_council
+
+    # 1. Pro metrics (Sharpe, Sortino, Calmar, Expectancy, Profit Factor)
+    pro = compute_pro_metrics([120.0, -40.0, 180.0, -30.0, 95.0], starting_balance=10000.0, days_period=30)
+    assert pro["sharpe"] > 0
+    assert pro["sortino"] > 0
+    assert pro["expectancy"] > 0
+    assert pro["profit_factor"] > 1.0
+
+    # 2. Freqtrade ROI time-decay & ProtectionManager (StoplossGuard + Cooldown + MaxDrawdown)
+    roi = evaluate_roi_target(100.0, 102.6, "BUY", minutes_open=5.0)
+    assert roi["hit"] is True
+    pm = ProtectionManager(ProtectionConfig(stoploss_guard_limit=2, cooldown_1m_minutes=4, max_drawdown_pct=5.0))
+    now_ts = 1_700_000_000.0
+    pm.record_trade_close("XAUUSD", -50.0, pnl_pct=-1.5, reason="SL", timeframe="1m", ts=now_ts - 120)
+    pm.record_trade_close("XAUUSD", -60.0, pnl_pct=-1.8, reason="SL", timeframe="1m", ts=now_ts - 60)
+    ev = pm.evaluate("XAUUSD", timeframe="1m", now_ts=now_ts)
+    assert ev["blocked"] is True
+    assert ev["guards"]["stoploss_guard"] == "LOCKED"
+    assert ev["guards"]["cooldown"] == "ACTIVE"
+
+    # 3. Quant Pilot 7-Agent Council + Liquidity Sweep
+    bars = _candles([100.0 + (i % 5) * 0.2 for i in range(25)])
+    sweep = detect_liquidity_sweep(bars, atr=0.5)
+    assert "displacement_ratio" in sweep
+    council = evaluate_quant_council(
+        {
+            "symbol": "XAUUSD",
+            "timeframe": "1m",
+            "action": "BUY",
+            "price": 3620.0,
+            "entry_price": 3620.0,
+            "stop_loss": 3614.0,
+            "target_1": 3629.0,
+            "atr": 2.5,
+            "adx": 24.0,
+            "rsi": 55.0,
+            "volume_ratio": 1.3,
+            "confidence": 82,
+            "htf_trend": "BULLISH",
+            "market_regime": "Strong Uptrend",
+            "support_level": 3612.0,
+            "resistance_level": 3632.0,
+        },
+        candles=bars,
+        protection_status={"blocked": False},
+    )
+    assert len(council["agents"]) == 7
+    assert len(council["why_this_trade"]) == 6
+    assert council["consensus"] == "APPROVED"
+
+    # 4. Giant 1m candle spike guard in PublicNSEFeed._merge_spot_tick
+    prev_bar = Candle(ts=1_700_000_040, open=3635.0, high=3636.0, low=3634.0, close=3635.0, volume=1.0)
+    merged = PublicNSEFeed._merge_spot_tick(prev_bar, 3635.0, 3619.0, "1m", now_ts=1_700_000_050)
+    assert merged.open == 3619.0 and merged.high == 3619.0 and merged.low == 3619.0
+
+    # 5. Server + UI integration
+    cfg = Settings(data_dir=tmp_path, paper_state_file=tmp_path / "p.json", trades_log_file=tmp_path / "t.csv")
+    feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
+    app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
+    with TestClient(app) as tc:
+        html = tc.get("/").text
+        assert 'id="memoryMenuBtn"' in html
+        assert 'id="memoryBox"' in html
+        assert 'id="quantCouncilPanel"' in html
+        assert 'id="freqtradeGuardsGrid"' in html
+        scan = tc.get("/api/scan?timeframe=1m&symbol=BTC-USD&trigger=manual").json()
+        assert "quant_councils" in scan and "BTC-USD" in scan["quant_councils"]
+        assert "protections" in scan
+        toggled = tc.post("/api/protections/toggle").json()
+        assert toggled["config"]["enabled"] is False
+
+
+
 
 
 

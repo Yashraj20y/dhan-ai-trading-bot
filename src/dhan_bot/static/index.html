@@ -10,19 +10,19 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #060913;
-      --card: rgba(14, 22, 41, 0.92);
-      --card-2: rgba(20, 31, 58, 0.95);
-      --border: #26365c;
-      --text: #eef3ff;
-      --muted: #93a5cc;
-      --green: #16c784;
-      --green-bg: rgba(22, 199, 132, 0.14);
-      --red: #f04452;
-      --red-bg: rgba(240, 68, 82, 0.15);
-      --amber: #f5b942;
-      --amber-bg: rgba(245, 185, 66, 0.14);
-      --blue: #3b82f6;
+      --bg: #05060f;
+      --card: rgba(12, 17, 34, 0.86);
+      --card-2: rgba(18, 25, 48, 0.92);
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #e6e9f5;
+      --muted: #94a3b8;
+      --green: #10b981;
+      --green-bg: rgba(16, 185, 129, 0.14);
+      --red: #f43f5e;
+      --red-bg: rgba(244, 63, 94, 0.15);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --blue: #8b5cf6;
       --cyan: #22d3ee;
     }
     * { box-sizing: border-box; }
@@ -57,6 +57,14 @@
     }
     button { cursor: pointer; font-weight: 600; transition: 0.15s ease; }
     button:hover { border-color: var(--cyan); transform: translateY(-1px); }
+    .qp-council-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+    .qp-agent-card { border: 1px solid var(--border); border-radius: 12px; padding: 9px 10px; background: rgba(255,255,255,0.03); }
+    .qp-agent-card.ok { border-color: rgba(16,185,129,0.45); background: rgba(16,185,129,0.08); }
+    .qp-agent-card.veto { border-color: rgba(244,63,94,0.55); background: rgba(244,63,94,0.1); }
+    .qp-agent-card.warn { border-color: rgba(245,158,11,0.45); background: rgba(245,158,11,0.08); }
+    .qp-why-list { display: grid; gap: 6px; margin-top: 8px; }
+    .qp-why-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; padding: 6px 9px; border-radius: 9px; border: 1px solid var(--border); background: rgba(255,255,255,0.025); }
+    .ft-guard-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin-top: 8px; }
     .btn-primary { background: linear-gradient(135deg, #2563eb, #0891b2); border-color: #38bdf8; color: #fff; }
     .btn-voice { background: rgba(34, 211, 238, 0.14); border-color: var(--cyan); color: #cffafe; }
     .btn-voice.listening { background: var(--red-bg); border-color: var(--red); color: #fecaca; }
@@ -168,6 +176,7 @@
       <button class="btn-ghost" onclick="toggleDeltaBox()">Delta Exchange Auto-Trade</button>
       <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
+      <button id="memoryMenuBtn" class="btn-ghost" onclick="toggleMemoryBox()" title="Bot Self-Learning Memory & SL Guards">&#8942; Memory &amp; Guards</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
       <label class="muted" title="Off by default: signals fire only when you command Scan Market"><input type="checkbox" id="autoRefresh" /> Auto Poll</label>
     </div>
@@ -279,6 +288,25 @@
     </div>
   </div>
 
+  <div id="memoryBox" class="dhan-box">
+    <div class="panel-head">
+      <h2>&#8942; Bot Self-Learning Memory &amp; SL Guards</h2>
+      <div class="controls">
+        <button class="btn-ghost" onclick="resetMemoryRules()" style="font-size:11px;padding:4px 8px;">Reset Memory</button>
+        <button class="btn-ghost" onclick="toggleMemoryBox()">Close</button>
+      </div>
+    </div>
+    <div class="ai-metrics" id="memoryStats">
+      <div class="ai-stat"><div class="k">Wins</div><div class="v pos" id="memWins">0</div></div>
+      <div class="ai-stat"><div class="k">SL Losses Learned</div><div class="v neg" id="memLosses">0</div></div>
+      <div class="ai-stat"><div class="k">Mistakes Avoided</div><div class="v" id="memAvoided">0</div></div>
+    </div>
+    <div style="font-size:12px;font-weight:600;margin:6px 0;">Active Self-Correction Rules</div>
+    <div id="memoryRulesList" class="muted" style="font-size:12px;margin-bottom:10px;">No SL loss rules triggered yet — bot learns automatically if any SL hits.</div>
+    <div style="font-size:12px;font-weight:600;margin:6px 0;">Recent SL Post-Mortems &amp; Lessons</div>
+    <div id="memoryLessonsList" class="muted" style="font-size:12px;">No closed-trade lessons recorded yet.</div>
+  </div>
+
   <div class="kpis">
     <div class="kpi"><div class="label">Mode &amp; Scan Policy</div><div class="val" id="kpiMode">ON-DEMAND</div></div>
     <div class="kpi"><div class="label">Capital / Dhan Balance</div><div class="val" id="kpiBalance">Rs 100,000</div></div>
@@ -347,20 +375,34 @@
       </div>
     </div>
 
-    <div class="panel" style="margin-bottom:0;">
+    <div class="panel" style="margin-bottom:0;" id="quantCouncilPanel">
       <div class="panel-head">
-        <h2>Bot Self-Learning Memory &amp; SL Guards</h2>
-        <button class="btn-ghost" onclick="resetMemoryRules()" style="font-size:11px;padding:4px 8px;">Reset Memory</button>
+        <h2>Quant Pilot 7-Agent Constellation &amp; Freqtrade Protections</h2>
+        <span class="badge" id="councilConsensusBadge">STANDBY</span>
       </div>
-      <div class="ai-metrics" id="memoryStats">
-        <div class="ai-stat"><div class="k">Wins</div><div class="v pos" id="memWins">0</div></div>
-        <div class="ai-stat"><div class="k">SL Losses Learned</div><div class="v neg" id="memLosses">0</div></div>
-        <div class="ai-stat"><div class="k">Mistakes Avoided</div><div class="v" id="memAvoided">0</div></div>
+      <div id="quantAgentsGrid" class="qp-council-grid">
+        <div class="qp-agent-card"><strong style="font-size:12px;">Scout</strong><div class="muted" style="font-size:11px;">Session &amp; Feed ready</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Cartographer</strong><div class="muted" style="font-size:11px;">Liquidity Map ready</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Hunter</strong><div class="muted" style="font-size:11px;">Sweep &amp; Break ready</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Analyst</strong><div class="muted" style="font-size:11px;">Regime &amp; Score ready</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Guardian</strong><div class="muted" style="font-size:11px;">AEGIS + Freqtrade OK</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Executioner</strong><div class="muted" style="font-size:11px;">Order Ladder ready</div></div>
+        <div class="qp-agent-card"><strong style="font-size:12px;">Chronicler</strong><div class="muted" style="font-size:11px;">Setup Memory ready</div></div>
       </div>
-      <div style="font-size:12px;font-weight:600;margin:6px 0;">Active Self-Correction Rules</div>
-      <div id="memoryRulesList" class="muted" style="font-size:12px;margin-bottom:10px;">No SL loss rules triggered yet — bot learns automatically if any SL hits.</div>
-      <div style="font-size:12px;font-weight:600;margin:6px 0;">Recent SL Post-Mortems &amp; Lessons</div>
-      <div id="memoryLessonsList" class="muted" style="font-size:12px;">No closed-trade lessons recorded yet.</div>
+      <div style="font-size:12px;font-weight:600;margin:10px 0 4px;">Why This Trade? (Checklist)</div>
+      <div id="whyThisTradeList" class="qp-why-list">
+        <div class="qp-why-item"><span class="muted">Click Scan Selected Pair to run 7-Agent Checklist</span></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 4px;">
+        <span style="font-size:12px;font-weight:600;">Freqtrade Protections &amp; Pro Metrics</span>
+        <button class="btn-ghost" onclick="toggleProtections()" id="protToggleBtn" style="font-size:11px;padding:3px 8px;">Guards: ON</button>
+      </div>
+      <div id="freqtradeGuardsGrid" class="ft-guard-grid">
+        <div class="ai-stat"><div class="k">StoplossGuard</div><div class="v pos" id="ftSlGuard">OK</div></div>
+        <div class="ai-stat"><div class="k">Cooldown</div><div class="v pos" id="ftCooldown">OK</div></div>
+        <div class="ai-stat"><div class="k">MaxDrawdown</div><div class="v pos" id="ftMaxDd">OK</div></div>
+        <div class="ai-stat"><div class="k">Sharpe / Sortino</div><div class="v" id="ftSharpeSortino">0.0 / 0.0</div></div>
+      </div>
     </div>
   </div>
 
@@ -439,6 +481,8 @@
 let latestSignals = [];
 let standbyPairs = [];
 let latestVerdicts = {};
+let latestCouncils = {};
+let latestProtections = null;
 let timerId = null;
 let isScanning = false;
 let pendingScan = false;
@@ -809,13 +853,20 @@ async function scanMarket(manual = false, scanAll = false) {
       const others = latestSignals.filter(x => x.symbol !== targetSym);
       latestSignals = incoming.concat(others);
       latestVerdicts = Object.assign({}, latestVerdicts, data.verdicts || {});
+      latestCouncils = Object.assign({}, latestCouncils, data.quant_councils || {});
     } else {
       latestSignals = incoming;
       latestVerdicts = data.verdicts || {};
+      latestCouncils = data.quant_councils || {};
+    }
+    if (data.protections) {
+      latestProtections = data.protections;
+      renderProtections(data.protections);
     }
     appScanErrors = data.scan_errors || [];
     renderSignals();
     renderDeepAI();
+    renderQuantCouncil();
     renderStatus(data);
     if (data.memory) renderMemory(data.memory);
     await refreshPortfolio();
@@ -1012,13 +1063,24 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
   const isNewCandle = t > lastSeriesTime;
   const prevBar = activeHoverMeta.byTime[t];
   const prevLastBar = lastSeriesTime ? activeHoverMeta.byTime[lastSeriesTime] : null;
-  const openPx = prevBar ? Number(prevBar.open) : (isNewCandle && prevLastBar ? Number(prevLastBar.close) : Number(bar.o));
+  let openPx = prevBar ? Number(prevBar.open) : (isNewCandle && prevLastBar ? Number(prevLastBar.close) : Number(bar.o));
   const closePx = Number(bar.c);
+  // Guard against cross-feed seam spikes stretching an abnormally giant candle on 1m
+  const maxCandleJump = closePx * (timeframe === "1m" ? 0.0025 : 0.005);
+  if (Math.abs(closePx - openPx) > maxCandleJump) {
+    openPx = prevLastBar ? Number(prevLastBar.close) : closePx;
+  }
+  let hiPx = prevBar ? Math.max(Number(prevBar.high), Number(bar.h), closePx) : Math.max(Number(bar.h), openPx, closePx);
+  let loPx = prevBar ? Math.min(Number(prevBar.low), Number(bar.l), closePx) : Math.min(Number(bar.l), openPx, closePx);
+  if ((hiPx - loPx) > maxCandleJump * 1.4) {
+    hiPx = Math.max(openPx, closePx);
+    loPx = Math.min(openPx, closePx);
+  }
   const candle = {
     time: t,
     open: openPx,
-    high: prevBar ? Math.max(Number(prevBar.high), Number(bar.h), closePx) : Math.max(Number(bar.h), openPx, closePx),
-    low: prevBar ? Math.min(Number(prevBar.low), Number(bar.l), closePx) : Math.min(Number(bar.l), openPx, closePx),
+    high: hiPx,
+    low: loPx,
     close: closePx,
   };
   try {
@@ -1824,6 +1886,65 @@ async function loadMemory() {
   } catch (_) {}
 }
 
+function toggleMemoryBox() {
+  const el = document.getElementById("memoryBox");
+  if (el) el.classList.toggle("open");
+}
+
+function renderQuantCouncil() {
+  const sig = getSelectedSig();
+  const c = sig ? latestCouncils[sig.symbol] : null;
+  const badge = document.getElementById("councilConsensusBadge");
+  const grid = document.getElementById("quantAgentsGrid");
+  const why = document.getElementById("whyThisTradeList");
+  if (!c || !grid || !why) return;
+  if (badge) {
+    badge.textContent = `${c.consensus} (${c.consensus_score}%)`;
+    badge.className = "badge " + (c.consensus === "APPROVED" ? "badge-BUY" : (c.consensus === "VETOED" ? "badge-SELL" : "badge-WAIT"));
+  }
+  grid.innerHTML = (c.agents || []).map(a => `
+    <div class="qp-agent-card ${a.status}">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:12px;">${a.name}</strong>
+        <span class="muted" style="font-size:10px;">${a.score}%</span>
+      </div>
+      <div style="font-size:11px;margin-top:2px;">${a.summary}</div>
+      <div class="muted" style="font-size:10px;margin-top:2px;">${a.detail}</div>
+    </div>
+  `).join("");
+  why.innerHTML = (c.why_this_trade || []).map(item => `
+    <div class="qp-why-item">
+      <span>${item.ok ? '<span class="pos">&#10003;</span>' : '<span class="neg">&#10007;</span>'} <strong>${item.label}</strong></span>
+      <span class="muted">${item.detail}</span>
+    </div>
+  `).join("");
+}
+
+function renderProtections(prot) {
+  if (!prot) return;
+  const g = (prot.global && prot.global.guards) || {};
+  const m = prot.metrics || {};
+  const slEl = document.getElementById("ftSlGuard");
+  const cdEl = document.getElementById("ftCooldown");
+  const ddEl = document.getElementById("ftMaxDd");
+  const ssEl = document.getElementById("ftSharpeSortino");
+  const btn = document.getElementById("protToggleBtn");
+  if (slEl) slEl.textContent = g.stoploss_guard || "OK";
+  if (cdEl) cdEl.textContent = g.cooldown || "OK";
+  if (ddEl) ddEl.textContent = g.max_drawdown || "OK";
+  if (ssEl) ssEl.textContent = `${m.sharpe ?? 0} / ${m.sortino ?? 0}`;
+  if (btn) btn.textContent = `Guards: ${prot.config && prot.config.enabled ? "ON" : "OFF"}`;
+}
+
+async function toggleProtections() {
+  const res = await apiFetch("/api/protections/toggle", { method: "POST" });
+  if (res.ok) {
+    const prot = await res.json();
+    latestProtections = prot;
+    renderProtections(prot);
+  }
+}
+
 function renderMemory(mem) {
   if (!mem) return;
   document.getElementById("memWins").textContent = mem.total_wins ?? 0;
@@ -1915,7 +2036,7 @@ async function runStrategyBacktest() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Backtest failed");
     const cls = data.net_return_pct >= 0 ? "pos" : "neg";
-    out.innerHTML = `<strong>${data.symbol} (${data.timeframe}):</strong> ${data.total_trades} Trades | Win Rate: <strong>${data.win_rate_pct}%</strong> | Profit Factor: <strong>${data.profit_factor}</strong> | Net: <strong class="${cls}">${data.net_return_pct >= 0 ? "+" : ""}${data.net_return_pct}%</strong> | Max DD: <strong>${data.max_drawdown_pct}%</strong>`;
+    out.innerHTML = `<strong>${data.symbol} (${data.timeframe}):</strong> ${data.total_trades} Trades | Win Rate: <strong>${data.win_rate_pct}%</strong> | PF: <strong>${data.profit_factor}</strong> | Net: <strong class="${cls}">${data.net_return_pct >= 0 ? "+" : ""}${data.net_return_pct}%</strong> | Max DD: <strong>${data.max_drawdown_pct}%</strong> | Sharpe: <strong>${data.sharpe ?? 0}</strong> | Sortino: <strong>${data.sortino ?? 0}</strong> | Calmar: <strong>${data.calmar ?? 0}</strong> | Exp: <strong>${data.expectancy ?? 0}</strong>`;
   } catch (err) {
     out.innerHTML = `<span class="neg">${err.message}</span>`;
   }
@@ -2018,6 +2139,9 @@ async function initDashboardStandby() {
       if (savedData.signals && savedData.signals.length) {
         latestSignals = savedData.signals;
         latestVerdicts = savedData.verdicts || {};
+        latestCouncils = savedData.quant_councils || {};
+        if (savedData.protections) renderProtections(savedData.protections);
+        renderQuantCouncil();
         renderSignals();
         renderDeepAI();
       }

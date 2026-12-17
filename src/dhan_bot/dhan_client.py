@@ -330,6 +330,17 @@ class PublicNSEFeed:
         ts_val = int(now_ts if now_ts is not None else time.time())
         bucket = ts_val - (ts_val % step)
         if prev_bar is not None and prev_bar.ts == bucket:
+            # Guard against cross-feed basis jumps creating a fake giant 1m candle
+            jump_cap = max(prev_bar.open * (0.0025 if timeframe == "1m" else 0.005), 0.002)
+            if abs(price - prev_bar.open) > jump_cap:
+                return Candle(
+                    ts=bucket,
+                    open=price,
+                    high=price,
+                    low=price,
+                    close=price,
+                    volume=prev_bar.volume,
+                )
             return Candle(
                 ts=bucket,
                 open=prev_bar.open,
@@ -710,12 +721,20 @@ class PublicNSEFeed:
         now_ts = int(time.time())
         cur_bucket = now_ts - (now_ts % step)
         existing_spot = self._spot_bars.get(ckey)
-        max_dev = max(spot_mid * 0.004, 0.002)
+        recent_ranges = sorted(max(c.high - c.low, 0.0) for c in aligned[-20:]) if aligned else [0.0]
+        med_range = recent_ranges[len(recent_ranges) // 2] if recent_ranges else 0.0
+        pct_cap = 0.0014 if timeframe == "1m" else 0.0028
+        max_dev = max(med_range * 3.0, spot_mid * pct_cap, 0.0015)
 
         if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
-            anchor_hi = max(last.open, spot_mid)
-            anchor_lo = min(last.open, spot_mid)
+            # If last.open is far away from spot_mid (e.g. futures/spot seam jump), anchor cleanly to prev close or spot_mid
+            prev_close = aligned[-2].close if len(aligned) >= 2 else spot_mid
+            safe_open = last.open if abs(last.open - spot_mid) <= max_dev else prev_close
+            if abs(safe_open - spot_mid) > max_dev:
+                safe_open = spot_mid
+            anchor_hi = max(safe_open, spot_mid)
+            anchor_lo = min(safe_open, spot_mid)
             cand_hi = [anchor_hi]
             cand_lo = [anchor_lo]
             if abs(last.high - anchor_hi) <= max_dev:
@@ -729,7 +748,7 @@ class PublicNSEFeed:
                     cand_lo.append(existing_spot.low)
             live_bar = Candle(
                 ts=cur_bucket,
-                open=round(last.open, prec),
+                open=round(safe_open, prec),
                 high=round(max(cand_hi), prec),
                 low=round(min(cand_lo), prec),
                 close=round(spot_mid, prec),

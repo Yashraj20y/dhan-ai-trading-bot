@@ -683,22 +683,22 @@ def analyze_symbol(
     is_fx = dhan_segment == "FX"
     is_commodity = dhan_segment == "COMMODITY"
     prec = price_precision(symbol, dhan_segment, price)
-    swing_bars = 6 if is_scalp else 12
+    swing_bars = 10 if is_scalp else 14
     if is_crypto:
-        min_risk_pct = 0.0045 if is_scalp else 0.0075
-        max_atr_mult = 2.5 if is_scalp else 3.2
+        min_risk_pct = 0.0055 if is_scalp else 0.0075
+        max_atr_mult = 3.0 if is_scalp else 3.2
     elif is_fx:
-        min_risk_pct = 0.0012 if is_scalp else 0.0015
-        max_atr_mult = 2.2 if is_scalp else 2.6
+        min_risk_pct = 0.0016 if is_scalp else 0.0018
+        max_atr_mult = 2.8 if is_scalp else 2.8
     elif is_commodity:
-        min_risk_pct = 0.0028 if is_scalp else 0.0040
-        max_atr_mult = 2.2 if is_scalp else 2.8
+        min_risk_pct = 0.0032 if is_scalp else 0.0040
+        max_atr_mult = 2.9 if is_scalp else 2.9
     else:
-        min_risk_pct = 0.0020 if is_scalp else 0.0030
-        max_atr_mult = 2.1 if is_scalp else 2.6
+        min_risk_pct = 0.0024 if is_scalp else 0.0030
+        max_atr_mult = 2.8 if is_scalp else 2.8
     tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 1.85, 2.75)
     limit_ext_atr = 0.70 if is_scalp else 0.95
-    sl_sweep_atr = 0.40 if is_scalp else 0.35
+    sl_sweep_atr = 0.65 if is_scalp else 0.45
 
     if action == "WAIT":
         entry_price = None
@@ -713,7 +713,7 @@ def analyze_symbol(
         # Keep Sell Limit tightly anchored right near breakout so limit orders fill reliably
         entry_price = round(max(price + micro_buf, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price + micro_buf, prec)
         # Add liquidity-sweep buffer behind swing high so wicks do not prematurely tag SL
-        raw_risk = max((recent_high - entry_price) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
+        raw_risk = max((recent_high - entry_price) + atr * sl_sweep_atr, atr * (2.15 if is_scalp else 1.95))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
         stop_loss = round(entry_price + risk, prec)
         target_1 = round(entry_price - risk * tp_mults[0], prec)
@@ -726,7 +726,7 @@ def analyze_symbol(
         # Keep Buy Limit tightly anchored right near breakout so limit orders fill reliably
         entry_price = round(min(price - micro_buf, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price - micro_buf, prec)
         # Add liquidity-sweep buffer below swing low so wicks do not prematurely tag SL
-        raw_risk = max((entry_price - recent_low) + atr * sl_sweep_atr, atr * (1.6 if is_scalp else 1.9))
+        raw_risk = max((entry_price - recent_low) + atr * sl_sweep_atr, atr * (2.15 if is_scalp else 1.95))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
         stop_loss = round(entry_price - risk, prec)
         target_1 = round(entry_price + risk * tp_mults[0], prec)

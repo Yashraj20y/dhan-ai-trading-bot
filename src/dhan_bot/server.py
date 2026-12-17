@@ -35,6 +35,8 @@ from dhan_bot.dhan_client import (
 from dhan_bot.mt5_client import MT5Error, MT5Trader, is_mt5_available, parse_mt5_symbols
 from dhan_bot.notifier import TelegramNotifier
 from dhan_bot.paper_store import PaperStore
+from dhan_bot.protections import ProtectionManager, evaluate_roi_target
+from dhan_bot.quant_council import evaluate_quant_council
 from dhan_bot.scanner import ScanSignal, analyze_symbol, compute_ema, get_htf_bias, price_precision
 from dhan_bot.trade_memory import TradeMemoryEngine
 
@@ -177,6 +179,7 @@ def create_app(
     cloud = cloud_trader or CloudTrader(cfg)
     store = PaperStore(cfg.paper_state_file, cfg.trades_log_file, cfg.paper_capital_inr)
     memory = TradeMemoryEngine(cfg.data_dir)
+    protections = ProtectionManager()
     watchlist: list[WatchlistItem] = [item.model_copy() for item in DEFAULT_WATCHLIST]
     resolved_env_path = env_path or Path(".env")
     locks_file = cfg.data_dir / "locked_signals.json"
@@ -771,6 +774,7 @@ def create_app(
     app.state.settings = cfg
     app.state.store = store
     app.state.trade_memory = memory
+    app.state.protections = protections
     latest_signals_file = cfg.data_dir / "latest_signals.json"
     app.state.latest_signals_by_tf = {}
     if latest_signals_file.exists():
@@ -1325,6 +1329,24 @@ def create_app(
 
     app.state.run_scan_cycle = run_scan_cycle
 
+    def _build_councils(sigs: list[ScanSignal]) -> dict[str, object]:
+        return {
+            s.symbol: evaluate_quant_council(
+                s.model_dump(),
+                protection_status=protections.evaluate(s.symbol, timeframe=s.timeframe),
+            )
+            for s in sigs
+        }
+
+    @app.get("/api/protections", dependencies=[Depends(_require_pin)])
+    async def get_protections() -> dict[str, object]:
+        return protections.status()
+
+    @app.post("/api/protections/toggle", dependencies=[Depends(_require_pin)])
+    async def toggle_protections() -> dict[str, object]:
+        protections.config.enabled = not protections.config.enabled
+        return protections.status()
+
     @app.get("/api/latest-signals", dependencies=[Depends(_require_pin)])
     async def get_latest_signals(
         timeframe: Literal["1m", "5m", "15m", "1h"] = Query(default=cfg.scan_timeframe),
@@ -1335,6 +1357,8 @@ def create_app(
             "timeframe": timeframe,
             "signals": [s.model_dump() for s in saved],
             "verdicts": verdicts,
+            "quant_councils": _build_councils(saved),
+            "protections": protections.status(),
             "custom_strategy": getattr(app.state, "custom_strategy_rule", ""),
             "memory": memory.summary(),
         }
@@ -1383,6 +1407,8 @@ def create_app(
             "lan_url": lan_url,
             "scan_errors": app.state.last_scan_errors,
             "memory": memory.summary(),
+            "protections": protections.status(),
+            "quant_councils": _build_councils(signals),
             "custom_strategy": getattr(app.state, "custom_strategy_rule", ""),
             "verdicts": verdicts,
             "signals": [s.model_dump() for s in signals],

@@ -3,6 +3,7 @@
 import re
 from typing import Any, Literal, Sequence
 
+from dhan_bot.protections import compute_pro_metrics
 from dhan_bot.scanner import (
     Candle,
     ScanSignal,
@@ -293,6 +294,7 @@ def compile_and_backtest_strategy(
     win_rate = round((wins / total) * 100.0, 1) if total else 0.0
     net_ret = round(equity - 100.0, 2)
     pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else 0.0)
+    pro = compute_pro_metrics([t["return_pct"] for t in trades], starting_balance=100.0, days_period=30)
     return {
         "symbol": symbol.upper(),
         "timeframe": timeframe,
@@ -313,6 +315,11 @@ def compile_and_backtest_strategy(
         "profit_factor": pf,
         "net_return_pct": net_ret,
         "max_drawdown_pct": round(max_dd, 2),
+        "sharpe": pro["sharpe"],
+        "sortino": pro["sortino"],
+        "calmar": pro["calmar"],
+        "expectancy": pro["expectancy"],
+        "expectancy_ratio": pro["expectancy_ratio"],
         "recent_trades": trades[-8:][::-1],
     }
 
