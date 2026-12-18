@@ -214,7 +214,7 @@ def compute_historical_setup_stats(
 
     is_scalp = timeframe == "1m"
     fast_p, slow_p = (5, 13) if is_scalp else (9, 21)
-    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 1.85, 2.75)
+    tp_mults = (0.60, 1.15, 1.75) if is_scalp else (1.0, 1.85, 2.75)
     closes = [c.close for c in window]
     ema_f = compute_ema(closes, fast_p)
     ema_s = compute_ema(closes, slow_p)
@@ -482,8 +482,8 @@ def analyze_symbol(
     solid_bull_bar = cur_bar.close > cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close >= cur_bar.high - bar_rng * 0.25) and cur_bar.close > prev_bar.close
     solid_bear_bar = cur_bar.close < cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close <= cur_bar.low + bar_rng * 0.25) and cur_bar.close < prev_bar.close
     early_adx_min = 15.0 if is_scalp else 17.5
-    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (70.0 if vol_breakout else 66.0)
-    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (30.0 if vol_breakout else 34.0)
+    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (67.0 if vol_breakout else 64.0)
+    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (33.0 if vol_breakout else 36.0)
     macro_bull_ok = price > macro_now and fast_now > macro_now * 0.999
     macro_bear_ok = price < macro_now and fast_now < macro_now * 1.001
     early_bull_rsi_min = 42.0 if is_scalp else 45.0
@@ -600,6 +600,29 @@ def analyze_symbol(
     box_range = (max(c.high for c in box_win) - min(c.low for c in box_win)) if box_win else 0.0
     is_sideways_chop = adx < 18.5 and box_range < atr * 1.45 and volume_ratio < 1.35
 
+    # Institutional Liquidity-Sweep Reversal (stop-hunt wick rejection aligned with HTF)
+    sweep_win = candles[-14:-2] if len(candles) >= 16 else candles[:-2]
+    sweep_hi = max(c.high for c in sweep_win) if sweep_win else cur_bar.high
+    sweep_lo = min(c.low for c in sweep_win) if sweep_win else cur_bar.low
+    sweep_bull = (
+        min(cur_bar.low, prev_bar.low) < sweep_lo
+        and cur_bar.close > sweep_lo
+        and solid_bull_bar
+        and price > fast_now
+        and htf_bias != "BEAR"
+        and 38.0 <= rsi <= 66.0
+        and early_not_overextended
+    )
+    sweep_bear = (
+        max(cur_bar.high, prev_bar.high) > sweep_hi
+        and cur_bar.close < sweep_hi
+        and solid_bear_bar
+        and price < fast_now
+        and htf_bias != "BULL"
+        and 34.0 <= rsi <= 62.0
+        and early_not_overextended
+    )
+
     if is_sideways_chop:
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
@@ -664,6 +687,14 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(83, int(74 + min(adx - trend_rev_adx_min, 9)))
         reason = f"Fast Reversal SELL: Trend Shift Below EMA{fast_p}/{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif sweep_bull:
+        action = "BUY"
+        confidence = min(89, int(79 + min(volume_ratio * 3.0, 10)))
+        reason = f"Liquidity Sweep BUY Reversal: Stop-Hunt Reclaim + HTF Aligned (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif sweep_bear:
+        action = "SELL"
+        confidence = min(89, int(79 + min(volume_ratio * 3.0, 10)))
+        reason = f"Liquidity Sweep SELL Reversal: Stop-Hunt Rejection + HTF Aligned (ADX {adx:.1f}, RSI {rsi:.1f})"
     elif structure_bull:
         action = "BUY"
         confidence = min(85, int(75 + min(volume_ratio * 3.0, 10)))
@@ -704,7 +735,7 @@ def analyze_symbol(
     else:
         min_risk_pct = 0.0024 if is_scalp else 0.0030
         max_atr_mult = 2.8 if is_scalp else 2.8
-    tp_mults = (0.75, 1.35, 2.0) if is_scalp else (1.0, 1.85, 2.75)
+    tp_mults = (0.60, 1.15, 1.75) if is_scalp else (1.0, 1.85, 2.75)
     limit_ext_atr = 0.70 if is_scalp else 0.95
     sl_sweep_atr = 0.65 if is_scalp else 0.45
 
