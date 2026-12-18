@@ -893,7 +893,7 @@ class PublicNSEFeed:
                 smoothed = [candles[0]]
                 for b in candles[1:]:
                     prev_c = smoothed[-1].close
-                    if (b.high - b.low) < 0.25 and abs(b.open - prev_c) > 0.12:
+                    if abs(b.open - prev_c) > 0.05:
                         o = round(prev_c, 3)
                         smoothed.append(Candle(ts=b.ts, open=o, high=round(max(b.high, o, b.close), 3), low=round(min(b.low, o, b.close), 3), close=b.close, volume=b.volume))
                     else:
