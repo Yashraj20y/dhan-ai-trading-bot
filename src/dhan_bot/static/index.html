@@ -1612,10 +1612,10 @@ function renderDeepAI() {
       lastRenderedMaxTs = lastSeriesTime;
       tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.06, bottom: 0.06 } });
       tvChart.applyOptions({
-        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 2, barSpacing: window.innerWidth <= 640 ? 13 : 10, minBarSpacing: 5 },
+        timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 2, barSpacing: window.innerWidth <= 640 ? 13 : 12, minBarSpacing: 5 },
       });
       const total = sortedCandles.length;
-      const viewBars = window.innerWidth <= 640 ? 20 : 45;
+      const viewBars = window.innerWidth <= 640 ? 20 : 28;
       if (total > viewBars) {
         tvChart.timeScale().setVisibleLogicalRange({ from: total - viewBars, to: total + 2 });
       } else {

@@ -1411,6 +1411,15 @@ def create_app(
         app.state.active_timeframe = timeframe
         active_tf_file.parent.mkdir(parents=True, exist_ok=True)
         active_tf_file.write_text(timeframe, encoding="utf-8")
+        if trigger == "manual" and symbol:
+            sym_u = symbol.strip().upper()
+            lk = locked_signals.get((sym_u, timeframe))
+            has_open = any(p.symbol == sym_u for p in store.state.open_positions)
+            if lk is not None and not has_open and lk.adx > 0 and lk.adx < 14.5:
+                locked_signals.pop((sym_u, timeframe), None)
+                lock_bar_ts.pop((sym_u, timeframe), None)
+                _clear_sig_warnings(sym_u, timeframe)
+                _save_locks(locked_signals)
         signals = await run_scan_cycle(timeframe, target_symbol=symbol, force_fresh=fresh)
         verdicts = {s.symbol: build_deeepr_verdict(s, memory) for s in signals}
 

@@ -889,6 +889,17 @@ class PublicNSEFeed:
             elif candles and len(candles) < 53 and ckey in self._last_good_candles and len(self._last_good_candles[ckey]) >= 53:
                 candles = list(self._last_good_candles[ckey])
 
+            if yahoo_symbol == "GC=F" and timeframe == "1m" and candles and len(candles) >= 2:
+                smoothed = [candles[0]]
+                for b in candles[1:]:
+                    prev_c = smoothed[-1].close
+                    if (b.high - b.low) < 0.25 and abs(b.open - prev_c) > 0.12:
+                        o = round(prev_c, 3)
+                        smoothed.append(Candle(ts=b.ts, open=o, high=round(max(b.high, o, b.close), 3), low=round(min(b.low, o, b.close), 3), close=b.close, volume=b.volume))
+                    else:
+                        smoothed.append(b)
+                candles = smoothed
+
             self._last_good_candles[ckey] = candles
             if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
                 spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)
