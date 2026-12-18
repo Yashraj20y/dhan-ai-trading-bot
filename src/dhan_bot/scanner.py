@@ -482,8 +482,8 @@ def analyze_symbol(
     solid_bull_bar = cur_bar.close > cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close >= cur_bar.high - bar_rng * 0.25) and cur_bar.close > prev_bar.close
     solid_bear_bar = cur_bar.close < cur_bar.open and ((bar_body / bar_rng) >= 0.42 or cur_bar.close <= cur_bar.low + bar_rng * 0.25) and cur_bar.close < prev_bar.close
     early_adx_min = 15.0 if is_scalp else 17.5
-    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (67.0 if vol_breakout else 64.0)
-    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (33.0 if vol_breakout else 36.0)
+    early_bull_rsi_max = 79.0 if (fresh_cross_window and vol_breakout) else (74.0 if htf_bias == "BULL" else 67.0)
+    early_bear_rsi_min = 21.0 if (fresh_cross_window and vol_breakout) else (26.0 if htf_bias == "BEAR" else 33.0)
     macro_bull_ok = price > macro_now and fast_now > macro_now * 0.999
     macro_bear_ok = price < macro_now and fast_now < macro_now * 1.001
     early_bull_rsi_min = 42.0 if is_scalp else 45.0
@@ -549,28 +549,30 @@ def analyze_symbol(
         and early_not_overextended
     )
     strong_cont_bull = (
-        adx >= (21.5 if is_scalp else 24.0)
+        adx >= (20.5 if is_scalp else 24.0)
         and macro_bull_ok
         and fast_now > slow_now
         and (cur_bar.close > cur_bar.open or adx >= 26.0)
         and price > fast_now
         and macd_hist > 0
         and 42.0 <= rsi <= (88.0 if adx >= 28.0 else 76.0)
-        and not_overextended
-        and (htf_bias != "BEAR" or adx >= 28.0)
-        and (scalp_vol_ok or adx >= 26.0)
+        and early_not_overextended
+        and (htf_bias != "BEAR" or adx >= 26.0)
+        and scalp_bull_ok
+        and (scalp_vol_ok or adx >= 23.5)
     )
     strong_cont_bear = (
-        adx >= (21.5 if is_scalp else 24.0)
+        adx >= (20.5 if is_scalp else 24.0)
         and macro_bear_ok
         and fast_now < slow_now
         and (cur_bar.close < cur_bar.open or adx >= 26.0)
         and price < fast_now
         and macd_hist < 0
         and (12.0 if adx >= 28.0 else 22.0) <= rsi <= 58.0
-        and not_overextended
-        and (htf_bias != "BULL" or adx >= 28.0)
-        and (scalp_vol_ok or adx >= 26.0)
+        and early_not_overextended
+        and (htf_bias != "BULL" or adx >= 26.0)
+        and scalp_bear_ok
+        and (scalp_vol_ok or adx >= 23.5)
     )
 
     # Market-Structure Price-Action Breakout / VWAP Reclaim (symmetric, independent of slow EMA lag)
@@ -598,7 +600,7 @@ def analyze_symbol(
 
     box_win = candles[-10:]
     box_range = (max(c.high for c in box_win) - min(c.low for c in box_win)) if box_win else 0.0
-    is_sideways_chop = adx < 18.5 and box_range < atr * 1.45 and volume_ratio < 1.35
+    is_sideways_chop = adx < 15.5 and box_range < atr * 1.25 and volume_ratio < 1.35
 
     # Institutional Liquidity-Sweep Reversal (stop-hunt wick rejection aligned with HTF)
     sweep_win = candles[-14:-2] if len(candles) >= 16 else candles[:-2]
