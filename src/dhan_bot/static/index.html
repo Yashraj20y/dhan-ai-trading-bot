@@ -979,6 +979,12 @@ async function loginWithGoogle() {
 async function logoutDashboard() {
   try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
   localStorage.removeItem("dhan_pin");
+  localStorage.removeItem("dhan_user_email");
+  const pinEl = document.getElementById("pinInput");
+  if (pinEl) pinEl.value = "";
+  const errEl = document.getElementById("pinErrorMsg");
+  if (errEl) errEl.textContent = "Logged out. Sign in again to continue.";
+  toggleSidebar(false);
   document.getElementById("pinBox").classList.add("open");
 }
 
