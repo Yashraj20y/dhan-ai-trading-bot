@@ -3329,6 +3329,52 @@ def test_quant_council_freqtrade_protections_and_candle_spike_guard(tmp_path):
         assert toggled["config"]["enabled"] is False
 
 
+def test_auth_login_gmail_oauth_and_auto_scan_defaults(tmp_path):
+    """Verify Password/Email login cookie auth, Gmail OAuth status/guard, and auto-scan defaults."""
+    s_default = Settings(_env_file=None)
+    assert s_default.enable_background_scanner is True
+    assert s_default.on_demand_scan_only is False
+
+    cfg = Settings(
+        data_dir=tmp_path,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        dashboard_pin="SecretPass99",
+        auth_email="trader@gmail.com",
+        enable_background_scanner=False,
+    )
+    feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
+    app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
+    with TestClient(app) as tc:
+        html = tc.get("/").text
+        assert 'id="loginEmail"' in html
+        assert 'id="googleLoginBtn"' in html
+        assert 'id="logoutBtn"' in html
+
+        st = tc.get("/api/auth/status").json()
+        assert st["pin_required"] is True
+        assert st["authenticated"] is False
+
+        # Wrong email or password rejected
+        bad = tc.post("/api/auth/login", json={"email": "other@gmail.com", "password": "SecretPass99"})
+        assert bad.status_code == 401
+
+        # Valid login sets HttpOnly session cookie allowing /api/protections
+        ok = tc.post("/api/auth/login", json={"email": "trader@gmail.com", "password": "SecretPass99"})
+        assert ok.status_code == 200
+        assert ok.json()["authenticated"] is True
+        assert tc.get("/api/protections").status_code == 200
+
+        # Google OAuth reports setup required cleanly when client_id is unset
+        g = tc.get("/api/auth/google/login")
+        assert g.status_code == 400
+
+        # Logout clears session cookie
+        tc.post("/api/auth/logout")
+        assert tc.get("/api/protections").status_code == 401
+
+
+
 
 
 

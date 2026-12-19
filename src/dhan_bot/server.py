@@ -1,18 +1,22 @@
 """FastAPI backend for the Dhan Market Scanner & Chrome Trading Dashboard."""
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
+import secrets
 import socket
 import time
 from contextlib import asynccontextmanager
 from html import escape as html_escape
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlencode
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+import httpx
+from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("dhan_bot.server")
@@ -776,18 +780,115 @@ def create_app(
             if mt5 is not None:
                 mt5.shutdown()
 
+    _session_secret = (cfg.dashboard_pin.strip() or secrets.token_hex(16)).encode("utf-8")
+
+    def _sign_session(email: str) -> str:
+        payload = email.strip() or "dashboard-user"
+        sig = hmac.new(_session_secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        return f"{payload}|{sig}"
+
+    def _verify_session(cookie_val: str | None) -> str | None:
+        if not cookie_val or "|" not in cookie_val:
+            return None
+        payload, sig = cookie_val.rsplit("|", 1)
+        expected_sig = hmac.new(_session_secret, payload.encode("utf-8"), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig, expected_sig):
+            return payload
+        return None
+
     def _require_pin(
         x_dashboard_pin: str | None = Header(default=None),
         pin: str | None = Query(default=None),
+        dhan_session: str | None = Cookie(default=None),
     ) -> None:
         expected = cfg.dashboard_pin.strip()
-        if not expected:
+        if not expected and not cfg.google_client_id.strip():
+            return
+        if _verify_session(dhan_session) is not None:
             return
         provided = (x_dashboard_pin or pin or "").strip()
-        if not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
-            raise HTTPException(status_code=401, detail="Invalid or missing DASHBOARD_PIN.")
+        if expected and hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+            return
+        raise HTTPException(status_code=401, detail="Invalid or missing DASHBOARD_PIN.")
 
     app = FastAPI(title="Dhan Market Scanner & Trading Dashboard", version="0.1.0", lifespan=lifespan)
+
+    @app.get("/api/auth/status")
+    async def auth_status(dhan_session: str | None = Cookie(default=None)) -> dict[str, object]:
+        sess_user = _verify_session(dhan_session)
+        pin_req = bool(cfg.dashboard_pin.strip() or cfg.google_client_id.strip())
+        return {
+            "pin_required": pin_req,
+            "google_oauth_enabled": bool(cfg.google_client_id.strip() and cfg.google_client_secret.strip()),
+            "authenticated": (not pin_req) or (sess_user is not None),
+            "user_email": sess_user,
+        }
+
+    @app.post("/api/auth/login")
+    async def auth_login(request: Request) -> JSONResponse:
+        body = await request.json()
+        email = str(body.get("email") or "").strip()
+        password = str(body.get("password") or "").strip()
+        expected = cfg.dashboard_pin.strip()
+        req_email = cfg.auth_email.strip().lower()
+        if req_email and email.lower() != req_email:
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+        if expected and not hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=401, detail="Invalid email or password.")
+        resp = JSONResponse({"authenticated": True, "user_email": email or "admin"})
+        resp.set_cookie("dhan_session", _sign_session(email or "admin"), httponly=True, samesite="lax", max_age=86400 * 7)
+        return resp
+
+    @app.post("/api/auth/logout")
+    async def auth_logout() -> JSONResponse:
+        resp = JSONResponse({"authenticated": False})
+        resp.delete_cookie("dhan_session")
+        return resp
+
+    @app.get("/api/auth/google/login")
+    async def google_oauth_login(request: Request):
+        cid = cfg.google_client_id.strip()
+        csec = cfg.google_client_secret.strip()
+        if not cid or not csec:
+            raise HTTPException(
+                status_code=400,
+                detail="Google OAuth not configured yet. Add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, and ALLOWED_GOOGLE_EMAILS to .env or Vercel Environment Variables.",
+            )
+        redir = cfg.google_redirect_uri.strip() or str(request.url_for("google_oauth_callback"))
+        params = urlencode({
+            "client_id": cid,
+            "redirect_uri": redir,
+            "response_type": "code",
+            "scope": "openid email profile",
+            "prompt": "select_account",
+        })
+        return RedirectResponse(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+    @app.get("/api/auth/google/callback", name="google_oauth_callback")
+    async def google_oauth_callback(request: Request, code: str = Query(default="")):
+        cid = cfg.google_client_id.strip()
+        csec = cfg.google_client_secret.strip()
+        if not code or not cid or not csec:
+            raise HTTPException(status_code=400, detail="Missing Google OAuth code or client config.")
+        redir = cfg.google_redirect_uri.strip() or str(request.url_for("google_oauth_callback"))
+        async with httpx.AsyncClient(timeout=15.0) as hc:
+            tok_r = await hc.post(
+                "https://oauth2.googleapis.com/token",
+                data={"code": code, "client_id": cid, "client_secret": csec, "redirect_uri": redir, "grant_type": "authorization_code"},
+            )
+            if tok_r.status_code >= 400:
+                raise HTTPException(status_code=401, detail="Google token exchange failed.")
+            access_token = tok_r.json().get("access_token", "")
+            user_r = await hc.get("https://www.googleapis.com/oauth2/v3/userinfo", headers={"Authorization": f"Bearer {access_token}"})
+            if user_r.status_code >= 400:
+                raise HTTPException(status_code=401, detail="Failed to fetch Google user profile.")
+            email = str(user_r.json().get("email") or "").strip().lower()
+        allowed = [e.strip().lower() for e in cfg.allowed_google_emails.split(",") if e.strip()]
+        if allowed and email not in allowed:
+            raise HTTPException(status_code=403, detail=f"Gmail '{email}' is not in ALLOWED_GOOGLE_EMAILS.")
+        resp = RedirectResponse("/")
+        resp.set_cookie("dhan_session", _sign_session(email), httponly=True, samesite="lax", max_age=86400 * 7)
+        return resp
 
     @app.middleware("http")
     async def _no_store_api(request: Request, call_next):

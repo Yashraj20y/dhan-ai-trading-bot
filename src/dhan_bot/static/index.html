@@ -285,6 +285,7 @@
         <button id="themeDarkBtn" class="theme-opt active" onclick="applyTheme('dark')">&#127769; Dark</button>
         <button id="themeLightBtn" class="theme-opt" onclick="applyTheme('light')">&#9728;&#65039; Light</button>
       </div>
+      <button id="logoutBtn" class="side-btn" style="margin-top:8px;color:var(--red);" onclick="logoutDashboard()">&#128274; Logout</button>
     </div>
   </aside>
 <div class="wrap">
@@ -325,19 +326,24 @@
       <button id="memoryMenuBtn" class="btn-ghost" onclick="toggleMemoryBox()" title="Bot Self-Learning Memory & SL Guards">&#8942; Memory &amp; Guards</button>
       <button id="themeToggleBtn" class="btn-ghost" onclick="toggleTheme()" title="Switch Dark / Light Theme">&#9728;&#65039; Theme</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
-      <label class="muted" title="Off by default: signals fire only when you command Scan Market"><input type="checkbox" id="autoRefresh" /> Auto Poll</label>
+      <label class="muted" title="Automatically scans market every 15s"><input type="checkbox" id="autoRefresh" checked /> Auto Poll</label>
     </div>
   </div>
 
   <div id="pinBox">
     <div class="pin-card">
       <div class="panel-head">
-        <h2>&#128274; Dashboard PIN Required</h2>
+        <h2>&#128274; Sign In to Quant Pilot</h2>
       </div>
-      <p class="muted" style="margin:6px 0 12px;">Enter your Dashboard Password to unlock scanner and trading controls.</p>
-      <div class="controls" style="flex-direction:column;align-items:stretch;">
-        <input id="pinInput" type="password" placeholder="Enter Dashboard Password" onkeydown="if(event.key==='Enter')savePinAndRetry()" />
-        <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
+      <p class="muted" style="margin:6px 0 12px;">Login with your Email &amp; Password or continue with Gmail.</p>
+      <div class="controls" style="flex-direction:column;align-items:stretch;gap:8px;">
+        <input id="loginEmail" type="email" placeholder="Email (e.g. yourname@gmail.com)" autocomplete="email" />
+        <input id="pinInput" type="password" placeholder="Enter Password" onkeydown="if(event.key==='Enter')savePinAndRetry()" autocomplete="current-password" />
+        <button class="btn-primary" onclick="savePinAndRetry()">Sign In</button>
+        <div style="text-align:center;font-size:11px;" class="muted">&mdash; OR &mdash;</div>
+        <button id="googleLoginBtn" type="button" class="btn-ghost" onclick="loginWithGoogle()" style="display:flex;align-items:center;justify-content:center;gap:8px;">
+          <span style="font-weight:800;color:#4285F4;">G</span> Continue with Gmail (Google)
+        </button>
       </div>
       <div id="pinErrorMsg" class="neg" style="font-size:12px;margin-top:8px;"></div>
     </div>
@@ -923,12 +929,65 @@ async function apiFetch(url, opts = {}) {
   return res;
 }
 
-function savePinAndRetry() {
-  const val = document.getElementById("pinInput").value.trim();
-  if (!val) return;
-  localStorage.setItem("dhan_pin", val);
-  initDashboardStandby();
+async function savePinAndRetry() {
+  const email = (document.getElementById("loginEmail")?.value || "").trim();
+  const val = (document.getElementById("pinInput")?.value || "").trim();
+  const errEl = document.getElementById("pinErrorMsg");
+  if (!val) {
+    if (errEl) errEl.textContent = "Please enter your password.";
+    return;
+  }
+  try {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email, password: val }),
+    });
+    if (!res.ok) {
+      const b = await res.json().catch(() => ({}));
+      if (errEl) errEl.textContent = b.detail || "Invalid email or password.";
+      return;
+    }
+    localStorage.setItem("dhan_pin", val);
+    if (email) localStorage.setItem("dhan_user_email", email);
+    document.getElementById("pinBox").classList.remove("open");
+    if (errEl) errEl.textContent = "";
+    initDashboardStandby();
+  } catch (e) {
+    localStorage.setItem("dhan_pin", val);
+    initDashboardStandby();
+  }
 }
+
+async function loginWithGoogle() {
+  const errEl = document.getElementById("pinErrorMsg");
+  try {
+    const res = await fetch("/api/auth/status");
+    const st = await res.json();
+    if (!st.google_oauth_enabled) {
+      if (errEl) {
+        errEl.textContent = "Gmail OAuth setup required: add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET & ALLOWED_GOOGLE_EMAILS in .env / Vercel, or sign in with Password above.";
+      }
+      return;
+    }
+    window.location.href = "/api/auth/google/login";
+  } catch (e) {
+    if (errEl) errEl.textContent = "Unable to check Google OAuth status.";
+  }
+}
+
+async function logoutDashboard() {
+  try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
+  localStorage.removeItem("dhan_pin");
+  document.getElementById("pinBox").classList.add("open");
+}
+
+setInterval(() => {
+  const autoEl = document.getElementById("autoRefresh");
+  if (autoEl && autoEl.checked && !isScanning && !document.getElementById("pinBox").classList.contains("open")) {
+    scanMarket(false, true);
+  }
+}, 15000);
 
 async function resetSignalLocks() {
   const sym = selectedSymbol || "";

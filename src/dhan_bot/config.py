@@ -25,10 +25,15 @@ class Settings(BaseSettings):
     server_host: str = "0.0.0.0"
     server_port: int = Field(default=8080, ge=1, le=65535)
     dashboard_pin: str = ""
+    auth_email: str = ""
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = ""
+    allowed_google_emails: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
-    enable_background_scanner: bool = False
-    on_demand_scan_only: bool = True
+    enable_background_scanner: bool = True
+    on_demand_scan_only: bool = False
     background_scan_sec: int = Field(default=20, ge=10)
     scan_timeframe: Literal["1m", "5m", "15m", "1h"] = "1m"
     default_qty: int = Field(default=1, ge=1)
