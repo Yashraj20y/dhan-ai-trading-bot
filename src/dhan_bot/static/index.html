@@ -10,11 +10,11 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #05060f;
-      --card: rgba(13, 17, 36, 0.78);
-      --card-2: rgba(19, 25, 52, 0.88);
-      --border: rgba(255, 255, 255, 0.09);
-      --text: #e6e9f5;
+      --bg: #070b14;
+      --card: rgba(15, 22, 41, 0.90);
+      --card-2: rgba(21, 30, 56, 0.94);
+      --border: rgba(148, 163, 184, 0.16);
+      --text: #e6ecf8;
       --muted: #94a3b8;
       --green: #10b981;
       --green-bg: rgba(16, 185, 129, 0.14);
@@ -22,8 +22,32 @@
       --red-bg: rgba(244, 63, 94, 0.15);
       --amber: #f59e0b;
       --amber-bg: rgba(245, 158, 11, 0.15);
-      --blue: #8b5cf6;
+      --blue: #3b82f6;
       --cyan: #22d3ee;
+      --sidebar-bg: rgba(10, 15, 30, 0.96);
+      --row-alt: rgba(255, 255, 255, 0.02);
+      --row-hover: rgba(56, 189, 248, 0.09);
+      --chart-bg: #070b17;
+    }
+    [data-theme="light"] {
+      --bg: #f1f5f9;
+      --card: #ffffff;
+      --card-2: #f8fafc;
+      --border: rgba(15, 23, 42, 0.12);
+      --text: #0f172a;
+      --muted: #475569;
+      --green: #059669;
+      --green-bg: rgba(5, 150, 105, 0.12);
+      --red: #dc2626;
+      --red-bg: rgba(220, 38, 38, 0.12);
+      --amber: #d97706;
+      --amber-bg: rgba(217, 119, 6, 0.12);
+      --blue: #2563eb;
+      --cyan: #0284c7;
+      --sidebar-bg: #ffffff;
+      --row-alt: rgba(15, 23, 42, 0.025);
+      --row-hover: rgba(37, 99, 235, 0.07);
+      --chart-bg: #ffffff;
     }
     * { box-sizing: border-box; }
     html, body {
@@ -31,14 +55,43 @@
       max-width: 100%;
       overflow-x: hidden;
       font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
-      background:
-        radial-gradient(1200px 800px at 15% -10%, rgba(139, 92, 246, 0.14), transparent 60%),
-        radial-gradient(900px 700px at 110% 10%, rgba(34, 211, 238, 0.10), transparent 55%),
-        var(--bg);
+      background: var(--bg);
       color: var(--text);
       line-height: 1.45;
+      transition: background 0.2s ease, color 0.2s ease;
     }
-    .wrap { width: 100%; max-width: min(1360px, 100vw); margin: 0 auto; padding: 20px; overflow-x: hidden; }
+    .app-shell { display: flex; min-height: 100vh; width: 100%; max-width: 100vw; }
+    .sidebar {
+      width: 244px; flex-shrink: 0; background: var(--sidebar-bg);
+      border-right: 1px solid var(--border); padding: 16px 12px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      position: sticky; top: 0; height: 100vh; z-index: 60;
+      transition: transform 0.2s ease, background 0.2s ease;
+    }
+    .side-nav { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+    .side-btn {
+      width: 100%; text-align: left; display: flex; align-items: center; gap: 9px;
+      padding: 10px 12px; border-radius: 10px; border: 1px solid transparent;
+      background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
+    }
+    .side-btn:hover { background: var(--row-hover); color: var(--text); transform: none; box-shadow: none; }
+    .side-btn.active {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.18), rgba(34, 211, 238, 0.14));
+      border-color: rgba(34, 211, 238, 0.4); color: var(--text);
+    }
+    [data-theme="light"] .side-btn.active {
+      background: rgba(37, 99, 235, 0.10); border-color: rgba(37, 99, 235, 0.35); color: #1d4ed8;
+    }
+    .theme-switch {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px;
+      background: var(--card-2); border: 1px solid var(--border); border-radius: 10px;
+    }
+    .theme-opt { padding: 6px 8px; font-size: 12px; border: none; border-radius: 7px; background: transparent; color: var(--muted); }
+    .theme-opt.active { background: var(--blue); color: #fff; }
+    .wrap { flex: 1; min-width: 0; max-width: 100%; margin: 0 auto; padding: 16px 20px; overflow-x: hidden; }
+    .mobile-nav-btn { display: none; }
+    .sidebar-backdrop { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 55; }
+    .sidebar-backdrop.open { display: block; }
     .topbar {
       width: 100%; min-width: 0;
       display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
@@ -61,34 +114,20 @@
     @keyframes qpShimmer { 0% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } 100% { background-position: 0% 50%; } }
     @keyframes qpFadeUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
     .topbar {
-      background: linear-gradient(135deg, rgba(14, 18, 38, 0.92), rgba(20, 14, 46, 0.90)) !important;
-      backdrop-filter: blur(18px);
-      border: 1px solid rgba(34, 211, 238, 0.25) !important;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 40px rgba(0, 0, 0, 0.55) !important;
+      background: var(--card) !important;
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border) !important;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18) !important;
     }
+    [data-theme="light"] .topbar { box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06) !important; }
     .brand h1 {
-      background: linear-gradient(92deg, #22d3ee 0%, #8b5cf6 55%, #f472b6 100%) !important;
+      background: linear-gradient(92deg, var(--cyan) 0%, var(--blue) 60%, #ec4899 100%) !important;
       background-size: 200% auto !important;
       animation: qpShimmer 6s ease infinite;
       -webkit-background-clip: text !important;
       -webkit-text-fill-color: transparent !important;
     }
-    .qp-dock {
-      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center;
-      margin: 0 auto 16px; padding: 8px 12px; width: fit-content; max-width: 100%;
-      border-radius: 18px; border: 1px solid rgba(255,255,255,0.09);
-      background: rgba(10, 14, 30, 0.84); backdrop-filter: blur(16px);
-      box-shadow: 0 12px 32px rgba(0,0,0,0.45);
-    }
-    .qp-dock-btn {
-      display: inline-flex; align-items: center; gap: 6px; padding: 7px 13px;
-      border-radius: 12px; border: 1px solid rgba(255,255,255,0.08);
-      background: rgba(255,255,255,0.04); color: var(--muted); font-size: 12px; font-weight: 600;
-    }
-    .qp-dock-btn.active {
-      border-color: rgba(34, 211, 238, 0.6); background: rgba(34, 211, 238, 0.14);
-      color: #fff; box-shadow: 0 0 18px rgba(34, 211, 238, 0.22);
-    }
+    .qp-dock { display: none; }
     .qp-beam { stroke-dasharray: 6 5; animation: qpBeamFlow 1.2s linear infinite; }
     @keyframes qpBeamFlow { to { stroke-dashoffset: -22; } }
     .live-dot {
@@ -154,9 +193,11 @@
       margin-bottom: 12px; max-width: 100%; min-width: 0;
     }
     .panel-head h2 { margin: 0; font-size: 16px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 10px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--muted); font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; background: var(--card-2); position: sticky; top: 0; }
+    tbody tr:nth-child(even) { background: var(--row-alt); }
+    tbody tr:hover { background: var(--row-hover); }
     .badge {
       display: inline-block; padding: 3px 9px; border-radius: 999px; font-weight: 700; font-size: 11px;
     }
@@ -188,12 +229,24 @@
     .chart-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-bottom: 8px; width: 100%; max-width: 100%; min-width: 0; }
     .chart-btns { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; max-width: 100%; }
     .chart-btns button { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
-    .chart-box { position: relative; width: 100%; max-width: 100%; min-width: 0; height: 370px; background: #070b17; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
-    .conf-bar { width: 100%; height: 6px; background: #0b1020; border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
+    .chart-box { position: relative; width: 100%; max-width: 100%; min-width: 0; height: 370px; background: var(--chart-bg); border-radius: 10px; border: 1px solid var(--border); overflow: hidden; touch-action: pan-y; }
+    .conf-bar { width: 100%; height: 6px; background: var(--card-2); border-radius: 999px; overflow: hidden; margin: 6px 0 10px; border: 1px solid var(--border); }
     .conf-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
     tr.clickable { cursor: pointer; }
-    tr.clickable:hover { background: rgba(76,141,255,0.08); }
-    @media (max-width: 920px) { .ai-grid { grid-template-columns: minmax(0, 1fr); } }
+    tr.clickable:hover { background: var(--row-hover); }
+    [data-theme="light"] .kpi { background: #ffffff; box-shadow: 0 4px 14px rgba(15, 23, 42, 0.06); }
+    [data-theme="light"] .panel { background: #ffffff; box-shadow: 0 4px 18px rgba(15, 23, 42, 0.06); }
+    [data-theme="light"] .ai-stat { background: #f8fafc; }
+    [data-theme="light"] .btn-ghost { background: #f1f5f9; color: #0f172a; }
+    [data-theme="light"] #qpConstellationSvg { background: #f8fafc !important; }
+    [data-theme="light"] #qpConstellationSvg text { fill: #0f172a; }
+    [data-theme="light"] #qpConstellationSvg circle { fill: #ffffff; }
+    @media (max-width: 960px) {
+      .sidebar { position: fixed; left: 0; top: 0; transform: translateX(-100%); box-shadow: 8px 0 30px rgba(0,0,0,0.45); }
+      .sidebar.open { transform: translateX(0); }
+      .mobile-nav-btn { display: inline-flex; align-items: center; gap: 6px; }
+      .ai-grid { grid-template-columns: minmax(0, 1fr); }
+    }
     @media (max-width: 640px) {
       .wrap { padding: 10px; }
       .topbar, .panel, .dhan-box { padding: 12px; }
@@ -206,12 +259,39 @@
   </style>
 </head>
 <body>
+<div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
+<div class="app-shell">
+  <aside class="sidebar" id="appSidebar">
+    <div>
+      <div class="brand">
+        <h1 style="font-size:17px;margin:0;"><span class="live-dot"></span>QUANT PILOT</h1>
+        <small style="display:block;margin-top:2px;">Dhan AI Trading Desk</small>
+        <span id="qpSessionBadge" class="badge" style="margin-top:8px;border:1px solid rgba(34,211,238,0.35);background:rgba(34,211,238,0.1);color:var(--cyan);">SESSION</span>
+      </div>
+      <nav class="side-nav" id="sideNav">
+        <button class="side-btn active" onclick="setQpView('all', this)">&#10022; Full Desk</button>
+        <button class="side-btn" onclick="setQpView('chart', this)">&#128200; Live Chart &amp; AI</button>
+        <button class="side-btn" onclick="setQpView('constellation', this)">&#9733; 7-Agent Council</button>
+        <button class="side-btn" onclick="setQpView('signals', this)">&#9889; Signal Table</button>
+        <button class="side-btn" onclick="setQpView('backtest', this)">&#129514; Copilot &amp; Backtest</button>
+        <button class="side-btn" onclick="setQpView('journal', this)">&#128211; Positions &amp; Journal</button>
+        <button class="side-btn" onclick="toggleMemoryBox();toggleSidebar(false);">&#8942; Memory &amp; Guards</button>
+      </nav>
+    </div>
+    <div>
+      <div class="muted" style="font-size:11px;margin-bottom:6px;text-transform:uppercase;letter-spacing:0.5px;">Appearance</div>
+      <div class="theme-switch">
+        <button id="themeDarkBtn" class="theme-opt active" onclick="applyTheme('dark')">&#127769; Dark</button>
+        <button id="themeLightBtn" class="theme-opt" onclick="applyTheme('light')">&#9728;&#65039; Light</button>
+      </div>
+    </div>
+  </aside>
 <div class="wrap">
   <div class="topbar">
     <div class="brand">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <button class="btn-ghost mobile-nav-btn" onclick="toggleSidebar()" title="Menu">&#9776; Menu</button>
         <h1><span class="live-dot"></span>QUANT PILOT &times; DHAN AI</h1>
-        <span id="qpSessionBadge" class="badge" style="border:1px solid rgba(34,211,238,0.35);background:rgba(34,211,238,0.1);color:#67e8f9;">SESSION</span>
       </div>
       <small id="connStatus">On-Demand Mode Ready (Press Scan Market)...</small>
     </div>
@@ -242,6 +322,7 @@
       <button class="btn-ghost" onclick="toggleTgBox()">Telegram Alerts</button>
       <button class="btn-ghost" onclick="toggleDhanBox()">Dhan API Settings</button>
       <button id="memoryMenuBtn" class="btn-ghost" onclick="toggleMemoryBox()" title="Bot Self-Learning Memory & SL Guards">&#8942; Memory &amp; Guards</button>
+      <button id="themeToggleBtn" class="btn-ghost" onclick="toggleTheme()" title="Switch Dark / Light Theme">&#9728;&#65039; Theme</button>
       <label class="muted">Qty <input id="tradeQty" type="number" min="1" value="1" style="width:68px;padding:6px 8px;" /></label>
       <label class="muted" title="Off by default: signals fire only when you command Scan Market"><input type="checkbox" id="autoRefresh" /> Auto Poll</label>
     </div>
@@ -568,6 +649,7 @@
     </table>
     </div>
   </div>
+</div>
 </div>
 
 <div id="toast" class="toast"></div>
@@ -2037,9 +2119,49 @@ async function loadMemory() {
   } catch (_) {}
 }
 
+function toggleSidebar(force) {
+  const sb = document.getElementById("appSidebar");
+  const bd = document.getElementById("sidebarBackdrop");
+  if (!sb || !bd) return;
+  const open = typeof force === "boolean" ? force : !sb.classList.contains("open");
+  sb.classList.toggle("open", open);
+  bd.classList.toggle("open", open);
+}
+
+function applyTheme(theme) {
+  const t = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", t);
+  localStorage.setItem("dhan_theme", t);
+  const dk = document.getElementById("themeDarkBtn");
+  const lt = document.getElementById("themeLightBtn");
+  const tb = document.getElementById("themeToggleBtn");
+  if (dk) dk.classList.toggle("active", t === "dark");
+  if (lt) lt.classList.toggle("active", t === "light");
+  if (tb) tb.innerHTML = t === "light" ? "&#127769; Dark" : "&#9728;&#65039; Light";
+  if (tvChart) {
+    const isL = t === "light";
+    tvChart.applyOptions({
+      layout: { background: { color: isL ? "#ffffff" : "#070b17" }, textColor: isL ? "#334155" : "#93a3c8" },
+      grid: {
+        vertLines: { color: isL ? "rgba(15,23,42,0.07)" : "rgba(39,52,90,0.35)" },
+        horzLines: { color: isL ? "rgba(15,23,42,0.07)" : "rgba(39,52,90,0.35)" },
+      },
+      rightPriceScale: { borderColor: isL ? "#cbd5e1" : "#27345a" },
+      timeScale: { borderColor: isL ? "#cbd5e1" : "#27345a" },
+    });
+  }
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") || "dark";
+  applyTheme(cur === "dark" ? "light" : "dark");
+}
+applyTheme(localStorage.getItem("dhan_theme") || "dark");
+
 function setQpView(view, btn) {
-  document.querySelectorAll(".qp-dock-btn").forEach(b => b.classList.remove("active"));
+  document.querySelectorAll(".side-btn, .qp-dock-btn").forEach(b => b.classList.remove("active"));
   if (btn) btn.classList.add("active");
+  toggleSidebar(false);
   const map = {
     chart: "deepAiPanel",
     constellation: "quantCouncilPanel",
