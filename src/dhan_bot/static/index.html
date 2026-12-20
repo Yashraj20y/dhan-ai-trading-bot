@@ -916,6 +916,10 @@ async function apiFetch(url, opts = {}) {
   const reqUrl = method === "GET"
     ? `${url}${url.includes("?") ? "&" : "?"}_ts=${Date.now()}`
     : url;
+  if (localStorage.getItem("dhan_logged_out") === "1") {
+    document.getElementById("pinBox").classList.add("open");
+    throw new Error("Signed out. Please sign in to continue.");
+  }
   const res = await fetch(reqUrl, Object.assign({ cache: "no-store" }, opts, { headers }));
   if (res.status === 401) {
     document.getElementById("pinBox").classList.add("open");
@@ -923,7 +927,9 @@ async function apiFetch(url, opts = {}) {
     if (errEl && savedPin) errEl.textContent = "Incorrect password. Please try again.";
     throw new Error("Dashboard PIN required. Enter password to unlock.");
   }
-  document.getElementById("pinBox").classList.remove("open");
+  if (localStorage.getItem("dhan_logged_out") !== "1") {
+    document.getElementById("pinBox").classList.remove("open");
+  }
   const errEl = document.getElementById("pinErrorMsg");
   if (errEl) errEl.textContent = "";
   return res;
@@ -948,12 +954,14 @@ async function savePinAndRetry() {
       if (errEl) errEl.textContent = b.detail || "Invalid email or password.";
       return;
     }
+    localStorage.removeItem("dhan_logged_out");
     localStorage.setItem("dhan_pin", val);
     if (email) localStorage.setItem("dhan_user_email", email);
     document.getElementById("pinBox").classList.remove("open");
     if (errEl) errEl.textContent = "";
     initDashboardStandby();
   } catch (e) {
+    localStorage.removeItem("dhan_logged_out");
     localStorage.setItem("dhan_pin", val);
     initDashboardStandby();
   }
@@ -977,9 +985,15 @@ async function loginWithGoogle() {
 }
 
 async function logoutDashboard() {
-  try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
+  localStorage.setItem("dhan_logged_out", "1");
   localStorage.removeItem("dhan_pin");
   localStorage.removeItem("dhan_user_email");
+  try { stopLiveChartStream(); } catch (_) {}
+  if (continuousTrackTimer) {
+    clearInterval(continuousTrackTimer);
+    continuousTrackTimer = null;
+  }
+  try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
   const pinEl = document.getElementById("pinInput");
   if (pinEl) pinEl.value = "";
   const errEl = document.getElementById("pinErrorMsg");
@@ -2494,6 +2508,10 @@ async function loadStandbyWatchlist() {
 }
 
 async function initDashboardStandby() {
+  if (localStorage.getItem("dhan_logged_out") === "1") {
+    document.getElementById("pinBox").classList.add("open");
+    return;
+  }
   try {
     const hRes = await apiFetch("/health");
     if (hRes.ok) renderStatus(await hRes.json());
