@@ -780,7 +780,10 @@ def create_app(
             if mt5 is not None:
                 mt5.shutdown()
 
-    _session_secret = (cfg.dashboard_pin.strip() or secrets.token_hex(16)).encode("utf-8")
+    def _effective_pin() -> str:
+        return (cfg.dashboard_pin or cfg.qp_access_key).strip()
+
+    _session_secret = (_effective_pin() or secrets.token_hex(16)).encode("utf-8")
 
     def _sign_session(email: str) -> str:
         payload = email.strip() or "dashboard-user"
@@ -801,7 +804,7 @@ def create_app(
         pin: str | None = Query(default=None),
         dhan_session: str | None = Cookie(default=None),
     ) -> None:
-        expected = cfg.dashboard_pin.strip()
+        expected = _effective_pin()
         if not expected and not cfg.google_client_id.strip():
             return
         if _verify_session(dhan_session) is not None:
@@ -816,7 +819,7 @@ def create_app(
     @app.get("/api/auth/status")
     async def auth_status(dhan_session: str | None = Cookie(default=None)) -> dict[str, object]:
         sess_user = _verify_session(dhan_session)
-        pin_req = bool(cfg.dashboard_pin.strip() or cfg.google_client_id.strip())
+        pin_req = bool(_effective_pin() or cfg.google_client_id.strip())
         return {
             "pin_required": pin_req,
             "google_oauth_enabled": bool(cfg.google_client_id.strip() and cfg.google_client_secret.strip()),
@@ -829,7 +832,7 @@ def create_app(
         body = await request.json()
         email = str(body.get("email") or "").strip()
         password = str(body.get("password") or "").strip()
-        expected = cfg.dashboard_pin.strip()
+        expected = _effective_pin()
         req_email = cfg.auth_email.strip().lower()
         if req_email and email.lower() != req_email:
             raise HTTPException(status_code=401, detail="Invalid email or password.")

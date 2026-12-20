@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     server_host: str = "0.0.0.0"
     server_port: int = Field(default=8080, ge=1, le=65535)
     dashboard_pin: str = ""
+    qp_access_key: str = ""
     auth_email: str = ""
     google_client_id: str = ""
     google_client_secret: str = ""
