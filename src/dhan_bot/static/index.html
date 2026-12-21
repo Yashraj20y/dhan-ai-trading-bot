@@ -1856,6 +1856,7 @@ function renderDeepAI() {
     if (!isSameChart) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
+      window._lastChartSigAction = s.action;
       tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.14, bottom: 0.14 } });
       tvChart.applyOptions({
         timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 2, barSpacing: window.innerWidth <= 640 ? 13 : 12, minBarSpacing: 5 },
@@ -1867,10 +1868,18 @@ function renderDeepAI() {
       } else {
         tvChart.timeScale().fitContent();
       }
-    } else if (lastSeriesTime > lastRenderedMaxTs) {
-      lastRenderedMaxTs = lastSeriesTime;
-      if (prevScrollPos <= 3) {
+    } else {
+      const newActiveSignal = (s.action === "BUY" || s.action === "SELL") && s.action !== window._lastChartSigAction;
+      window._lastChartSigAction = s.action;
+      if (newActiveSignal) {
+        lastRenderedMaxTs = Math.max(lastRenderedMaxTs, lastSeriesTime);
+        tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.14, bottom: 0.14 } });
         tvChart.timeScale().scrollToRealTime();
+      } else if (lastSeriesTime > lastRenderedMaxTs) {
+        lastRenderedMaxTs = lastSeriesTime;
+        if (prevScrollPos <= 3) {
+          tvChart.timeScale().scrollToRealTime();
+        }
       }
     }
     startLiveChartStream(s, prec);
