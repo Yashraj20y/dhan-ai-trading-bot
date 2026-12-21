@@ -1170,18 +1170,26 @@ async function scanMarket(manual = false, scanAll = false) {
       if (!continuousTrackTimer) {
         continuousTrackTarget = null;
         continuousTrackTimer = setInterval(() => {
-          if (!isScanning && latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
+          if (isScanning) return;
+          const autoEl = document.getElementById("autoRefresh");
+          const isContinuous = Boolean(autoEl && autoEl.checked);
+          if (isContinuous && latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
             scanMarket(false, true);
+          } else if (!isContinuous && selectedSymbol && latestSignals.some(x => x.symbol === selectedSymbol && (x.action === "BUY" || x.action === "SELL"))) {
+            scanMarket(false, false);
           } else if (!latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
             clearInterval(continuousTrackTimer);
             continuousTrackTimer = null;
             continuousTrackTarget = null;
             notify("Signal cycle completed (SL/Target hit) — Standby.");
           }
-        }, 12000);
+        }, 8000);
       }
       const cs = document.getElementById("connStatus");
-      if (cs) cs.textContent = "Continuous Scan Active (Monitoring until SL / Target)...";
+      const autoEl2 = document.getElementById("autoRefresh");
+      if (cs) cs.textContent = (autoEl2 && autoEl2.checked)
+        ? "Continuous Scan Active (All Pairs)..."
+        : `Manual Mode Active (Tracking ${selectedSymbol || "Selected Pair"})...`;
     } else if (continuousTrackTimer) {
       clearInterval(continuousTrackTimer);
       continuousTrackTimer = null;
@@ -2267,8 +2275,12 @@ function restartAutoTimer() {
     tableLiveTimer = null;
   }
   if (document.getElementById("autoRefresh").checked) {
-    const ms = tfEl.value === "1m" ? 4000 : (tfEl.value === "5m" ? 7000 : 10000);
-    timerId = setInterval(() => scanMarket(false, true), ms);
+    const ms = tfEl.value === "1m" ? 3500 : (tfEl.value === "5m" ? 6000 : 10000);
+    timerId = setInterval(() => {
+      if (!isScanning && Date.now() >= resetPauseUntil) {
+        scanMarket(false, !selectedSymbol);
+      }
+    }, ms);
     tableLiveTimer = setInterval(refreshLiveTablePrices, 2000);
   }
 }
