@@ -390,7 +390,12 @@ def apply_custom_strategy_signal(
             return base_sig
 
     micro_buf = 10 ** -prec
-    if bull_ok and base_sig.qptp_dir != -1:
+    last_m_dir = (
+        1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH BUY")
+        else (-1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH SELL") else 0)
+    )
+    yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
+    if bull_ok and yash_eff_dir != -1:
         entry = round(price - micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
@@ -405,7 +410,7 @@ def apply_custom_strategy_signal(
                 "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
             }
         )
-    if bear_ok and base_sig.qptp_dir != 1:
+    if bear_ok and yash_eff_dir != 1:
         entry = round(price + micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
