@@ -110,7 +110,7 @@ def compute_quant_pulse(
         # Sideways / weak micro-move chop guard: require strong Kaufman ER & healthy volatility
         avg_atr_20 = sum(atr[max(start, i - 19) : i + 1]) / max(1, i - max(start, i - 19) + 1)
         vol_pulse = cur_atr / max(avg_atr_20, 1e-9)
-        is_chop = er < 0.28 or vol_pulse < 0.80
+        is_chop = er < 0.28 or vol_pulse < 0.65 or (vol_pulse < 0.80 and abs(c3) < cur_atr * 0.80)
 
         if prev_dir == 1:
             p_val = max(prev_pulse, lower_band)
