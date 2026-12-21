@@ -1528,8 +1528,9 @@ function startLiveChartStream(sig, precision) {
     if (isLive24x7(cur.symbol) && lastSeriesTime > 0 && curBucket > lastSeriesTime && rolloverTriggeredBucket !== curBucket) {
       rolloverTriggeredBucket = curBucket;
       pollLiveCandle(true);
-      const autoEl = document.getElementById("autoRefresh");
-      if (autoEl && autoEl.checked) setTimeout(() => scanMarket(false), 800);
+      setTimeout(() => {
+        if (!isScanning && selectedSymbol === cur.symbol) scanMarket(false, false);
+      }, 600);
     }
     const rem = Math.max(0, stepSec - (nowSec % stepSec));
     const mm = String(Math.floor(rem / 60)).padStart(2, "0");
@@ -1830,12 +1831,12 @@ function renderDeepAI() {
     if (typeof tvCandleSeries.setMarkers === "function") {
       const seenMarkerTs = new Set();
       const rawMarkers = (s.chart_markers || [])
-        .filter(m => Number(m.time) >= minTs)
-        .sort((a, b) => Number(a.time) - Number(b.time))
+        .map(m => Object.assign({}, m, { time: Math.floor(Number(m.time) / stepSec) * stepSec }))
+        .filter(m => m.time >= minTs)
+        .sort((a, b) => a.time - b.time)
         .filter(m => {
-          const t = Number(m.time);
-          if (seenMarkerTs.has(t)) return false;
-          seenMarkerTs.add(t);
+          if (seenMarkerTs.has(m.time)) return false;
+          seenMarkerTs.add(m.time);
           return true;
         });
       tvCandleSeries.setMarkers(rawMarkers);
