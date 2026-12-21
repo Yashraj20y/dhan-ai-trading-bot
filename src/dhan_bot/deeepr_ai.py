@@ -350,8 +350,8 @@ def apply_custom_strategy_signal(
     tp_mult = max(1.0, float(tp_m.group(1))) if tp_m else 2.5
     use_macd = "macd" in low
     use_vwap = "vwap" in low or "market" in low
-    allow_buy = "only sell" not in low and ("buy" in low or "sell" not in low)
-    allow_sell = "only buy" not in low and ("sell" in low or "buy" not in low)
+    allow_buy = "only sell" not in low and "sell only" not in low
+    allow_sell = "only buy" not in low and "buy only" not in low
 
     closes = [c.close for c in candles]
     ema_f = compute_ema(closes, ema_fast_p)[-1]
@@ -393,8 +393,8 @@ def apply_custom_strategy_signal(
                 "confidence": 82,
                 "entry_price": entry,
                 "stop_loss": round(entry - risk, prec),
-                "target_1": round(entry + risk * 1.0, prec),
-                "target_2": round(entry + risk * (tp_mult * 0.8), prec),
+                "target_1": round(entry + risk * 0.55, prec),
+                "target_2": round(entry + risk * 1.10, prec),
                 "target_3": round(entry + risk * tp_mult, prec),
                 "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
             }
@@ -408,12 +408,15 @@ def apply_custom_strategy_signal(
                 "confidence": 82,
                 "entry_price": entry,
                 "stop_loss": round(entry + risk, prec),
-                "target_1": round(entry - risk * 1.0, prec),
-                "target_2": round(entry - risk * (tp_mult * 0.8), prec),
+                "target_1": round(entry - risk * 0.55, prec),
+                "target_2": round(entry - risk * 1.10, prec),
                 "target_3": round(entry - risk * tp_mult, prec),
                 "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
             }
         )
+    if base_sig.action in ("BUY", "SELL"):
+        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
+            return base_sig
     return base_sig.model_copy(
         update={
             "action": "WAIT",
