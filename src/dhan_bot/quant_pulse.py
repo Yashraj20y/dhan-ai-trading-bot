@@ -1,4 +1,4 @@
-"""Proprietary Quant Pilot Trend Pulse (QPTP) indicator engine.
+"""Proprietary Yash Trend Pulse (YTP) indicator engine.
 
 Designed specifically for:
 1. Filtering out sideways / choppy ranges via Efficiency Ratio + Volatility Pulse.
@@ -34,7 +34,7 @@ def compute_quant_pulse(
     er_period: int = 10,
     atr_period: int = 14,
 ) -> QuantPulseResult:
-    """Compute proprietary Quant Pilot Trend Pulse (QPTP) series and current pinpoint signal."""
+    """Compute proprietary Yash Trend Pulse (YTP) series and current pinpoint signal."""
     n = len(candles)
     if n < max(er_period + 5, atr_period + 5):
         last = candles[-1] if candles else Candle(ts=0, open=0.0, high=0.0, low=0.0, close=0.0, volume=0.0)
@@ -44,7 +44,7 @@ def compute_quant_pulse(
             pulse_line=round(last.close, prec),
             efficiency_ratio=0.0,
             confidence_boost=0,
-            reason="Insufficient bars for QPTP",
+            reason="Insufficient bars for YASH Pulse",
             chart_pulse=[],
             chart_markers=[],
         )
@@ -152,7 +152,7 @@ def compute_quant_pulse(
                             "position": "belowBar",
                             "color": "#16c784",
                             "shape": "arrowUp",
-                            "text": "QPTP BUY",
+                            "text": "YASH BUY",
                         }
                     )
             elif new_dir == -1 and er >= 0.27 and ((prev_dir != -1 and bear_close) or (prev_dir == -1 and near_pulse and bear_close)):
@@ -164,7 +164,7 @@ def compute_quant_pulse(
                             "position": "aboveBar",
                             "color": "#ea3943",
                             "shape": "arrowDown",
-                            "text": "QPTP SELL",
+                            "text": "YASH SELL",
                         }
                     )
 
@@ -178,7 +178,7 @@ def compute_quant_pulse(
 
     pinpoint: Literal["BUY", "SELL", "NONE"] = "NONE"
     boost = 0
-    reason = f"QPTP Sideways Filter (ER {cur_er:.2f})"
+    reason = f"YASH Sideways Filter (ER {cur_er:.2f})"
 
     if cur_dir == 1 and cur_er >= 0.24 and c3_now > 0:
         near_zone = c_last.low <= adapt_arr[-1] + cur_atr * 0.65 or dir_arr[-2] != 1 or dir_arr[-3] != 1
@@ -186,18 +186,18 @@ def compute_quant_pulse(
         if near_zone and strong_close:
             pinpoint = "BUY"
             boost = 6 if cur_er >= 0.38 else 4
-            reason = f"QPTP Pinpoint Uptrend (ER {cur_er:.2f}, 3-bar +{c3_now:.{prec}f})"
+            reason = f"YASH Pinpoint Uptrend (ER {cur_er:.2f}, 3-bar +{c3_now:.{prec}f})"
         else:
-            reason = f"QPTP Uptrend Active (ER {cur_er:.2f})"
+            reason = f"YASH Uptrend Active (ER {cur_er:.2f})"
     elif cur_dir == -1 and cur_er >= 0.24 and c3_now < 0:
         near_zone = c_last.high >= adapt_arr[-1] - cur_atr * 0.65 or dir_arr[-2] != -1 or dir_arr[-3] != -1
         strong_close = (c_last.high - c_last.close) / rng_last >= 0.48
         if near_zone and strong_close:
             pinpoint = "SELL"
             boost = 6 if cur_er >= 0.38 else 4
-            reason = f"QPTP Pinpoint Downtrend (ER {cur_er:.2f}, 3-bar {c3_now:.{prec}f})"
+            reason = f"YASH Pinpoint Downtrend (ER {cur_er:.2f}, 3-bar {c3_now:.{prec}f})"
         else:
-            reason = f"QPTP Downtrend Active (ER {cur_er:.2f})"
+            reason = f"YASH Downtrend Active (ER {cur_er:.2f})"
 
     chart_pulse = [
         {"t": candles[i].ts, "v": round(pulse_arr[i], prec), "d": dir_arr[i]}

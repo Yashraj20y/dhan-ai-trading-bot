@@ -829,7 +829,7 @@ def analyze_symbol(
         f"Trend Strength: ADX({adx_p}) {adx:.1f} ({'Trending >= ' + str(int(adx_min)) if adx >= adx_min else 'Weak < ' + str(int(adx_min))})",
         f"VWAP Anchor: {vwap:.{prec}f} ({vwap_side})",
         f"Price Action: {candle_pattern} | Volume {volume_ratio:.2f}x avg",
-        f"Quant Pilot Trend Pulse (QPTP): {qptp.reason} (Line {qptp.pulse_line:.{prec}f})",
+        f"Yash Trend Pulse (YTP): {qptp.reason} (Line {qptp.pulse_line:.{prec}f})",
         f"Key Zones: Support {support_level:.{prec}f} | Resistance {resistance_level:.{prec}f}",
     ]
     if hist_trades > 0:
