@@ -363,6 +363,15 @@ def apply_custom_strategy_signal(
     vwap = compute_vwap(candles[-25:])
     price = closes[-1]
     prec = price_precision(base_sig.symbol, base_sig.dhan_segment, price)
+    last_c = candles[-1]
+    prev_c = candles[-2] if len(candles) >= 2 else candles[-1]
+    bull_confirmed = last_c.close > last_c.open and (prev_c.close >= prev_c.open or last_c.close > prev_c.high)
+    bear_confirmed = last_c.close < last_c.open and (prev_c.close <= prev_c.open or last_c.close < prev_c.low)
+    last_m_dir = (
+        1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH BUY")
+        else (-1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH SELL") else 0)
+    )
+    yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
 
     bull_ok = (
         allow_buy
@@ -372,6 +381,8 @@ def apply_custom_strategy_signal(
         and 40.0 <= rsi <= rsi_buy_max
         and (not use_macd or mh > 0)
         and (not use_vwap or price >= vwap)
+        and bull_confirmed
+        and (yash_eff_dir == 1 or adx >= 18.0)
     )
     bear_ok = (
         allow_sell
@@ -381,6 +392,8 @@ def apply_custom_strategy_signal(
         and rsi_sell_min <= rsi <= 60.0
         and (not use_macd or mh < 0)
         and (not use_vwap or price <= vwap)
+        and bear_confirmed
+        and (yash_eff_dir == -1 or adx >= 18.0)
     )
 
     if base_sig.action in ("BUY", "SELL") and (
@@ -390,11 +403,6 @@ def apply_custom_strategy_signal(
             return base_sig
 
     micro_buf = 10 ** -prec
-    last_m_dir = (
-        1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH BUY")
-        else (-1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH SELL") else 0)
-    )
-    yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
     if bull_ok and yash_eff_dir != -1:
         entry = round(price - micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
