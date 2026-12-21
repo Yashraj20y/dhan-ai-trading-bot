@@ -214,9 +214,9 @@ def compute_quant_pulse(
 
     chart_pulse = [
         {"t": candles[i].ts, "v": round(pulse_arr[i], prec), "d": dir_arr[i]}
-        for i in range(max(0, n - 120), n)
+        for i in range(max(0, n - 250), n)
     ]
-    clean_markers = [{k: v for k, v in m.items() if k != "_idx"} for m in markers[-12:]]
+    clean_markers = [{k: v for k, v in m.items() if k != "_idx"} for m in markers[-24:]]
 
     last_m_dir: Literal[1, -1, 0] = 0
     if clean_markers:

@@ -636,7 +636,27 @@ def analyze_symbol(
     qptp_bull = qptp.pinpoint_signal == "BUY" and htf_bias != "BEAR" and scalp_bull_ok and not_overextended and not is_sideways_chop
     qptp_bear = qptp.pinpoint_signal == "SELL" and htf_bias != "BULL" and scalp_bear_ok and not_overextended and not is_sideways_chop
 
-    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (sweep_bull or sweep_bear)):
+    # Early Resistance Rejection SELL & Support Bounce BUY (catches reversals near RES/SUP instead of 4 candles late)
+    res_30 = max(c.high for c in candles[-30:-1]) if len(candles) >= 31 else max(c.high for c in candles[:-1])
+    sup_30 = min(c.low for c in candles[-30:-1]) if len(candles) >= 31 else min(c.low for c in candles[:-1])
+    res_reject_bear = (
+        max(c.high for c in candles[-4:]) >= res_30 - atr * 0.35
+        and cur_bar.close < cur_bar.open
+        and price < fast_now
+        and (prev_bar.close <= prev_bar.open or cur_bar.close < prev_bar.low)
+        and htf_bias != "BULL"
+        and not is_sideways_chop
+    )
+    sup_bounce_bull = (
+        min(c.low for c in candles[-4:]) <= sup_30 + atr * 0.35
+        and cur_bar.close > cur_bar.open
+        and price > fast_now
+        and (prev_bar.close >= prev_bar.open or cur_bar.close > prev_bar.high)
+        and htf_bias != "BEAR"
+        and not is_sideways_chop
+    )
+
+    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
@@ -708,6 +728,14 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(89, int(79 + min(volume_ratio * 3.0, 10)))
         reason = f"Liquidity Sweep SELL Reversal: Stop-Hunt Rejection + HTF Aligned (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif sup_bounce_bull:
+        action = "BUY"
+        confidence = min(87, int(77 + max(0.0, adx - 12.0) * 0.5))
+        reason = f"Support Bounce BUY Reversal at SUP {sup_30:.{prec}f} (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif res_reject_bear:
+        action = "SELL"
+        confidence = min(87, int(77 + max(0.0, adx - 12.0) * 0.5))
+        reason = f"Resistance Rejection SELL Reversal at RES {res_30:.{prec}f} (ADX {adx:.1f}, RSI {rsi:.1f})"
     elif structure_bull:
         action = "BUY"
         confidence = min(85, int(75 + min(volume_ratio * 3.0, 10)))
@@ -738,13 +766,14 @@ def analyze_symbol(
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
 
-    # Ensure scanner action never contradicts our Yash Trend Pulse (YASH) direction or latest chart arrow
+    # Ensure scanner action never contradicts our Yash Trend Pulse (YASH) direction unless it's an early RES/SUP reversal
+    is_zone_rev = "Resistance Rejection" in reason or "Support Bounce" in reason or "Liquidity Sweep" in reason
     yash_bias = qptp.direction if qptp.direction != 0 else qptp.last_marker_dir
-    if action == "BUY" and yash_bias == -1:
+    if action == "BUY" and yash_bias == -1 and not is_zone_rev:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Downtrend ({qptp.reason})"
-    elif action == "SELL" and yash_bias == 1:
+    elif action == "SELL" and yash_bias == 1 and not is_zone_rev:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
@@ -891,7 +920,7 @@ def analyze_symbol(
         hist_tp2_hits=hist_tp2_hits,
         hist_tp3_hits=hist_tp3_hits,
         ai_factors=ai_factors,
-        chart_closes=[round(v, prec) for v in closes[-120:]],
+        chart_closes=[round(v, prec) for v in closes[-250:]],
         chart_candles=[
             {
                 "t": c.ts,
@@ -900,10 +929,10 @@ def analyze_symbol(
                 "l": round(c.low, prec),
                 "c": round(c.close, prec),
             }
-            for c in candles[-120:]
+            for c in candles[-250:]
         ],
-        chart_ema_fast=[round(v, prec) for v in ema_fast[-120:]],
-        chart_ema_slow=[round(v, prec) for v in ema_slow[-120:]],
+        chart_ema_fast=[round(v, prec) for v in ema_fast[-250:]],
+        chart_ema_slow=[round(v, prec) for v in ema_slow[-250:]],
         chart_pulse=qptp.chart_pulse,
         chart_markers=qptp.chart_markers,
         qptp_dir=qptp.direction,

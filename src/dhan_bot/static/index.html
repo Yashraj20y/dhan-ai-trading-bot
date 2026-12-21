@@ -1839,10 +1839,8 @@ function renderDeepAI() {
       addLvl(s.target_1, "T1", "#16c784");
       addLvl(s.target_2, "T2", "#16c784");
       addLvl(s.target_3, "T3", "#2ef2a4");
-      if (s.action === "WAIT" || s.action === "STANDBY") {
-        addLvl(s.support_level, "SUP", "#38bdf8", LightweightCharts.LineStyle.Dotted);
-        addLvl(s.resistance_level, "RES", "#f59e0b", LightweightCharts.LineStyle.Dotted);
-      }
+      addLvl(s.support_level, "SUP", "#38bdf8", LightweightCharts.LineStyle.Dotted);
+      addLvl(s.resistance_level, "RES", "#f59e0b", LightweightCharts.LineStyle.Dotted);
     }
 
     if (!isSameChart) {

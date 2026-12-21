@@ -383,8 +383,14 @@ def apply_custom_strategy_signal(
         and (not use_vwap or price <= vwap)
     )
 
+    if base_sig.action in ("BUY", "SELL") and (
+        "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
+    ):
+        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
+            return base_sig
+
     micro_buf = 10 ** -prec
-    if bull_ok:
+    if bull_ok and base_sig.qptp_dir != -1:
         entry = round(price - micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
@@ -399,7 +405,7 @@ def apply_custom_strategy_signal(
                 "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
             }
         )
-    if bear_ok:
+    if bear_ok and base_sig.qptp_dir != 1:
         entry = round(price + micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
