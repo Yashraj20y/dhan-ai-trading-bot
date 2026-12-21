@@ -403,10 +403,10 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock only on confirmed opposite signal (never unlock mid-trade on a brief regime flicker while SL is intact).
+            # Unlock on confirmed opposite signal OR when our Yash Trend Pulse (YASH) flips opposite
             trend_broken = open_pos is None and (
-                (active.action == "BUY" and fresh.action == "SELL")
-                or (active.action == "SELL" and fresh.action == "BUY")
+                (active.action == "BUY" and (fresh.action == "SELL" or fresh.qptp_dir == -1))
+                or (active.action == "SELL" and (fresh.action == "BUY" or fresh.qptp_dir == 1))
             )
 
             if sl_hit or t3_hit or trend_broken:
@@ -634,6 +634,9 @@ def create_app(
                         "chart_candles": fresh.chart_candles,
                         "chart_ema_fast": fresh.chart_ema_fast,
                         "chart_ema_slow": fresh.chart_ema_slow,
+                        "chart_pulse": fresh.chart_pulse,
+                        "chart_markers": fresh.chart_markers,
+                        "qptp_dir": fresh.qptp_dir,
                     }
                 )
                 locked_signals[key] = updated
