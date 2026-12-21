@@ -5,6 +5,8 @@ from typing import Literal, Sequence
 
 from pydantic import BaseModel
 
+from dhan_bot.quant_pulse import compute_quant_pulse
+
 
 def price_precision(symbol: str, dhan_segment: str = "NSE_EQ", price: float = 0.0) -> int:
     """Return TradingView-aligned decimal precision for an instrument."""
@@ -78,6 +80,9 @@ class ScanSignal(BaseModel):
     chart_candles: list[dict[str, float]] = []
     chart_ema_fast: list[float] = []
     chart_ema_slow: list[float] = []
+    chart_pulse: list[dict[str, float | int]] = []
+    chart_markers: list[dict[str, object]] = []
+    qptp_dir: int = 0
     reason: str
     dhan_security_id: str | None = None
     dhan_segment: str = "NSE_EQ"
@@ -625,10 +630,15 @@ def analyze_symbol(
         and early_not_overextended
     )
 
-    if is_sideways_chop:
+    prec = price_precision(symbol, dhan_segment, price)
+    qptp = compute_quant_pulse(candles, prec=prec)
+    qptp_bull = qptp.pinpoint_signal == "BUY" and htf_bias != "BEAR" and scalp_bull_ok and not_overextended and not is_sideways_chop
+    qptp_bear = qptp.pinpoint_signal == "SELL" and htf_bias != "BULL" and scalp_bear_ok and not_overextended and not is_sideways_chop
+
+    if is_sideways_chop or (qptp.direction == 0 and adx < 17.0 and not (sweep_bull or sweep_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
-        reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, Box {box_range:.2f} < 1.45x ATR)"
+        reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
     elif adx < adx_min and not (early_bull or early_bear or structure_bull or structure_bear):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
@@ -713,6 +723,14 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(86, int(74 + (adx - adx_min) * 0.5))
         reason = f"Confirmed SELL Trend: EMA{fast_p} < EMA{slow_p} + MACD- (ADX {adx:.1f}, RSI {rsi:.1f})"
+    elif qptp_bull:
+        action = "BUY"
+        confidence = min(92, int(78 + qptp.confidence_boost + max(0.0, adx - 16.0) * 0.4))
+        reason = f"{qptp.reason} + Anti-Sweep SL"
+    elif qptp_bear:
+        action = "SELL"
+        confidence = min(92, int(78 + qptp.confidence_boost + max(0.0, adx - 16.0) * 0.4))
+        reason = f"{qptp.reason} + Anti-Sweep SL"
     else:
         action = "WAIT"
         confidence = 45
@@ -723,7 +741,6 @@ def analyze_symbol(
     is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
     is_fx = dhan_segment == "FX"
     is_commodity = dhan_segment == "COMMODITY"
-    prec = price_precision(symbol, dhan_segment, price)
     swing_bars = 10 if is_scalp else 14
     if is_crypto:
         min_risk_pct = 0.0055 if is_scalp else 0.0075
@@ -787,11 +804,13 @@ def analyze_symbol(
     hist_tp2_hits = int(hist_stats["tp2_hits"])
     hist_tp3_hits = int(hist_stats["tp3_hits"])
 
-    # Slight confidence boost when price agrees with VWAP institutional anchor (and volume surge on 1m)
+    # Slight confidence boost when price agrees with VWAP / QPTP institutional anchor
     if action == "BUY" and price >= vwap:
         confidence = min(98, confidence + 3 + (2 if is_scalp and volume_ratio >= 1.25 else 0))
     elif action == "SELL" and price <= vwap:
         confidence = min(98, confidence + 3 + (2 if is_scalp and volume_ratio >= 1.25 else 0))
+    if action in ("BUY", "SELL") and qptp.pinpoint_signal == action:
+        confidence = min(98, confidence + qptp.confidence_boost)
 
     if adx < adx_min:
         market_regime = "Choppy / Range-Bound"
@@ -810,6 +829,7 @@ def analyze_symbol(
         f"Trend Strength: ADX({adx_p}) {adx:.1f} ({'Trending >= ' + str(int(adx_min)) if adx >= adx_min else 'Weak < ' + str(int(adx_min))})",
         f"VWAP Anchor: {vwap:.{prec}f} ({vwap_side})",
         f"Price Action: {candle_pattern} | Volume {volume_ratio:.2f}x avg",
+        f"Quant Pilot Trend Pulse (QPTP): {qptp.reason} (Line {qptp.pulse_line:.{prec}f})",
         f"Key Zones: Support {support_level:.{prec}f} | Resistance {resistance_level:.{prec}f}",
     ]
     if hist_trades > 0:
@@ -865,6 +885,9 @@ def analyze_symbol(
         ],
         chart_ema_fast=[round(v, prec) for v in ema_fast[-120:]],
         chart_ema_slow=[round(v, prec) for v in ema_slow[-120:]],
+        chart_pulse=qptp.chart_pulse,
+        chart_markers=qptp.chart_markers,
+        qptp_dir=qptp.direction,
         reason=reason,
         dhan_security_id=dhan_security_id,
         dhan_segment=dhan_segment,

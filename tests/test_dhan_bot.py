@@ -3422,6 +3422,29 @@ def test_sanitize_outlier_candles_and_scan_mode_toggle(tmp_path):
             assert s2["target_3"] == s1["target_3"]
 
 
+def test_quant_pulse_proprietary_indicator_sideways_and_uptrend():
+    """Verify QPTP filters sideways chop and detects clean uptrend pulses with chart overlays."""
+    from dhan_bot.quant_pulse import compute_quant_pulse
+
+    # 1) Sideways choppy bars -> direction == 0, pinpoint == NONE
+    chop = []
+    for i in range(60):
+        px = 100.0 + (0.15 if i % 2 == 0 else -0.15)
+        chop.append(Candle(ts=1700000000 + i * 60, open=px - 0.1, high=px + 0.2, low=px - 0.2, close=px, volume=10.0))
+    res_chop = compute_quant_pulse(chop, prec=2)
+    assert res_chop.direction == 0
+    assert res_chop.pinpoint_signal == "NONE"
+
+    # 2) Clean uptrend -> direction == 1 and chart_pulse populated
+    up = _candles([100.0 + i * 0.25 for i in range(70)])
+    res_up = compute_quant_pulse(up, prec=2)
+    assert res_up.direction == 1
+    assert len(res_up.chart_pulse) > 0
+    sig = analyze_symbol("XAUUSD", "Gold Spot", "1m", up, source="nse_public", dhan_segment="COMMODITY")
+    assert len(sig.chart_pulse) > 0
+    assert sig.qptp_dir == 1
+
+
 
 
 

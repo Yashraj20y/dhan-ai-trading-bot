@@ -1261,6 +1261,7 @@ async function selectSymbol(sym) {
 let tvChart = null;
 let tvCandleSeries = null;
 let tvEma9Series = null;
+let tvPulseSeries = null;
 let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
@@ -1645,6 +1646,7 @@ function renderDeepAI() {
       });
       tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
       tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+      tvPulseSeries = tvChart.addLineSeries({ color: "#a855f7", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "QPTP" });
       tvChart.subscribeCrosshairMove((param) => {
         const hoverEl = document.getElementById("aiHoverOhlc");
         if (!hoverEl) return;
@@ -1761,6 +1763,18 @@ function renderDeepAI() {
     tvCandleSeries.setData(sortedCandles);
     tvEma9Series.setData(sortedEma9);
     tvEma21Series.setData(sortedEma21);
+    if (tvPulseSeries) {
+      const pulsePts = sortAsc((s.chart_pulse || []).map(p => ({
+        time: Number(p.t),
+        value: Number(p.v),
+        color: p.d === 1 ? "#16c784" : (p.d === -1 ? "#ea3943" : "#64748b"),
+      })));
+      tvPulseSeries.setData(pulsePts);
+    }
+    if (typeof tvCandleSeries.setMarkers === "function") {
+      const rawMarkers = (s.chart_markers || []).slice().sort((a, b) => Number(a.time) - Number(b.time));
+      tvCandleSeries.setMarkers(rawMarkers);
+    }
 
     const linesKey = `${chartKey}|${s.action}|${s.stop_loss}|${s.entry_price}|${s.target_1}|${s.target_2}|${s.target_3}|${s.support_level}|${s.resistance_level}`;
     if (linesKey !== lastPriceLinesKey || !isSameChart) {
