@@ -1963,7 +1963,10 @@ function renderDeepAI() {
   }
 
   const slTxt = s.stop_loss != null ? `${pfx}${fmt(s.stop_loss, s.symbol)}` : "&mdash;";
-  const isLimitOrder = s.entry_price != null && (
+  const isTrailedSl = s.entry_price != null && s.stop_loss != null && (
+    (s.action === "BUY" && s.stop_loss >= s.entry_price) || (s.action === "SELL" && s.stop_loss <= s.entry_price)
+  );
+  const isLimitOrder = !isTrailedSl && s.entry_price != null && (
     (s.action === "BUY" && s.entry_price < s.price) || (s.action === "SELL" && s.entry_price > s.price)
   );
   const entryLabel = isLimitOrder ? `${s.action} LIMIT` : "Entry Zone";

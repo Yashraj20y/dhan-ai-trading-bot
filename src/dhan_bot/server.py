@@ -403,10 +403,11 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock on confirmed opposite signal OR major YASH reversal move
+            # Unlock on confirmed opposite signal, opposite latest YASH chart arrow, or major YASH reversal move
+            last_marker_text = str(fresh.chart_markers[-1].get("text", "")) if fresh.chart_markers else ""
             trend_broken = open_pos is None and (
-                (active.action == "BUY" and (fresh.action == "SELL" or (fresh.qptp_dir == -1 and fresh.qptp_major_reversal)))
-                or (active.action == "SELL" and (fresh.action == "BUY" or (fresh.qptp_dir == 1 and fresh.qptp_major_reversal)))
+                (active.action == "BUY" and (fresh.action == "SELL" or last_marker_text == "YASH SELL" or (fresh.qptp_dir == -1 and fresh.qptp_major_reversal)))
+                or (active.action == "SELL" and (fresh.action == "BUY" or last_marker_text == "YASH BUY" or (fresh.qptp_dir == 1 and fresh.qptp_major_reversal)))
             )
 
             if sl_hit or t3_hit or trend_broken:
@@ -589,16 +590,15 @@ def create_app(
                     risk_a = abs(float(active.entry_price) - float(active.stop_loss or active.entry_price))
                     profit_a = (fresh.price - active.entry_price) if is_buy_a else (active.entry_price - fresh.price)
                     anom_key = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "ANOMALY")
-                    if profit_a >= max(risk_a * 0.25, 1e-9):
+                    if open_pos is not None and profit_a >= max(risk_a * 0.25, 1e-9):
                         lock_px = round(
                             active.entry_price + (profit_a * 0.25 if is_buy_a else -profit_a * 0.25),
                             4,
                         )
                         if (is_buy_a and lock_px > new_sl) or ((not is_buy_a) and lock_px < new_sl):
                             new_sl = lock_px
-                            if open_pos is not None:
-                                open_pos.stop_loss = new_sl
-                                store.save()
+                            open_pos.stop_loss = new_sl
+                            store.save()
                             if anom_key not in reversal_warnings:
                                 reversal_warnings.add(anom_key)
                                 pending_alerts.append(
