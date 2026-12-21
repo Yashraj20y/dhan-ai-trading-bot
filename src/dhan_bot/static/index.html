@@ -492,6 +492,7 @@
             <button class="btn-ghost" onclick="zoomChart(0.7)" title="Zoom In">Zoom +</button>
             <button class="btn-ghost" onclick="zoomChart(1.35)" title="Zoom Out">Zoom -</button>
             <button class="btn-ghost" onclick="fitChart()" title="Reset Zoom">Fit All</button>
+            <button id="toggleLinesBtn" class="btn-ghost" onclick="toggleChartLines()" title="Show/Hide Indicator Lines (YASH BUY/SELL arrows stay visible)">&#128200; Lines: ON</button>
             <button id="refreshChartBtn" class="btn-ghost" onclick="refreshCurrentChart()" title="Refresh Chart">&#8635;</button>
           </div>
         </div>
@@ -1262,6 +1263,20 @@ let tvChart = null;
 let tvCandleSeries = null;
 let tvEma9Series = null;
 let tvPulseSeries = null;
+let showChartLines = true;
+
+function toggleChartLines() {
+  showChartLines = !showChartLines;
+  const btn = document.getElementById("toggleLinesBtn");
+  if (btn) {
+    btn.textContent = showChartLines ? "📈 Lines: ON" : "📈 Lines: OFF";
+    btn.style.borderColor = showChartLines ? "var(--green)" : "var(--border)";
+    btn.style.color = showChartLines ? "var(--green)" : "var(--muted)";
+  }
+  if (tvEma9Series) tvEma9Series.applyOptions({ visible: showChartLines });
+  if (tvEma21Series) tvEma21Series.applyOptions({ visible: showChartLines });
+  if (tvPulseSeries) tvPulseSeries.applyOptions({ visible: showChartLines });
+}
 let tvEma21Series = null;
 let tvPriceLines = [];
 let lastChartKey = "";
@@ -1644,9 +1659,9 @@ function renderDeepAI() {
         borderUpColor: "#16c784", borderDownColor: "#ea3943",
         wickUpColor: "#16c784", wickDownColor: "#ea3943",
       });
-      tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
-      tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
-      tvPulseSeries = tvChart.addLineSeries({ color: "#a855f7", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "YASH" });
+      tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines });
+      tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines });
+      tvPulseSeries = tvChart.addLineSeries({ color: "#a855f7", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "YASH", visible: showChartLines });
       tvChart.subscribeCrosshairMove((param) => {
         const hoverEl = document.getElementById("aiHoverOhlc");
         if (!hoverEl) return;
