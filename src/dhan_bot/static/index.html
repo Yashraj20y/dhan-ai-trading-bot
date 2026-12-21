@@ -317,6 +317,7 @@
       </select>
       <button id="scanBtn" class="btn-primary" onclick="scanMarket(true, false)">Scan Selected Pair</button>
       <button id="scanAllBtn" class="btn-ghost" onclick="scanMarket(true, true)" title="Scan all watchlist pairs">Scan All</button>
+      <button id="scanModeBtn" class="btn-ghost" onclick="toggleScanMode()" title="Switch between Continuous Auto-Scan and Manual Scan Only">🔄 Continuous Scan: ON</button>
       <button id="resetAllBtn" class="btn-ghost" onclick="resetAllSignals()" title="Reset all signals back to Standby">Reset All Signals</button>
       <button id="voiceScanBtn" class="btn-voice" onclick="startVoiceScanCommand()" title="Say 'Scan Market'">🎙️ Voice: Scan Market</button>
       <button class="btn-ghost" onclick="resetSignalLocks()">Reset Signals</button>
@@ -333,17 +334,12 @@
   <div id="pinBox">
     <div class="pin-card">
       <div class="panel-head">
-        <h2>&#128274; Sign In to Quant Pilot</h2>
+        <h2>&#128274; Dashboard Password</h2>
       </div>
-      <p class="muted" style="margin:6px 0 12px;">Login with your Email &amp; Password or continue with Gmail.</p>
+      <p class="muted" style="margin:6px 0 12px;">Enter your dashboard password to unlock.</p>
       <div class="controls" style="flex-direction:column;align-items:stretch;gap:8px;">
-        <input id="loginEmail" type="email" placeholder="Email (e.g. yourname@gmail.com)" autocomplete="email" />
         <input id="pinInput" type="password" placeholder="Enter Password" onkeydown="if(event.key==='Enter')savePinAndRetry()" autocomplete="current-password" />
-        <button class="btn-primary" onclick="savePinAndRetry()">Sign In</button>
-        <div style="text-align:center;font-size:11px;" class="muted">&mdash; OR &mdash;</div>
-        <button id="googleLoginBtn" type="button" class="btn-ghost" onclick="loginWithGoogle()" style="display:flex;align-items:center;justify-content:center;gap:8px;">
-          <span style="font-weight:800;color:#4285F4;">G</span> Continue with Gmail (Google)
-        </button>
+        <button class="btn-primary" onclick="savePinAndRetry()">Unlock Dashboard</button>
       </div>
       <div id="pinErrorMsg" class="neg" style="font-size:12px;margin-top:8px;"></div>
     </div>
@@ -537,6 +533,7 @@
           <button class="btn-buy" onclick="activateCustomStrategy()">Use in Live Scan</button>
           <button class="btn-ghost" onclick="clearCustomStrategy()">Clear</button>
         </div>
+        <div id="liveStrategyBadge" class="muted" style="margin-top:6px;font-size:11px;"></div>
         <div id="strategyResult" class="muted" style="margin-top:8px;font-size:12px;">Test any rule on live candle history before trading.</div>
       </div>
     </div>
@@ -936,7 +933,6 @@ async function apiFetch(url, opts = {}) {
 }
 
 async function savePinAndRetry() {
-  const email = (document.getElementById("loginEmail")?.value || "").trim();
   const val = (document.getElementById("pinInput")?.value || "").trim();
   const errEl = document.getElementById("pinErrorMsg");
   if (!val) {
@@ -947,16 +943,15 @@ async function savePinAndRetry() {
     const res = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password: val }),
+      body: JSON.stringify({ email: "", password: val }),
     });
     if (!res.ok) {
       const b = await res.json().catch(() => ({}));
-      if (errEl) errEl.textContent = b.detail || "Invalid email or password.";
+      if (errEl) errEl.textContent = b.detail || "Invalid password.";
       return;
     }
     localStorage.removeItem("dhan_logged_out");
     localStorage.setItem("dhan_pin", val);
-    if (email) localStorage.setItem("dhan_user_email", email);
     document.getElementById("pinBox").classList.remove("open");
     if (errEl) errEl.textContent = "";
     initDashboardStandby();
@@ -964,23 +959,6 @@ async function savePinAndRetry() {
     localStorage.removeItem("dhan_logged_out");
     localStorage.setItem("dhan_pin", val);
     initDashboardStandby();
-  }
-}
-
-async function loginWithGoogle() {
-  const errEl = document.getElementById("pinErrorMsg");
-  try {
-    const res = await fetch("/api/auth/status");
-    const st = await res.json();
-    if (!st.google_oauth_enabled) {
-      if (errEl) {
-        errEl.textContent = "Gmail OAuth setup required: add GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET & ALLOWED_GOOGLE_EMAILS in .env / Vercel, or sign in with Password above.";
-      }
-      return;
-    }
-    window.location.href = "/api/auth/google/login";
-  } catch (e) {
-    if (errEl) errEl.textContent = "Unable to check Google OAuth status.";
   }
 }
 
@@ -997,9 +975,44 @@ async function logoutDashboard() {
   const pinEl = document.getElementById("pinInput");
   if (pinEl) pinEl.value = "";
   const errEl = document.getElementById("pinErrorMsg");
-  if (errEl) errEl.textContent = "Logged out. Sign in again to continue.";
+  if (errEl) errEl.textContent = "Logged out. Enter password to unlock.";
   toggleSidebar(false);
   document.getElementById("pinBox").classList.add("open");
+}
+
+function syncScanModeUI(onDemand) {
+  const btn = document.getElementById("scanModeBtn");
+  const autoEl = document.getElementById("autoRefresh");
+  const isManual = Boolean(onDemand);
+  if (autoEl) autoEl.checked = !isManual;
+  if (btn) {
+    btn.textContent = isManual ? "✋ Manual Scan: ONLY" : "🔄 Continuous Scan: ON";
+    btn.style.borderColor = isManual ? "var(--border)" : "var(--green)";
+    btn.style.color = isManual ? "var(--muted)" : "var(--green)";
+  }
+  if (typeof restartAutoTimer === "function") restartAutoTimer();
+}
+
+async function toggleScanMode() {
+  const autoEl = document.getElementById("autoRefresh");
+  const currentlyContinuous = autoEl ? autoEl.checked : true;
+  const nextOnDemand = currentlyContinuous;
+  try {
+    const res = await apiFetch("/api/scan-mode", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        on_demand_scan_only: nextOnDemand,
+        enable_background_scanner: !nextOnDemand,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Failed to update scan mode");
+    syncScanModeUI(data.on_demand_scan_only);
+    notify(data.message || (nextOnDemand ? "Switched to Manual Scan Only." : "Continuous Scanning enabled."));
+  } catch (err) {
+    notify(err.message || "Scan mode update failed.", true);
+  }
 }
 
 setInterval(() => {
@@ -1131,6 +1144,7 @@ async function scanMarket(manual = false, scanAll = false) {
     renderDeepAI();
     renderQuantCouncil();
     renderStatus(data);
+    if (typeof data.on_demand_scan_only === "boolean") syncScanModeUI(data.on_demand_scan_only);
     // Auto-continue scanning active BUY/SELL signals until SL or Target is hit
     const hasActiveTradeSig = latestSignals.some(x => x.action === "BUY" || x.action === "SELL");
     if (hasActiveTradeSig) {
@@ -1575,12 +1589,14 @@ function renderDeepAI() {
   selectedSymbol = s.symbol;
   const pfx = ccy(s.symbol);
 
-  document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
-  document.getElementById("aiPatternBadge").textContent = `Pattern: ${s.candle_pattern} | Vol: ${s.volume_ratio}x | ADX: ${s.adx}`;
-
   const rawCandles = s.chart_candles && s.chart_candles.length
     ? s.chart_candles
     : (s.chart_closes || [s.price]).map(v => ({ o: v, h: v, l: v, c: v }));
+  const flatBars = rawCandles.filter(c => Number(c.h) <= Number(c.l)).length;
+  const lowTickTag = rawCandles.length >= 10 && (flatBars / rawCandles.length) > 0.6 ? " | (Weekend / Low-Tick Feed)" : "";
+
+  document.getElementById("aiChartTitle").textContent = `${s.symbol} (${s.timeframe}) — ${pfx}${fmt(s.price, s.symbol)} | ${s.market_regime}`;
+  document.getElementById("aiPatternBadge").textContent = `Pattern: ${s.candle_pattern} | Vol: ${s.volume_ratio}x | ADX: ${s.adx}${lowTickTag}`;
   const ema9 = s.chart_ema_fast || [];
   const ema21 = s.chart_ema_slow || [];
 
@@ -1607,7 +1623,7 @@ function renderDeepAI() {
           },
         },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: "#27345a", autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } },
+        rightPriceScale: { borderColor: "#27345a", autoScale: true, scaleMargins: { top: 0.14, bottom: 0.14 } },
         timeScale: {
           borderColor: "#27345a",
           timeVisible: true,
@@ -1741,7 +1757,7 @@ function renderDeepAI() {
     const sortedEma21 = sortAsc(tvEma21);
 
     if (!isSameChart) {
-      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.08, bottom: 0.08 } });
+      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.14, bottom: 0.14 } });
     }
     tvCandleSeries.setData(sortedCandles);
     tvEma9Series.setData(sortedEma9);
@@ -1772,7 +1788,7 @@ function renderDeepAI() {
     if (!isSameChart) {
       lastChartKey = chartKey;
       lastRenderedMaxTs = lastSeriesTime;
-      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.06, bottom: 0.06 } });
+      tvChart.priceScale("right").applyOptions({ autoScale: true, scaleMargins: { top: 0.14, bottom: 0.14 } });
       tvChart.applyOptions({
         timeScale: { borderColor: "#27345a", timeVisible: true, secondsVisible: s.timeframe === "1m", rightOffset: 2, barSpacing: window.innerWidth <= 640 ? 13 : 12, minBarSpacing: 5 },
       });
@@ -2408,7 +2424,7 @@ async function runStrategyBacktest() {
   const rule = document.getElementById("strategyRuleInput").value.trim();
   const tf = document.getElementById("timeframe").value;
   const out = document.getElementById("strategyResult");
-  out.textContent = `Backtesting rule on ${selectedSymbol} (${tf})...`;
+  out.innerHTML = `<div class="muted">Running quantitative backtest on ${selectedSymbol} (${tf})...</div>`;
   try {
     const res = await apiFetch("/api/ai/strategy", {
       method: "POST",
@@ -2418,7 +2434,44 @@ async function runStrategyBacktest() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Backtest failed");
     const cls = data.net_return_pct >= 0 ? "pos" : "neg";
-    out.innerHTML = `<strong>${data.symbol} (${data.timeframe}):</strong> ${data.total_trades} Trades | Win Rate: <strong>${data.win_rate_pct}%</strong> | PF: <strong>${data.profit_factor}</strong> | Net: <strong class="${cls}">${data.net_return_pct >= 0 ? "+" : ""}${data.net_return_pct}%</strong> | Max DD: <strong>${data.max_drawdown_pct}%</strong> | Sharpe: <strong>${data.sharpe ?? 0}</strong> | Sortino: <strong>${data.sortino ?? 0}</strong> | Calmar: <strong>${data.calmar ?? 0}</strong> | Exp: <strong>${data.expectancy ?? 0}</strong>`;
+    const pr = data.parsed_rules || {};
+    const trades = (data.recent_trades || []).slice().reverse();
+    let eq = 100.0;
+    const eqPts = [100.0];
+    trades.forEach(t => { eq *= (1.0 + (Number(t.return_pct || 0) / 100.0)); eqPts.push(eq); });
+    const minEq = Math.min(...eqPts);
+    const maxEq = Math.max(...eqPts);
+    const span = Math.max(0.01, maxEq - minEq);
+    const svgPts = eqPts.map((v, idx) => {
+      const x = eqPts.length > 1 ? (idx / (eqPts.length - 1)) * 280 : 140;
+      const y = 48 - ((v - minEq) / span) * 40;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    const eqColor = eq >= 100 ? "#16c784" : "#ea3943";
+    const rowsHtml = (data.recent_trades || []).map((t, idx) => {
+      const rCls = Number(t.return_pct) >= 0 ? "pos" : "neg";
+      return `<tr><td>#${idx + 1}</td><td><strong>${t.side}</strong></td><td>${t.entry}</td><td>${t.exit}</td><td>${t.result}</td><td class="${rCls}">${t.return_pct >= 0 ? "+" : ""}${t.return_pct}%</td></tr>`;
+    }).join("");
+    out.innerHTML = `
+      <div style="border:1px solid var(--border);border-radius:10px;padding:10px;background:rgba(15,23,42,0.45);">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <strong>${data.symbol} (${data.timeframe}) Pro Backtest Report</strong>
+          <span class="muted" style="font-size:11px;">EMA(${pr.ema_fast ?? 9},${pr.ema_slow ?? 21}) &bull; ADX&ge;${pr.adx_min ?? 18} &bull; SL ${pr.sl_atr ?? 1.5}x / TP ${pr.tp_atr ?? 2.5}x ATR</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(92px,1fr));gap:6px;margin-bottom:10px;">
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Trades</div><div class="val" style="font-size:14px;">${data.total_trades}</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Win Rate</div><div class="val" style="font-size:14px;">${data.win_rate_pct}%</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Profit Factor</div><div class="val" style="font-size:14px;">${data.profit_factor}</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Net Return</div><div class="val ${cls}" style="font-size:14px;">${data.net_return_pct >= 0 ? "+" : ""}${data.net_return_pct}%</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Max DD</div><div class="val neg" style="font-size:14px;">${data.max_drawdown_pct}%</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Sharpe</div><div class="val" style="font-size:14px;">${data.sharpe ?? 0}</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Sortino</div><div class="val" style="font-size:14px;">${data.sortino ?? 0}</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Calmar</div><div class="val" style="font-size:14px;">${data.calmar ?? 0}</div></div>
+          <div class="kpi" style="padding:6px 8px;"><div class="label">Expectancy</div><div class="val" style="font-size:14px;">${data.expectancy ?? 0}</div></div>
+        </div>
+        ${eqPts.length > 1 ? `<div style="margin-bottom:8px;"><div class="muted" style="font-size:11px;margin-bottom:3px;">Recent Equity Curve (Base 100)</div><svg viewBox="0 0 280 54" style="width:100%;height:54px;background:rgba(7,11,23,0.6);border-radius:6px;border:1px solid var(--border);"><polyline fill="none" stroke="${eqColor}" stroke-width="2" points="${svgPts}" /></svg></div>` : ""}
+        ${rowsHtml ? `<div style="overflow-x:auto;"><table style="width:100%;font-size:11px;border-collapse:collapse;"><thead><tr class="muted" style="text-align:left;border-bottom:1px solid var(--border);"><th>#</th><th>Side</th><th>Entry</th><th>Exit</th><th>Tag</th><th>Return</th></tr></thead><tbody>${rowsHtml}</tbody></table></div>` : `<div class="muted">No completed trades in lookback window for current rule filters.</div>`}
+      </div>`;
   } catch (err) {
     out.innerHTML = `<span class="neg">${err.message}</span>`;
   }
@@ -2428,12 +2481,14 @@ async function activateCustomStrategy() {
   const rule = document.getElementById("strategyRuleInput").value.trim();
   if (!rule) return;
   const out = document.getElementById("strategyResult");
+  const badge = document.getElementById("liveStrategyBadge");
   const res = await apiFetch("/api/ai/strategy/activate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ rule_text: rule, symbol: selectedSymbol, timeframe: document.getElementById("timeframe").value }),
   });
   if (res.ok) {
+    if (badge) badge.innerHTML = `<span class="pos">&#128994; LIVE RULE ACTIVE:</span> <code>${rule}</code>`;
     out.innerHTML = `<span class="pos">Custom Strategy Activated for Live Scans!</span> Click <strong>Scan Selected Pair</strong> to test.`;
     notify("Custom Strategy activated in live scanner.");
   }
@@ -2442,6 +2497,8 @@ async function activateCustomStrategy() {
 async function clearCustomStrategy() {
   const res = await apiFetch("/api/ai/strategy/clear", { method: "POST" });
   if (res.ok) {
+    const badge = document.getElementById("liveStrategyBadge");
+    if (badge) badge.textContent = "Default Deeepr AI + Market Structure engine active.";
     document.getElementById("strategyResult").textContent = "Default Deeepr AI + Market Structure engine active.";
     notify("Custom Strategy cleared — back to default engine.");
   }
@@ -2514,7 +2571,11 @@ async function initDashboardStandby() {
   }
   try {
     const hRes = await apiFetch("/health");
-    if (hRes.ok) renderStatus(await hRes.json());
+    if (hRes.ok) {
+      const hData = await hRes.json();
+      renderStatus(hData);
+      if (typeof hData.on_demand_scan_only === "boolean") syncScanModeUI(hData.on_demand_scan_only);
+    }
   } catch (_) {}
   await loadStandbyWatchlist();
   try {

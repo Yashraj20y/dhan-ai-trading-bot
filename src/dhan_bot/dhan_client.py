@@ -780,6 +780,43 @@ class PublicNSEFeed:
         mins = ist.hour * 60 + ist.minute
         return (9 * 60) <= mins <= (15 * 60 + 45)
 
+    @staticmethod
+    def _sanitize_outlier_candles(candles: list[Candle], prec: int = 3) -> list[Candle]:
+        """Clamp isolated single-bar data glitches/seam jumps so normal candles stay readable on all pairs."""
+        if len(candles) < 8:
+            return candles
+        non_zero = sorted(b.high - b.low for b in candles if b.high > b.low)
+        if not non_zero:
+            return candles
+        med_range = non_zero[len(non_zero) // 2]
+        ref_price = candles[-1].close or candles[0].close or 1.0
+        spike_thresh = max(med_range * 5.0, ref_price * 0.0035)
+        seam_thresh = max(med_range * 3.0, ref_price * 0.0018)
+        out: list[Candle] = [candles[0]]
+        for i in range(1, len(candles)):
+            b = candles[i]
+            prev_c = out[-1].close
+            o, h, l, c = b.open, b.high, b.low, b.close
+            # 1) Smooth seam-open gap if open jumped far from prev_close while close stayed near prev_close
+            if abs(o - prev_c) > seam_thresh and abs(c - prev_c) <= seam_thresh:
+                o = round(prev_c, prec)
+                h = round(max(o, c, min(h, max(o, c) + med_range * 1.5)), prec)
+                l = round(min(o, c, max(l, min(o, c) - med_range * 1.5)), prec)
+            # 2) Clamp isolated middle-bar flash spike that immediately reverts on the next bar
+            if i < len(candles) - 1:
+                next_c = candles[i + 1].close
+                if (h - l) > spike_thresh and abs(next_c - prev_c) < spike_thresh * 0.45:
+                    band_hi = max(prev_c, next_c) + med_range * 1.5
+                    band_lo = min(prev_c, next_c) - med_range * 1.5
+                    if abs(c - prev_c) > spike_thresh * 0.8:
+                        c = round((prev_c + next_c) / 2.0, prec)
+                    if abs(o - prev_c) > spike_thresh * 0.8:
+                        o = round(prev_c, prec)
+                    h = round(max(o, c, min(h, band_hi)), prec)
+                    l = round(min(o, c, max(l, band_lo)), prec)
+            out.append(Candle(ts=b.ts, open=o, high=h, low=l, close=c, volume=b.volume))
+        return out
+
     async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
         ckey = (yahoo_symbol, timeframe)
         step = _TIMEFRAME_SECONDS.get(timeframe, 300)
@@ -805,7 +842,9 @@ class PublicNSEFeed:
 
             if self._coinbase_pair(yahoo_symbol):
                 try:
-                    candles = await self._fetch_coinbase_crypto(yahoo_symbol, timeframe)
+                    candles = self._sanitize_outlier_candles(
+                        await self._fetch_coinbase_crypto(yahoo_symbol, timeframe), prec=2
+                    )
                     self._last_good_candles[ckey] = candles
                     self._cache[ckey] = (time.time(), candles)
                     return candles
@@ -814,7 +853,9 @@ class PublicNSEFeed:
 
             if self._binance_pair(yahoo_symbol):
                 try:
-                    candles = await self._fetch_binance_crypto(yahoo_symbol, timeframe)
+                    candles = self._sanitize_outlier_candles(
+                        await self._fetch_binance_crypto(yahoo_symbol, timeframe), prec=2
+                    )
                     self._last_good_candles[ckey] = candles
                     self._cache[ckey] = (time.time(), candles)
                     return candles
@@ -901,6 +942,9 @@ class PublicNSEFeed:
                         smoothed.append(b)
                 candles = smoothed
 
+            entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
+            prec = entry[1] if entry else 3
+            candles = self._sanitize_outlier_candles(candles, prec=prec)
             self._last_good_candles[ckey] = candles
             if yahoo_symbol in _SWISSQUOTE_PAIR_MAP:
                 spot_mid = await self._fetch_swissquote_mid(yahoo_symbol)

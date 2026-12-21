@@ -3347,9 +3347,13 @@ def test_auth_login_gmail_oauth_and_auto_scan_defaults(tmp_path):
     app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
     with TestClient(app) as tc:
         html = tc.get("/").text
-        assert 'id="loginEmail"' in html
-        assert 'id="googleLoginBtn"' in html
+        assert 'id="loginEmail"' not in html
+        assert 'id="googleLoginBtn"' not in html
+        assert 'id="pinInput"' in html
         assert 'id="logoutBtn"' in html
+        assert 'id="copilotInput"' in html
+        assert 'id="scanModeBtn"' in html
+        assert 'Pro Backtest Report' in html
 
         st = tc.get("/api/auth/status").json()
         assert st["pin_required"] is True
@@ -3372,6 +3376,42 @@ def test_auth_login_gmail_oauth_and_auto_scan_defaults(tmp_path):
         # Logout clears session cookie
         tc.post("/api/auth/logout")
         assert tc.get("/api/protections").status_code == 401
+
+
+def test_sanitize_outlier_candles_and_scan_mode_toggle(tmp_path):
+    """Outlier middle-bar glitch spikes are clamped across pairs, and /api/scan-mode toggles live."""
+    from dhan_bot.dhan_client import PublicNSEFeed
+
+    bars = [
+        Candle(ts=1700000000 + i * 60, open=100.0, high=100.2, low=99.8, close=100.0, volume=10.0)
+        for i in range(15)
+    ]
+    # Inject a giant isolated middle-bar glitch spike
+    bars[7] = Candle(ts=1700000000 + 7 * 60, open=100.0, high=115.0, low=90.0, close=112.0, volume=10.0)
+    cleaned = PublicNSEFeed._sanitize_outlier_candles(bars, prec=3)
+    assert cleaned[7].high < 102.0
+    assert cleaned[7].low > 98.0
+    assert cleaned[7].close == 100.0
+
+    cfg = Settings(
+        data_dir=tmp_path,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        dashboard_pin="",
+        enable_background_scanner=True,
+        on_demand_scan_only=False,
+    )
+    feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
+    app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
+    with TestClient(app) as tc:
+        r1 = tc.post("/api/scan-mode", json={"on_demand_scan_only": True, "enable_background_scanner": False})
+        assert r1.status_code == 200
+        assert r1.json()["on_demand_scan_only"] is True
+        assert r1.json()["background_scanner"] is False
+        r2 = tc.post("/api/scan-mode", json={"on_demand_scan_only": False, "enable_background_scanner": True})
+        assert r2.status_code == 200
+        assert r2.json()["on_demand_scan_only"] is False
+        assert r2.json()["background_scanner"] is True
 
 
 
