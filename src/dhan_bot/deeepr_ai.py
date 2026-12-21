@@ -345,7 +345,7 @@ def apply_custom_strategy_signal(
 
     rsi_buy_max = float(rsi_buy_m.group(1)) if rsi_buy_m else 70.0
     rsi_sell_min = float(rsi_sell_m.group(1)) if rsi_sell_m else 30.0
-    adx_min = float(adx_m.group(1)) if adx_m else 18.0
+    adx_min = float(adx_m.group(1)) if adx_m else 14.0
     sl_mult = max(0.5, float(sl_m.group(1))) if sl_m else 1.5
     tp_mult = max(1.0, float(tp_m.group(1))) if tp_m else 2.5
     use_macd = "macd" in low

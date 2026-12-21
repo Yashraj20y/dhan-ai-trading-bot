@@ -393,8 +393,8 @@ def analyze_symbol(
     fast_p, slow_p, macro_p = (5, 13, 50) if is_scalp else (9, 21, 50)
     rsi_p, atr_p, adx_p = (9, 10, 10) if is_scalp else (14, 14, 14)
     macd_cfg = (6, 13, 5) if is_scalp else (12, 26, 9)
-    adx_min = 16.0 if is_scalp else 18.0
-    adx_trend_min = 17.5 if is_scalp else 19.0
+    adx_min = 13.5 if is_scalp else 15.5
+    adx_trend_min = 15.0 if is_scalp else 16.5
 
     closes = [c.close for c in candles]
     ema_fast = compute_ema(closes, fast_p)
@@ -635,7 +635,7 @@ def analyze_symbol(
     qptp_bull = qptp.pinpoint_signal == "BUY" and htf_bias != "BEAR" and scalp_bull_ok and not_overextended and not is_sideways_chop
     qptp_bear = qptp.pinpoint_signal == "SELL" and htf_bias != "BULL" and scalp_bear_ok and not_overextended and not is_sideways_chop
 
-    if is_sideways_chop or (qptp.direction == 0 and adx < 17.0 and not (sweep_bull or sweep_bear)):
+    if is_sideways_chop or (qptp.direction == 0 and adx < 14.5 and not (sweep_bull or sweep_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
