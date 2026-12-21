@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 @dataclass(slots=True)
 class QuantPulseResult:
     direction: Literal[1, -1, 0]  # 1=Uptrend, -1=Downtrend, 0=Sideways
+    last_marker_dir: Literal[1, -1, 0]  # Direction of latest YASH chart arrow
     pinpoint_signal: Literal["BUY", "SELL", "NONE"]
     pulse_line: float
     efficiency_ratio: float
@@ -40,6 +41,7 @@ def compute_quant_pulse(
         last = candles[-1] if candles else Candle(ts=0, open=0.0, high=0.0, low=0.0, close=0.0, volume=0.0)
         return QuantPulseResult(
             direction=0,
+            last_marker_dir=0,
             pinpoint_signal="NONE",
             pulse_line=round(last.close, prec),
             efficiency_ratio=0.0,
@@ -212,8 +214,13 @@ def compute_quant_pulse(
     ]
     clean_markers = [{k: v for k, v in m.items() if k != "_idx"} for m in markers[-12:]]
 
+    last_m_dir: Literal[1, -1, 0] = 0
+    if clean_markers:
+        last_m_dir = 1 if clean_markers[-1]["text"] == "YASH BUY" else -1
+
     return QuantPulseResult(
         direction=1 if cur_dir == 1 else (-1 if cur_dir == -1 else 0),
+        last_marker_dir=last_m_dir,
         pinpoint_signal=pinpoint,
         pulse_line=round(cur_pulse, prec),
         efficiency_ratio=round(cur_er, 2),
