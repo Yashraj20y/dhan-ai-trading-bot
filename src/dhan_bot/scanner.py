@@ -83,6 +83,7 @@ class ScanSignal(BaseModel):
     chart_pulse: list[dict[str, float | int]] = []
     chart_markers: list[dict[str, object]] = []
     qptp_dir: int = 0
+    qptp_major_reversal: bool = False
     reason: str
     dhan_security_id: str | None = None
     dhan_segment: str = "NSE_EQ"
@@ -747,6 +748,15 @@ def analyze_symbol(
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
+    elif action == "WAIT" and not is_sideways_chop and adx >= 12.0:
+        if qptp.direction == 1 and qptp.last_marker_dir == 1 and price > qptp.pulse_line and htf_bias != "BEAR" and abs(price - qptp.pulse_line) <= atr * 3.5:
+            action = "BUY"
+            confidence = min(88, int(76 + qptp.confidence_boost))
+            reason = f"YASH Active Uptrend BUY ({qptp.reason})"
+        elif qptp.direction == -1 and qptp.last_marker_dir == -1 and price < qptp.pulse_line and htf_bias != "BULL" and abs(price - qptp.pulse_line) <= atr * 3.5:
+            action = "SELL"
+            confidence = min(88, int(76 + qptp.confidence_boost))
+            reason = f"YASH Active Downtrend SELL ({qptp.reason})"
 
     # Use wider wick-safe SL buffer with hard minimum floor so quiet ATR never produces a micro-SL
     is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
@@ -897,6 +907,7 @@ def analyze_symbol(
         chart_pulse=qptp.chart_pulse,
         chart_markers=qptp.chart_markers,
         qptp_dir=qptp.direction,
+        qptp_major_reversal=qptp.major_reversal,
         reason=reason,
         dhan_security_id=dhan_security_id,
         dhan_segment=dhan_segment,

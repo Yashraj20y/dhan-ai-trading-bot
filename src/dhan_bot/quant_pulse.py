@@ -27,6 +27,7 @@ class QuantPulseResult:
     reason: str
     chart_pulse: list[dict[str, float | int]]
     chart_markers: list[dict[str, object]]
+    major_reversal: bool = False
 
 
 def compute_quant_pulse(
@@ -106,8 +107,10 @@ def compute_quant_pulse(
             (candles[i].high - candles[i].close) / bar_rng >= 0.45 or er >= 0.45
         )
 
-        # Sideways chop guard: low Kaufman Efficiency Ratio
-        is_chop = er < 0.22
+        # Sideways / weak micro-move chop guard: require strong Kaufman ER & healthy volatility
+        avg_atr_20 = sum(atr[max(start, i - 19) : i + 1]) / max(1, i - max(start, i - 19) + 1)
+        vol_pulse = cur_atr / max(avg_atr_20, 1e-9)
+        is_chop = er < 0.28 or vol_pulse < 0.80
 
         if prev_dir == 1:
             p_val = max(prev_pulse, lower_band)
@@ -130,12 +133,12 @@ def compute_quant_pulse(
             else:
                 new_dir = -1
         else:
-            macro_bull = candles[i].close > macro_arr[i] or er >= 0.45
-            macro_bear = candles[i].close < macro_arr[i] or er >= 0.45
-            if not is_chop and macro_bull and (c3 > cur_atr * 0.28 or c2 > cur_atr * 0.26 or (er >= 0.45 and c3 > 0)) and bull_close and candles[i].close > adapt_arr[i]:
+            macro_bull = candles[i].close > macro_arr[i] or er >= 0.48
+            macro_bear = candles[i].close < macro_arr[i] or er >= 0.48
+            if not is_chop and macro_bull and (c3 > cur_atr * 0.45 or (er >= 0.45 and c3 > 0)) and bull_close and candles[i].close > adapt_arr[i]:
                 new_dir = 1
                 p_val = lower_band
-            elif not is_chop and macro_bear and (c3 < -cur_atr * 0.28 or c2 < -cur_atr * 0.26 or (er >= 0.45 and c3 < 0)) and bear_close and candles[i].close < adapt_arr[i]:
+            elif not is_chop and macro_bear and (c3 < -cur_atr * 0.45 or (er >= 0.45 and c3 < 0)) and bear_close and candles[i].close < adapt_arr[i]:
                 new_dir = -1
                 p_val = upper_band
             else:
@@ -145,15 +148,16 @@ def compute_quant_pulse(
         dir_arr[i] = new_dir
         pulse_arr[i] = p_val
 
-        # Record Pinpoint Entry Markers on the chart (ignition OR pullback bounce off QPTP baseline)
-        if i >= n - 120:
+        # Record Pinpoint Entry Markers ONLY on closed candles (i < n - 1) over full history so arrows never shift or disappear!
+        if i < n - 1:
             near_pulse = (
                 candles[i].low <= adapt_arr[i] + cur_atr * 0.35 and candles[i].close > adapt_arr[i]
             ) if new_dir == 1 else (
                 candles[i].high >= adapt_arr[i] - cur_atr * 0.35 and candles[i].close < adapt_arr[i]
             )
-            if new_dir == 1 and er >= 0.30 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close and candles[i].close > candles[i - 1].high) or (prev_dir == 1 and near_pulse and bull_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 8:
+            is_major_flip = abs(c3) >= cur_atr * 0.75 and er >= 0.42
+            if new_dir == 1 and er >= 0.34 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close and candles[i].close > candles[i - 1].high) or (prev_dir == 1 and near_pulse and bull_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 8 or (is_major_flip and markers[-1]["shape"] == "arrowDown"):
                     markers.append(
                         {
                             "_idx": i,
@@ -164,8 +168,8 @@ def compute_quant_pulse(
                             "text": "YASH BUY",
                         }
                     )
-            elif new_dir == -1 and er >= 0.30 and candles[i].close < macro_arr[i] and ((prev_dir != -1 and bear_close and candles[i].close < candles[i - 1].low) or (prev_dir == -1 and near_pulse and bear_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 8:
+            elif new_dir == -1 and er >= 0.34 and candles[i].close < macro_arr[i] and ((prev_dir != -1 and bear_close and candles[i].close < candles[i - 1].low) or (prev_dir == -1 and near_pulse and bear_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 8 or (is_major_flip and markers[-1]["shape"] == "arrowUp"):
                     markers.append(
                         {
                             "_idx": i,
@@ -189,18 +193,18 @@ def compute_quant_pulse(
     boost = 0
     reason = f"YASH Sideways Filter (ER {cur_er:.2f})"
 
-    if cur_dir == 1 and cur_er >= 0.24 and c3_now > 0:
-        near_zone = c_last.low <= adapt_arr[-1] + cur_atr * 0.65 or dir_arr[-2] != 1 or dir_arr[-3] != 1
-        strong_close = (c_last.close - c_last.low) / rng_last >= 0.48
+    if cur_dir == 1 and cur_er >= 0.34 and c3_now > cur_atr * 0.45:
+        near_zone = c_last.low <= adapt_arr[-1] + cur_atr * 0.55 or dir_arr[-2] != 1 or dir_arr[-3] != 1
+        strong_close = (c_last.close - c_last.low) / rng_last >= 0.52
         if near_zone and strong_close:
             pinpoint = "BUY"
-            boost = 6 if cur_er >= 0.38 else 4
+            boost = 6 if cur_er >= 0.45 else 4
             reason = f"YASH Pinpoint Uptrend (ER {cur_er:.2f}, 3-bar +{c3_now:.{prec}f})"
         else:
             reason = f"YASH Uptrend Active (ER {cur_er:.2f})"
-    elif cur_dir == -1 and cur_er >= 0.24 and c3_now < 0:
-        near_zone = c_last.high >= adapt_arr[-1] - cur_atr * 0.65 or dir_arr[-2] != -1 or dir_arr[-3] != -1
-        strong_close = (c_last.high - c_last.close) / rng_last >= 0.48
+    elif cur_dir == -1 and cur_er >= 0.34 and c3_now < -cur_atr * 0.45:
+        near_zone = c_last.high >= adapt_arr[-1] - cur_atr * 0.55 or dir_arr[-2] != -1 or dir_arr[-3] != -1
+        strong_close = (c_last.high - c_last.close) / rng_last >= 0.52
         if near_zone and strong_close:
             pinpoint = "SELL"
             boost = 6 if cur_er >= 0.38 else 4
@@ -218,10 +222,12 @@ def compute_quant_pulse(
     if clean_markers:
         last_m_dir = 1 if clean_markers[-1]["text"] == "YASH BUY" else -1
 
+    major_rev = (cur_dir != 0 and abs(c3_now) >= cur_atr * 0.75 and cur_er >= 0.42)
     return QuantPulseResult(
         direction=1 if cur_dir == 1 else (-1 if cur_dir == -1 else 0),
         last_marker_dir=last_m_dir,
         pinpoint_signal=pinpoint,
+        major_reversal=major_rev,
         pulse_line=round(cur_pulse, prec),
         efficiency_ratio=round(cur_er, 2),
         confidence_boost=boost,

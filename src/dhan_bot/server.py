@@ -403,10 +403,10 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock on confirmed opposite signal OR when our Yash Trend Pulse (YASH) flips opposite
+            # Unlock on confirmed opposite signal OR major YASH reversal move
             trend_broken = open_pos is None and (
-                (active.action == "BUY" and (fresh.action == "SELL" or fresh.qptp_dir == -1))
-                or (active.action == "SELL" and (fresh.action == "BUY" or fresh.qptp_dir == 1))
+                (active.action == "BUY" and (fresh.action == "SELL" or (fresh.qptp_dir == -1 and fresh.qptp_major_reversal)))
+                or (active.action == "SELL" and (fresh.action == "BUY" or (fresh.qptp_dir == 1 and fresh.qptp_major_reversal)))
             )
 
             if sl_hit or t3_hit or trend_broken:
@@ -1434,7 +1434,10 @@ def create_app(
                         prev_dir = last_trade_directions.get(skey)
                         sym_esc = html_escape(s.symbol)
                         if prev_dir in ("BUY", "SELL") and prev_dir != s.action:
-                            header = f"🔄 <b>REVERSAL: {sym_esc} → {s.action} ({timeframe})</b>"
+                            header = (
+                                f"🔄 <b>REVERSAL: {sym_esc} → {s.action} ({timeframe})</b>\n"
+                                f"⚠️ <b>CANCEL YOUR {prev_dir} TRADE &amp; TAKE {s.action} SIDE!</b>"
+                            )
                         else:
                             header = f"{icon} <b>{s.action} SIGNAL: {sym_esc} ({timeframe})</b>"
                         is_limit_order = s.entry_price is not None and (
