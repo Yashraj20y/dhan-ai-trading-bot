@@ -1447,8 +1447,13 @@ function applyLiveCandleTick(symbol, timeframe, bar, precision) {
     lastRenderedMaxTs = Math.max(lastRenderedMaxTs, t);
     liveBarCache[`${symbol}|${timeframe}`] = Object.assign({ updatedAt: Date.now() }, candle);
     activeHoverMeta.byTime[t] = candle;
-    if (isNewCandle && tvChart && tvChart.timeScale().scrollPosition() <= 3) {
-      tvChart.timeScale().scrollToRealTime();
+    if (isNewCandle) {
+      if (tvChart && tvChart.timeScale().scrollPosition() <= 3) {
+        tvChart.timeScale().scrollToRealTime();
+      }
+      setTimeout(() => {
+        if (!isScanning && selectedSymbol === symbol) scanMarket(false, false);
+      }, 600);
     }
   } catch (_) {
     return;
