@@ -219,7 +219,7 @@ def compute_historical_setup_stats(
 
     is_scalp = timeframe == "1m"
     fast_p, slow_p = (5, 13) if is_scalp else (9, 21)
-    tp_mults = (0.60, 1.15, 1.75) if is_scalp else (1.0, 1.85, 2.75)
+    tp_mults = (0.50, 0.95, 1.45) if is_scalp else ((0.55, 1.05, 1.60) if timeframe == "5m" else (0.65, 1.25, 1.85))
     closes = [c.close for c in window]
     ema_f = compute_ema(closes, fast_p)
     ema_s = compute_ema(closes, slow_p)
@@ -754,7 +754,7 @@ def analyze_symbol(
     else:
         min_risk_pct = 0.0024 if is_scalp else 0.0030
         max_atr_mult = 2.8 if is_scalp else 2.8
-    tp_mults = (0.60, 1.15, 1.75) if is_scalp else (1.0, 1.85, 2.75)
+    tp_mults = (0.50, 0.95, 1.45) if is_scalp else ((0.55, 1.05, 1.60) if timeframe == "5m" else (0.65, 1.25, 1.85))
     limit_ext_atr = 0.70 if is_scalp else 0.95
     sl_sweep_atr = 0.65 if is_scalp else 0.45
 
