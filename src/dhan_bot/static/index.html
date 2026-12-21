@@ -1016,41 +1016,60 @@ async function toggleScanMode() {
   }
 }
 
+let resetPauseUntil = 0;
+
 setInterval(() => {
   const autoEl = document.getElementById("autoRefresh");
-  if (autoEl && autoEl.checked && !isScanning && !document.getElementById("pinBox").classList.contains("open")) {
+  if (autoEl && autoEl.checked && !isScanning && Date.now() >= resetPauseUntil && !document.getElementById("pinBox").classList.contains("open")) {
     scanMarket(false, true);
   }
 }, 15000);
 
 async function resetSignalLocks() {
+  resetPauseUntil = Date.now() + 60000;
   const sym = selectedSymbol || "";
   const qs = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
   await apiFetch(`/api/signals/reset${qs}`, { method: "POST" });
+  tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
+  tvPriceLines = [];
+  lastPriceLinesKey = "";
   if (sym) {
     latestSignals = latestSignals.filter(x => x.symbol !== sym);
     delete latestVerdicts[sym];
+    delete latestCouncils[sym];
     renderSignals();
+    renderQuantCouncil();
     await loadStandbyChart(sym);
-    notify(`${sym} signal reset to Standby.`);
+    notify(`${sym} signal reset to Standby (60s auto-scan pause).`);
   } else {
     latestSignals = [];
     latestVerdicts = {};
+    latestCouncils = {};
+    standbyChartData = null;
     renderSignals();
+    renderQuantCouncil();
     notify("Signals reset to Standby.");
   }
 }
 
 async function resetAllSignals() {
+  resetPauseUntil = Date.now() + 60000;
   await apiFetch("/api/signals/reset", { method: "POST" });
+  tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
+  tvPriceLines = [];
+  lastPriceLinesKey = "";
   latestSignals = [];
   latestVerdicts = {};
+  latestCouncils = {};
+  standbyChartData = null;
   renderSignals();
+  renderQuantCouncil();
   if (selectedSymbol) await loadStandbyChart(selectedSymbol);
-  notify("All signals reset to Standby.");
+  notify("All signals reset to Standby (60s auto-scan pause).");
 }
 
 async function scanMarket(manual = false, scanAll = false) {
+  if (manual) resetPauseUntil = 0;
   if (isScanning) {
     pendingScan = true;
     return;
