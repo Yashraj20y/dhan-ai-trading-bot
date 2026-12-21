@@ -62,15 +62,20 @@ def compute_quant_pulse(
     for i in range(atr_period, n):
         atr[i] = (atr[i - 1] * (atr_period - 1) + tr[i]) / atr_period
 
-    # Efficiency Ratio (ER) + Adaptive Pulse Baseline + Ratcheted Trend State
+    # Efficiency Ratio (ER) + Adaptive Pulse Baseline + Macro EMA21 + Ratcheted Trend State
     er_arr = [0.0] * n
     adapt_arr = [candles[0].close] * n
+    macro_arr = [candles[0].close] * n
     pulse_arr = [candles[0].close] * n
     dir_arr: list[int] = [0] * n
     markers: list[dict[str, object]] = []
+    k_macro = 2.0 / 22.0
 
     start = max(er_period, atr_period)
+    for i in range(1, start):
+        macro_arr[i] = k_macro * candles[i].close + (1.0 - k_macro) * macro_arr[i - 1]
     for i in range(start, n):
+        macro_arr[i] = k_macro * candles[i].close + (1.0 - k_macro) * macro_arr[i - 1]
         net_move = candles[i].close - candles[i - er_period].close
         path_sum = sum(abs(candles[k].close - candles[k - 1].close) for k in range(i - er_period + 1, i + 1))
         er = min(1.0, abs(net_move) / path_sum) if path_sum > 1e-9 else 0.0
@@ -123,10 +128,12 @@ def compute_quant_pulse(
             else:
                 new_dir = -1
         else:
-            if not is_chop and (c3 > cur_atr * 0.28 or c2 > cur_atr * 0.26 or (er >= 0.45 and c3 > 0)) and bull_close and candles[i].close > adapt_arr[i]:
+            macro_bull = candles[i].close > macro_arr[i] or er >= 0.45
+            macro_bear = candles[i].close < macro_arr[i] or er >= 0.45
+            if not is_chop and macro_bull and (c3 > cur_atr * 0.28 or c2 > cur_atr * 0.26 or (er >= 0.45 and c3 > 0)) and bull_close and candles[i].close > adapt_arr[i]:
                 new_dir = 1
                 p_val = lower_band
-            elif not is_chop and (c3 < -cur_atr * 0.28 or c2 < -cur_atr * 0.26 or (er >= 0.45 and c3 < 0)) and bear_close and candles[i].close < adapt_arr[i]:
+            elif not is_chop and macro_bear and (c3 < -cur_atr * 0.28 or c2 < -cur_atr * 0.26 or (er >= 0.45 and c3 < 0)) and bear_close and candles[i].close < adapt_arr[i]:
                 new_dir = -1
                 p_val = upper_band
             else:
@@ -143,8 +150,8 @@ def compute_quant_pulse(
             ) if new_dir == 1 else (
                 candles[i].high >= adapt_arr[i] - cur_atr * 0.35 and candles[i].close < adapt_arr[i]
             )
-            if new_dir == 1 and er >= 0.27 and ((prev_dir != 1 and bull_close) or (prev_dir == 1 and near_pulse and bull_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 4 or markers[-1]["shape"] != "arrowUp":
+            if new_dir == 1 and er >= 0.30 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close) or (prev_dir == 1 and near_pulse and bull_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 5:
                     markers.append(
                         {
                             "_idx": i,
@@ -155,8 +162,8 @@ def compute_quant_pulse(
                             "text": "YASH BUY",
                         }
                     )
-            elif new_dir == -1 and er >= 0.27 and ((prev_dir != -1 and bear_close) or (prev_dir == -1 and near_pulse and bear_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 4 or markers[-1]["shape"] != "arrowDown":
+            elif new_dir == -1 and er >= 0.30 and candles[i].close < macro_arr[i] and ((prev_dir != -1 and bear_close) or (prev_dir == -1 and near_pulse and bear_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 5:
                     markers.append(
                         {
                             "_idx": i,
