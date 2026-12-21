@@ -737,6 +737,16 @@ def analyze_symbol(
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
 
+    # Ensure scanner action never contradicts our Yash Trend Pulse (YASH) direction
+    if action == "BUY" and qptp.direction == -1:
+        action = "WAIT"
+        confidence = 44
+        reason = f"Wait: YASH Indicator is Downtrend ({qptp.reason})"
+    elif action == "SELL" and qptp.direction == 1:
+        action = "WAIT"
+        confidence = 44
+        reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
+
     # Use wider wick-safe SL buffer with hard minimum floor so quiet ATR never produces a micro-SL
     is_crypto = dhan_segment == "CRYPTO" or symbol.endswith("-USD")
     is_fx = dhan_segment == "FX"
