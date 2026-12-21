@@ -383,9 +383,9 @@ def apply_custom_strategy_signal(
         and (not use_vwap or price <= vwap)
     )
 
-    buf = max(atr * (0.12 if base_sig.timeframe == "1m" else 0.25), price * 0.0003)
+    micro_buf = 10 ** -prec
     if bull_ok:
-        entry = round(price - buf, prec)
+        entry = round(price - micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
             update={
@@ -393,14 +393,14 @@ def apply_custom_strategy_signal(
                 "confidence": 82,
                 "entry_price": entry,
                 "stop_loss": round(entry - risk, prec),
-                "target_1": round(entry + risk * 0.55, prec),
-                "target_2": round(entry + risk * 1.10, prec),
+                "target_1": round(entry + risk * 0.85, prec),
+                "target_2": round(entry + risk * 1.50, prec),
                 "target_3": round(entry + risk * tp_mult, prec),
                 "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
             }
         )
     if bear_ok:
-        entry = round(price + buf, prec)
+        entry = round(price + micro_buf, prec)
         risk = max(atr * sl_mult, price * 0.001)
         return base_sig.model_copy(
             update={
@@ -408,8 +408,8 @@ def apply_custom_strategy_signal(
                 "confidence": 82,
                 "entry_price": entry,
                 "stop_loss": round(entry + risk, prec),
-                "target_1": round(entry - risk * 0.55, prec),
-                "target_2": round(entry - risk * 1.10, prec),
+                "target_1": round(entry - risk * 0.85, prec),
+                "target_2": round(entry - risk * 1.50, prec),
                 "target_3": round(entry - risk * tp_mult, prec),
                 "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
             }

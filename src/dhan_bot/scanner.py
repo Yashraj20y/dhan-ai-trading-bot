@@ -635,7 +635,7 @@ def analyze_symbol(
     qptp_bull = qptp.pinpoint_signal == "BUY" and htf_bias != "BEAR" and scalp_bull_ok and not_overextended and not is_sideways_chop
     qptp_bear = qptp.pinpoint_signal == "SELL" and htf_bias != "BULL" and scalp_bear_ok and not_overextended and not is_sideways_chop
 
-    if is_sideways_chop or (qptp.direction == 0 and adx < 14.5 and not (sweep_bull or sweep_bear)):
+    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (sweep_bull or sweep_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
@@ -777,10 +777,9 @@ def analyze_symbol(
         target_3 = None
     elif action == "SELL":
         recent_high = max(c.high for c in candles[-swing_bars:])
-        micro_buf = max(atr * 0.04, 10 ** -prec)
-        limit_zone = round(min(max(fast_now - atr * 0.05, price + micro_buf), price + atr * 0.10), prec)
-        # Keep Sell Limit tightly anchored right near breakout so limit orders fill reliably
-        entry_price = round(max(price + micro_buf, limit_zone), prec) if (fast_now - price) > atr * limit_ext_atr else round(price + micro_buf, prec)
+        micro_buf = 10 ** -prec
+        # Keep Sell entry tightly anchored 1 tick above live price so entries fill immediately without missing the move
+        entry_price = round(price + micro_buf, prec)
         # Add liquidity-sweep buffer behind swing high so wicks do not prematurely tag SL
         raw_risk = max((recent_high - entry_price) + atr * sl_sweep_atr, atr * (2.15 if is_scalp else 1.95))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
@@ -790,10 +789,9 @@ def analyze_symbol(
         target_3 = round(entry_price - risk * tp_mults[2], prec)
     else:
         recent_low = min(c.low for c in candles[-swing_bars:])
-        micro_buf = max(atr * 0.04, 10 ** -prec)
-        limit_zone = round(max(min(fast_now + atr * 0.05, price - micro_buf), price - atr * 0.10), prec)
-        # Keep Buy Limit tightly anchored right near breakout so limit orders fill reliably
-        entry_price = round(min(price - micro_buf, limit_zone), prec) if (price - fast_now) > atr * limit_ext_atr else round(price - micro_buf, prec)
+        micro_buf = 10 ** -prec
+        # Keep Buy entry tightly anchored 1 tick below live price so entries fill immediately without missing the move
+        entry_price = round(price - micro_buf, prec)
         # Add liquidity-sweep buffer below swing low so wicks do not prematurely tag SL
         raw_risk = max((entry_price - recent_low) + atr * sl_sweep_atr, atr * (2.15 if is_scalp else 1.95))
         risk = max(min(raw_risk, atr * max_atr_mult), entry_price * min_risk_pct)
