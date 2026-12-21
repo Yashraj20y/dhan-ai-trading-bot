@@ -1168,10 +1168,10 @@ async function scanMarket(manual = false, scanAll = false) {
     const hasActiveTradeSig = latestSignals.some(x => x.action === "BUY" || x.action === "SELL");
     if (hasActiveTradeSig) {
       if (!continuousTrackTimer) {
-        continuousTrackTarget = targetSym || null;
+        continuousTrackTarget = null;
         continuousTrackTimer = setInterval(() => {
           if (!isScanning && latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
-            scanMarket(false, !continuousTrackTarget);
+            scanMarket(false, true);
           } else if (!latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {
             clearInterval(continuousTrackTimer);
             continuousTrackTimer = null;
@@ -1810,16 +1810,26 @@ function renderDeepAI() {
     tvCandleSeries.setData(sortedCandles);
     tvEma9Series.setData(sortedEma9);
     tvEma21Series.setData(sortedEma21);
+    const minTs = sortedCandles.length ? sortedCandles[0].time : 0;
     if (tvPulseSeries) {
       const pulsePts = sortAsc((s.chart_pulse || []).map(p => ({
         time: Number(p.t),
         value: Number(p.v),
         color: p.d === 1 ? "#16c784" : (p.d === -1 ? "#ea3943" : "#64748b"),
-      })));
+      }))).filter(p => p.time >= minTs);
       tvPulseSeries.setData(pulsePts);
     }
     if (typeof tvCandleSeries.setMarkers === "function") {
-      const rawMarkers = (s.chart_markers || []).slice().sort((a, b) => Number(a.time) - Number(b.time));
+      const seenMarkerTs = new Set();
+      const rawMarkers = (s.chart_markers || [])
+        .filter(m => Number(m.time) >= minTs)
+        .sort((a, b) => Number(a.time) - Number(b.time))
+        .filter(m => {
+          const t = Number(m.time);
+          if (seenMarkerTs.has(t)) return false;
+          seenMarkerTs.add(t);
+          return true;
+        });
       tvCandleSeries.setMarkers(rawMarkers);
     }
 
@@ -1861,11 +1871,7 @@ function renderDeepAI() {
       lastRenderedMaxTs = lastSeriesTime;
       if (prevScrollPos <= 3) {
         tvChart.timeScale().scrollToRealTime();
-      } else if (prevTimeRange) {
-        tvChart.timeScale().setVisibleRange(prevTimeRange);
       }
-    } else if (prevScrollPos > 3 && prevTimeRange) {
-      tvChart.timeScale().setVisibleRange(prevTimeRange);
     }
     startLiveChartStream(s, prec);
   } else {
@@ -2250,7 +2256,7 @@ function restartAutoTimer() {
   }
   if (document.getElementById("autoRefresh").checked) {
     const ms = tfEl.value === "1m" ? 4000 : (tfEl.value === "5m" ? 7000 : 10000);
-    timerId = setInterval(scanMarket, ms);
+    timerId = setInterval(() => scanMarket(false, true), ms);
     tableLiveTimer = setInterval(refreshLiveTablePrices, 2000);
   }
 }

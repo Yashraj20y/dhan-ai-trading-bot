@@ -155,7 +155,7 @@ def compute_quant_pulse(
             ) if new_dir == 1 else (
                 candles[i].high >= adapt_arr[i] - cur_atr * 0.35 and candles[i].close < adapt_arr[i]
             )
-            is_major_flip = abs(c3) >= cur_atr * 0.75 and er >= 0.42
+            is_major_flip = abs(c3) >= cur_atr * 0.65 and er >= 0.38
             if new_dir == 1 and er >= 0.34 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close and candles[i].close > candles[i - 1].high) or (prev_dir == 1 and near_pulse and bull_close)):
                 if not markers or (i - int(markers[-1]["_idx"])) >= 8 or (is_major_flip and markers[-1]["shape"] == "arrowDown"):
                     markers.append(
