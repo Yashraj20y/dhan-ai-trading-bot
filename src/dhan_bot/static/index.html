@@ -1684,6 +1684,19 @@ function renderDeepAI() {
     const prec = pricePrec(s.symbol, s.price);
     tvCandleSeries.applyOptions({
       priceFormat: { type: "price", precision: prec, minMove: Number((10 ** -prec).toFixed(prec)) },
+      autoscaleInfoProvider: (original) => {
+        const res = original();
+        if (!res || !res.priceRange) return res;
+        let { minValue, maxValue } = res.priceRange;
+        [s.stop_loss, s.entry_price, s.target_1].forEach((lvl) => {
+          const v = Number(lvl);
+          if (Number.isFinite(v) && v > 0) {
+            minValue = Math.min(minValue, v);
+            maxValue = Math.max(maxValue, v);
+          }
+        });
+        return { priceRange: { minValue, maxValue } };
+      },
     });
 
     const stepSec = s.timeframe === "1m" ? 60 : (s.timeframe === "5m" ? 300 : (s.timeframe === "15m" ? 900 : 3600));

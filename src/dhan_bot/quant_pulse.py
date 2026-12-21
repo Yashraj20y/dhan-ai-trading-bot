@@ -150,8 +150,8 @@ def compute_quant_pulse(
             ) if new_dir == 1 else (
                 candles[i].high >= adapt_arr[i] - cur_atr * 0.35 and candles[i].close < adapt_arr[i]
             )
-            if new_dir == 1 and er >= 0.30 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close) or (prev_dir == 1 and near_pulse and bull_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 5:
+            if new_dir == 1 and er >= 0.30 and candles[i].close > macro_arr[i] and ((prev_dir != 1 and bull_close and candles[i].close > candles[i - 1].high) or (prev_dir == 1 and near_pulse and bull_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 8:
                     markers.append(
                         {
                             "_idx": i,
@@ -162,8 +162,8 @@ def compute_quant_pulse(
                             "text": "YASH BUY",
                         }
                     )
-            elif new_dir == -1 and er >= 0.30 and candles[i].close < macro_arr[i] and ((prev_dir != -1 and bear_close) or (prev_dir == -1 and near_pulse and bear_close)):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 5:
+            elif new_dir == -1 and er >= 0.30 and candles[i].close < macro_arr[i] and ((prev_dir != -1 and bear_close and candles[i].close < candles[i - 1].low) or (prev_dir == -1 and near_pulse and bear_close)):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 8:
                     markers.append(
                         {
                             "_idx": i,
