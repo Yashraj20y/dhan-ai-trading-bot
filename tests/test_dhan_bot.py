@@ -3413,6 +3413,14 @@ def test_sanitize_outlier_candles_and_scan_mode_toggle(tmp_path):
         assert r2.json()["on_demand_scan_only"] is False
         assert r2.json()["background_scanner"] is True
 
+        # Active locked signal must keep TP1/TP2/TP3 fixed even if fresh=true or price ticks
+        s1 = tc.get("/api/scan?timeframe=5m&trigger=manual&symbol=BTC-USD").json()["signals"][0]
+        if s1["action"] in ("BUY", "SELL"):
+            s2 = tc.get("/api/scan?timeframe=5m&trigger=manual&symbol=BTC-USD&fresh=true").json()["signals"][0]
+            assert s2["target_1"] == s1["target_1"]
+            assert s2["target_2"] == s1["target_2"]
+            assert s2["target_3"] == s1["target_3"]
+
 
 
 

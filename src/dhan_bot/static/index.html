@@ -1115,8 +1115,7 @@ async function scanMarket(manual = false, scanAll = false) {
 
     const scanReqStartedAt = Date.now();
     const symQuery = targetSym ? `&symbol=${encodeURIComponent(targetSym)}` : "";
-    const freshQuery = (manual && !scanAll) ? "&fresh=true" : "";
-    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}${freshQuery}`);
+    const res = await apiFetch(`/api/scan?timeframe=${encodeURIComponent(tf)}&trigger=${manual ? "manual" : "auto"}${symQuery}`);
     if (!res.ok) {
       const errBody = await readJsonSafe(res);
       throw new Error(errBody.detail || `Scan failed (${res.status})`);

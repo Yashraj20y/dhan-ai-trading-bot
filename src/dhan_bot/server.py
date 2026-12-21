@@ -1263,6 +1263,9 @@ def create_app(
                     raise HTTPException(status_code=404, detail=f"Symbol '{sym_u}' not in watchlist.")
             if force_fresh:
                 for w in items_to_scan:
+                    lk_existing = locked_signals.get((w.symbol, timeframe))
+                    if lk_existing is not None and lk_existing.action in ("BUY", "SELL"):
+                        continue
                     locked_signals.pop((w.symbol, timeframe), None)
                     lock_bar_ts.pop((w.symbol, timeframe), None)
                 _save_locks(locked_signals)
