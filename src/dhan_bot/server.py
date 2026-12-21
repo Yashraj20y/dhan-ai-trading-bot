@@ -1054,6 +1054,7 @@ def create_app(
         updated_closes = list(sig.chart_closes)
         updated_ema_fast = list(sig.chart_ema_fast)
         updated_ema_slow = list(sig.chart_ema_slow)
+        extra_qptp: dict[str, object] = {}
         if not updated_candles or updated_candles[-1].get("t", 0) < live_bar.ts:
             updated_candles.append(live_chart_bar)
             updated_closes.append(live_chart_bar["c"])
@@ -1063,11 +1064,19 @@ def create_app(
             if updated_ema_slow:
                 k_slow = 2.0 / 22.0
                 updated_ema_slow.append(round(live_bar.close * k_slow + updated_ema_slow[-1] * (1.0 - k_slow), prec))
-            if len(updated_candles) > 120:
-                updated_candles = updated_candles[-120:]
-                updated_closes = updated_closes[-120:]
-                updated_ema_fast = updated_ema_fast[-120:]
-                updated_ema_slow = updated_ema_slow[-120:]
+            if len(updated_candles) > 250:
+                updated_candles = updated_candles[-250:]
+                updated_closes = updated_closes[-250:]
+                updated_ema_fast = updated_ema_fast[-250:]
+                updated_ema_slow = updated_ema_slow[-250:]
+            from dhan_bot.quant_pulse import compute_quant_pulse as _cqp
+            qptp_live = _cqp(candles, prec=prec)
+            extra_qptp = {
+                "chart_pulse": qptp_live.chart_pulse,
+                "chart_markers": qptp_live.chart_markers,
+                "qptp_dir": qptp_live.direction,
+                "qptp_major_reversal": qptp_live.major_reversal,
+            }
         else:
             prev_bar = updated_candles[-1]
             merged_live_bar = {
@@ -1092,6 +1101,7 @@ def create_app(
                 "chart_closes": updated_closes,
                 "chart_ema_fast": updated_ema_fast,
                 "chart_ema_slow": updated_ema_slow,
+                **extra_qptp,
             }
         )
         # Preserve early Pullback LIMIT entry zones; only re-anchor immediate market entries to live price
@@ -2259,6 +2269,8 @@ def create_app(
             "chart_ema_fast": ema_f,
             "chart_ema_slow": ema_s,
             "chart_closes": [round(c.close, prec) for c in tail],
+            "chart_pulse": (lambda _q: _q.chart_pulse)(__import__("dhan_bot.quant_pulse", fromlist=["compute_quant_pulse"]).compute_quant_pulse(candles, prec=prec)),
+            "chart_markers": (lambda _q: _q.chart_markers)(__import__("dhan_bot.quant_pulse", fromlist=["compute_quant_pulse"]).compute_quant_pulse(candles, prec=prec)),
             "ai_factors": ["Standby chart loaded. Click 'Scan Market Now' to generate BUY/SELL signals."],
         }
 

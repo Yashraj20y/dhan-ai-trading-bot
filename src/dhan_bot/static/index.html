@@ -1891,16 +1891,17 @@ function renderDeepAI() {
       tvPulseSeries.setData(pulsePts);
     }
     if (typeof tvCandleSeries.setMarkers === "function") {
-      const seenMarkerTs = new Set();
-      const rawMarkers = (s.chart_markers || [])
-        .map(m => Object.assign({}, m, { time: Math.floor(Number(m.time) / stepSec) * stepSec }))
-        .filter(m => m.time >= minTs)
-        .sort((a, b) => a.time - b.time)
-        .filter(m => {
-          if (seenMarkerTs.has(m.time)) return false;
-          seenMarkerTs.add(m.time);
-          return true;
-        });
+      window._markerCacheByChart = window._markerCacheByChart || {};
+      const cacheMap = window._markerCacheByChart[chartKey] || new Map();
+      (s.chart_markers || []).forEach(m => {
+        const snapT = Math.floor(Number(m.time) / stepSec) * stepSec;
+        if (snapT >= minTs) cacheMap.set(snapT, Object.assign({}, m, { time: snapT }));
+      });
+      for (const tKey of Array.from(cacheMap.keys())) {
+        if (tKey < minTs) cacheMap.delete(tKey);
+      }
+      window._markerCacheByChart[chartKey] = cacheMap;
+      const rawMarkers = Array.from(cacheMap.values()).sort((a, b) => a.time - b.time);
       tvCandleSeries.setMarkers(rawMarkers);
     }
 
