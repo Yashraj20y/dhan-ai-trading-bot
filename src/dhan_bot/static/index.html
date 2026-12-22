@@ -145,6 +145,23 @@
     .qp-welcome-sub { font-size: 13px; color: #cbd5e1; letter-spacing: 0.4px; }
     .qp-welcome-prog { width: 220px; height: 4px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; }
     .qp-welcome-prog > div { height: 100%; background: linear-gradient(90deg, #22d3ee, #3b82f6, #fbbf24); animation: qpWelcomeBar 1.75s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    .qp-welcome-card {
+      background: linear-gradient(155deg, rgba(16, 28, 60, 0.92), rgba(6, 11, 26, 0.96));
+      border: 1.5px solid rgba(56, 189, 248, 0.42); border-radius: 24px; padding: 30px 34px;
+      box-shadow: 0 30px 70px rgba(0,0,0,0.85), 0 0 40px rgba(34,211,238,0.22), inset 0 1px 0 rgba(255,255,255,0.2);
+      transform: perspective(1000px) rotateX(3deg); display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 400px; width: 100%;
+    }
+    .qp-launch-btn {
+      margin-top: 6px; padding: 11px 24px; border-radius: 999px; font-size: 14px; font-weight: 800; letter-spacing: 0.5px;
+      background: linear-gradient(135deg, #22d3ee, #3b82f6, #fbbf24); background-size: 200% auto;
+      border: 1px solid rgba(255,255,255,0.35); color: #030712; cursor: pointer;
+      box-shadow: 0 10px 26px rgba(34, 211, 238, 0.45), inset 0 1px 0 rgba(255,255,255,0.6);
+      animation: qpShimmer 3s ease infinite;
+    }
+    #yash3dBg {
+      position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; opacity: 0.72;
+    }
+    [data-theme="light"] #yash3dBg { opacity: 0.28; }
     .qp-bot-logo { width: 28px; height: 28px; flex-shrink: 0; vertical-align: middle; filter: drop-shadow(0 4px 10px rgba(34, 211, 238, 0.45)); animation: qpFloat2D 3s ease-in-out infinite; }
     body::before {
       content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
@@ -347,29 +364,32 @@
   </style>
 </head>
 <body>
-<div id="qpWelcomeSplash" onclick="this.classList.add('hide')" title="Click to enter">
-  <svg class="qp-welcome-orb" width="112" height="112" viewBox="0 0 120 120" fill="none">
-    <defs>
-      <radialGradient id="qpCoreGrad" cx="38%" cy="32%" r="65%">
-        <stop offset="0%" stop-color="#67e8f9"/>
-        <stop offset="48%" stop-color="#3b82f6"/>
-        <stop offset="100%" stop-color="#1e1b4b"/>
-      </radialGradient>
-    </defs>
-    <g class="qp-orbit-cw">
-      <ellipse cx="60" cy="60" rx="52" ry="20" stroke="#22d3ee" stroke-width="2" stroke-dasharray="10 6" opacity="0.85"/>
-    </g>
-    <g class="qp-orbit-ccw">
-      <ellipse cx="60" cy="60" rx="22" ry="52" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="8 6" opacity="0.75"/>
-    </g>
-    <circle cx="60" cy="60" r="30" fill="url(#qpCoreGrad)" stroke="#67e8f9" stroke-width="2"/>
-    <rect x="43" y="51" width="34" height="16" rx="8" fill="#030712" stroke="#38bdf8" stroke-width="1.5"/>
-    <circle cx="53" cy="59" r="3.5" fill="#22d3ee"/>
-    <circle cx="67" cy="59" r="3.5" fill="#fbbf24"/>
-  </svg>
-  <div class="qp-welcome-title">QUANT PILOT &times; DHAN AI</div>
-  <div class="qp-welcome-sub">Initializing 3D Institutional Desk &amp; 7-Agent Intelligence...</div>
-  <div class="qp-welcome-prog"><div></div></div>
+<canvas id="yash3dBg"></canvas>
+<div id="qpWelcomeSplash">
+  <div class="qp-welcome-card">
+    <svg class="qp-welcome-orb" width="108" height="108" viewBox="0 0 120 120" fill="none">
+      <defs>
+        <radialGradient id="qpCoreGrad" cx="38%" cy="32%" r="65%">
+          <stop offset="0%" stop-color="#67e8f9"/>
+          <stop offset="48%" stop-color="#3b82f6"/>
+          <stop offset="100%" stop-color="#1e1b4b"/>
+        </radialGradient>
+      </defs>
+      <g class="qp-orbit-cw">
+        <ellipse cx="60" cy="60" rx="52" ry="20" stroke="#22d3ee" stroke-width="2" stroke-dasharray="10 6" opacity="0.85"/>
+      </g>
+      <g class="qp-orbit-ccw">
+        <ellipse cx="60" cy="60" rx="22" ry="52" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="8 6" opacity="0.75"/>
+      </g>
+      <circle cx="60" cy="60" r="30" fill="url(#qpCoreGrad)" stroke="#67e8f9" stroke-width="2"/>
+      <rect x="43" y="51" width="34" height="16" rx="8" fill="#030712" stroke="#38bdf8" stroke-width="1.5"/>
+      <circle cx="53" cy="59" r="3.5" fill="#22d3ee"/>
+      <circle cx="67" cy="59" r="3.5" fill="#fbbf24"/>
+    </svg>
+    <div class="qp-welcome-title">YASH BOT</div>
+    <div class="qp-welcome-sub">3D AI Trading Intelligence &amp; Self-Learning Desk</div>
+    <button class="qp-launch-btn" onclick="launchYashBot()">&#128640; Launch YASH BOT (Enter)</button>
+  </div>
 </div>
 <div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
 <div class="app-shell">
@@ -384,9 +404,9 @@
             <circle cx="27" cy="32" r="2.6" fill="#22d3ee"/>
             <circle cx="37" cy="32" r="2.6" fill="#fbbf24"/>
           </svg>
-          <span>QUANT PILOT</span>
+          <span>YASH BOT</span>
         </h1>
-        <small style="display:block;margin-top:2px;">Dhan AI Trading Desk</small>
+        <small style="display:block;margin-top:2px;">AI Trading Desk</small>
         <span id="qpSessionBadge" class="badge" style="margin-top:8px;border:1px solid rgba(34,211,238,0.35);background:rgba(34,211,238,0.1);color:var(--cyan);">SESSION</span>
       </div>
       <nav class="side-nav" id="sideNav">
@@ -421,7 +441,7 @@
             <circle cx="27" cy="32" r="2.6" fill="#22d3ee"/>
             <circle cx="37" cy="32" r="2.6" fill="#fbbf24"/>
           </svg>
-          <span>QUANT PILOT &times; DHAN AI</span>
+          <span>YASH BOT &times; AI TRADING DESK</span>
         </h1>
       </div>
       <small id="connStatus">On-Demand Mode Ready (Press Scan Market)...</small>
@@ -2891,10 +2911,75 @@ async function initDashboardStandby() {
 }
 
 initDashboardStandby();
-setTimeout(() => {
+function launchYashBot() {
   const sp = document.getElementById("qpWelcomeSplash");
   if (sp) sp.classList.add("hide");
-}, 1850);
+  try { sessionStorage.setItem("yash_bot_entered", "1"); } catch (_) {}
+}
+(function initYashSplashAnd3DBg() {
+  const sp = document.getElementById("qpWelcomeSplash");
+  try {
+    if (sp && sessionStorage.getItem("yash_bot_entered") === "1") sp.classList.add("hide");
+  } catch (_) {}
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && sp && !sp.classList.contains("hide")) launchYashBot();
+  });
+  const cv = document.getElementById("yash3dBg");
+  if (!cv || !cv.getContext) return;
+  const ctx = cv.getContext("2d");
+  let W = 0, H = 0, zOff = 0;
+  const pts = Array.from({ length: 44 }, (_, i) => ({
+    x: ((i * 73) % 200) - 100,
+    y: ((i * 41) % 120) - 60,
+    z: (i * 19) % 180 + 20,
+    c: i % 3 === 0 ? "#22d3ee" : (i % 3 === 1 ? "#3b82f6" : "#fbbf24"),
+  }));
+  const resize = () => { W = cv.width = window.innerWidth; H = cv.height = window.innerHeight; };
+  resize();
+  window.addEventListener("resize", resize);
+  const draw = () => {
+    if (!document.hidden && W > 0 && H > 0) {
+      ctx.clearRect(0, 0, W, H);
+      const hy = H * 0.44, cx = W * 0.5;
+      zOff = (zOff + 0.45) % 18;
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.16)";
+      ctx.lineWidth = 1;
+      for (let gx = -12; gx <= 12; gx++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + gx * 34, hy);
+        ctx.lineTo(cx + gx * 190, H);
+        ctx.stroke();
+      }
+      for (let gz = 1; gz <= 10; gz++) {
+        const d = (gz * 18 - zOff + 180) % 180 + 8;
+        const p = 240 / d;
+        const y = hy + p * 36;
+        if (y <= H) {
+          ctx.beginPath();
+          ctx.moveTo(0, y);
+          ctx.lineTo(W, y);
+          ctx.stroke();
+        }
+      }
+      pts.forEach(pt => {
+        pt.z -= 0.45;
+        if (pt.z < 12) pt.z = 190;
+        const s = 260 / pt.z;
+        const px = cx + pt.x * s;
+        const py = hy + pt.y * s;
+        const r = Math.max(1, Math.min(3.5, s * 0.55));
+        ctx.fillStyle = pt.c;
+        ctx.globalAlpha = Math.max(0.15, Math.min(0.85, 1 - pt.z / 200));
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+    }
+    requestAnimationFrame(draw);
+  };
+  requestAnimationFrame(draw);
+})();
 </script>
 </body>
 </html>
