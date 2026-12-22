@@ -381,7 +381,10 @@ class TradeMemoryEngine:
             if r.cause == "COUNTER_HTF" and (
                 (sig.action == "BUY" and htf_bias == "BEAR")
                 or (sig.action == "SELL" and htf_bias == "BULL")
-            ) and sig.confidence < 90:
+            ) and sig.confidence < 90 and not (
+                (sig.action == "BUY" and sig.qptp_dir == 1 and sig.adx >= 20.0)
+                or (sig.action == "SELL" and sig.qptp_dir == -1 and sig.adx >= 20.0)
+            ):
                 r.avoided_count += 1
                 blocked_reasons.append(f"Memory Rule blocked Counter-HTF {sig.action} (HTF={htf_bias})")
             elif r.cause == "LOW_ADX_CHOP" and r.min_adx > 0 and sig.adx < r.min_adx:
@@ -406,7 +409,8 @@ class TradeMemoryEngine:
                 sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost)
             elif r.cause == "CROSS_PAIR_SPIKE":
                 sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost or 0.25)
-                if sig.atr > 0 and abs(sig.price - sig.ema_fast) > sig.atr * 1.45 and sig.confidence < 88:
+                yash_aligned = (sig.action == "BUY" and sig.qptp_dir == 1) or (sig.action == "SELL" and sig.qptp_dir == -1)
+                if not yash_aligned and sig.atr > 0 and abs(sig.price - sig.ema_fast) > sig.atr * 1.45 and sig.confidence < 88:
                     r.avoided_count += 1
                     blocked_reasons.append("Cross-Pair Macro/News Spike Guard blocked overextended spike chase")
 
