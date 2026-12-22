@@ -766,18 +766,13 @@ def analyze_symbol(
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
 
-    # Ensure scanner action aligns with YASH, while letting strong live RES/SUP/Sweep reversals trigger immediately once YASH turns neutral/aligned
-    is_strong_zone_rev = (
-        ("Resistance Rejection" in reason or "Support Bounce" in reason or "Liquidity Sweep" in reason)
-        and abs(cur_bar.close - cur_bar.open) >= atr * 0.45
-        and adx >= 15.0
-    )
+    # Strictly enforce YASH indicator alignment: never emit BUY against YASH SELL or SELL against YASH BUY
     yash_bias = qptp.direction if qptp.direction != 0 else qptp.last_marker_dir
-    if action == "BUY" and yash_bias == -1 and not (is_strong_zone_rev and qptp.direction != -1):
+    if action == "BUY" and yash_bias == -1:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Downtrend ({qptp.reason})"
-    elif action == "SELL" and yash_bias == 1 and not (is_strong_zone_rev and qptp.direction != 1):
+    elif action == "SELL" and yash_bias == 1:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"

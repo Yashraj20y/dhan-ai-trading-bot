@@ -403,15 +403,19 @@ def create_app(
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
-            # Unlock on confirmed opposite signal, NEW opposite YASH chart arrow, or major YASH reversal move
+            # Unlock on confirmed opposite signal, NEW opposite YASH chart arrow, stale contradiction, or major YASH reversal move
             last_marker = fresh.chart_markers[-1] if fresh.chart_markers else {}
             last_marker_text = str(last_marker.get("text", ""))
             last_marker_ts = int(last_marker.get("time", 0) or 0)
             active_marker_ts = int(active.chart_markers[-1].get("time", 0) or 0) if active.chart_markers else 0
             is_new_yash_arrow = last_marker_ts > max(active_marker_ts, int(lock_bar_ts.get(key, 0) or 0))
+            contradicts_yash = (
+                (active.action == "BUY" and last_marker_text == "YASH SELL" and fresh.action != "BUY")
+                or (active.action == "SELL" and last_marker_text == "YASH BUY" and fresh.action != "SELL")
+            )
             trend_broken = open_pos is None and (
-                (active.action == "BUY" and (fresh.action == "SELL" or (is_new_yash_arrow and last_marker_text == "YASH SELL") or (fresh.qptp_dir == -1 and fresh.qptp_major_reversal)))
-                or (active.action == "SELL" and (fresh.action == "BUY" or (is_new_yash_arrow and last_marker_text == "YASH BUY") or (fresh.qptp_dir == 1 and fresh.qptp_major_reversal)))
+                (active.action == "BUY" and (fresh.action == "SELL" or (is_new_yash_arrow and last_marker_text == "YASH SELL") or (fresh.qptp_dir == -1 and fresh.qptp_major_reversal) or contradicts_yash))
+                or (active.action == "SELL" and (fresh.action == "BUY" or (is_new_yash_arrow and last_marker_text == "YASH BUY") or (fresh.qptp_dir == 1 and fresh.qptp_major_reversal) or contradicts_yash))
             )
 
             if sl_hit or t3_hit or trend_broken:
