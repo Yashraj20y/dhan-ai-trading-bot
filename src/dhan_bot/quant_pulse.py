@@ -230,7 +230,8 @@ def compute_quant_pulse(
     if clean_markers:
         last_m_dir = 1 if clean_markers[-1]["text"] == "YASH BUY" else -1
 
-    major_rev = (cur_dir != 0 and abs(c3_now) >= cur_atr * 0.75 and cur_er >= 0.42)
+    c2_now = c_last.close - candles[-3].close if n >= 3 else c3_now
+    major_rev = (cur_dir != 0 and ((abs(c3_now) >= cur_atr * 0.65 and cur_er >= 0.36) or (abs(c2_now) >= cur_atr * 0.65 and cur_er >= 0.34)))
     return QuantPulseResult(
         direction=1 if cur_dir == 1 else (-1 if cur_dir == -1 else 0),
         last_marker_dir=last_m_dir,

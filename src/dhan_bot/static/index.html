@@ -2583,6 +2583,13 @@ function restartAutoTimer() {
       }
     }, ms);
     tableLiveTimer = setInterval(refreshLiveTablePrices, 2000);
+  } else {
+    const ms = tfEl.value === "1m" ? 4000 : 8000;
+    timerId = setInterval(() => {
+      if (!isScanning && !document.hidden && Date.now() >= resetPauseUntil && selectedSymbol && latestSignals.some(x => x.symbol === selectedSymbol)) {
+        scanMarket(false, false);
+      }
+    }, ms);
   }
 }
 

@@ -382,7 +382,7 @@ def apply_custom_strategy_signal(
         and (not use_macd or mh > 0)
         and (not use_vwap or price >= vwap)
         and bull_confirmed
-        and (yash_eff_dir == 1 or adx >= 18.0)
+        and (yash_eff_dir == 1 or adx >= 14.5)
     )
     bear_ok = (
         allow_sell
@@ -393,7 +393,7 @@ def apply_custom_strategy_signal(
         and (not use_macd or mh < 0)
         and (not use_vwap or price <= vwap)
         and bear_confirmed
-        and (yash_eff_dir == -1 or adx >= 18.0)
+        and (yash_eff_dir == -1 or adx >= 14.5)
     )
 
     if base_sig.action in ("BUY", "SELL") and (
