@@ -88,6 +88,12 @@ class MemoryState(BaseModel):
 
 
 _CAUSE_TEMPLATES: dict[str, tuple[str, str, float, float]] = {
+    "CROSS_PAIR_SPIKE": (
+        "Cross-Pair Macro / News Spike Guard",
+        "Widens SL (+0.25x ATR) & blocks chasing sudden macro/news spike candles across all pairs",
+        0.0,
+        0.25,
+    ),
     "COUNTER_HTF": (
         "Block Counter-HTF Entries",
         "Blocks entries fighting higher-timeframe bias unless conviction >= 90%",
@@ -330,6 +336,11 @@ class TradeMemoryEngine:
                 self.state.adaptive_adx_floor = round(min(25.0, self.state.adaptive_adx_floor + 1.5), 1)
             if "TIGHT_SL_WICK" in causes:
                 self.state.adaptive_sl_boost = round(min(0.50, self.state.adaptive_sl_boost + 0.15), 2)
+            distinct_sl_syms = {l.symbol for l in self.state.lessons if l.outcome in ("LOSS_SL", "LOSS")} | {sym_u}
+            if len(distinct_sl_syms) >= 2 or "TIGHT_SL_WICK" in causes:
+                cross_title = self._activate_rule("ALL", "CROSS_PAIR_SPIKE")
+                if cross_title not in activated:
+                    activated.append(cross_title)
             lesson = MemoryLesson(
                 id=uuid.uuid4().hex[:8],
                 symbol=sym_u,
@@ -393,6 +404,11 @@ class TradeMemoryEngine:
                 blocked_reasons.append("Memory Rule blocked overextended EMA chase")
             elif r.cause == "TIGHT_SL_WICK" and r.atr_sl_boost > 0:
                 sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost)
+            elif r.cause == "CROSS_PAIR_SPIKE":
+                sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost or 0.25)
+                if sig.atr > 0 and abs(sig.price - sig.ema_fast) > sig.atr * 1.45 and sig.confidence < 88:
+                    r.avoided_count += 1
+                    blocked_reasons.append("Cross-Pair Macro/News Spike Guard blocked overextended spike chase")
 
         if blocked_reasons:
             self.save()

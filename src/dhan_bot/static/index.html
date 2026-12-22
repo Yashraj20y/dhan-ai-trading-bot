@@ -10,24 +10,25 @@
   <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
   <style>
     :root {
-      --bg: #070b14;
-      --card: rgba(15, 22, 41, 0.90);
-      --card-2: rgba(21, 30, 56, 0.94);
-      --border: rgba(148, 163, 184, 0.16);
-      --text: #e6ecf8;
+      --bg: #030712;
+      --card: rgba(12, 20, 42, 0.86);
+      --card-2: rgba(18, 29, 58, 0.92);
+      --border: rgba(56, 189, 248, 0.20);
+      --text: #f1f5f9;
       --muted: #94a3b8;
       --green: #10b981;
-      --green-bg: rgba(16, 185, 129, 0.14);
+      --green-bg: rgba(16, 185, 129, 0.16);
       --red: #f43f5e;
-      --red-bg: rgba(244, 63, 94, 0.15);
-      --amber: #f59e0b;
-      --amber-bg: rgba(245, 158, 11, 0.15);
+      --red-bg: rgba(244, 63, 94, 0.17);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.16);
       --blue: #3b82f6;
       --cyan: #22d3ee;
-      --sidebar-bg: rgba(10, 15, 30, 0.96);
-      --row-alt: rgba(255, 255, 255, 0.02);
-      --row-hover: rgba(56, 189, 248, 0.09);
-      --chart-bg: #070b17;
+      --gold: #fbbf24;
+      --sidebar-bg: rgba(7, 12, 28, 0.96);
+      --row-alt: rgba(56, 189, 248, 0.025);
+      --row-hover: rgba(56, 189, 248, 0.10);
+      --chart-bg: #050916;
     }
     [data-theme="light"] {
       --bg: #f1f5f9;
@@ -118,37 +119,66 @@
     @keyframes qpFloat2D { 0%, 100% { transform: translateY(0px); } 50% { transform: translateY(-3px); } }
     @keyframes qpBadgePopG { 0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.35); } 50% { box-shadow: 0 0 12px 2px rgba(16, 185, 129, 0.45); } }
     @keyframes qpBadgePopR { 0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.35); } 50% { box-shadow: 0 0 12px 2px rgba(244, 63, 94, 0.45); } }
-    @keyframes qpNodeGlow { 0%, 100% { filter: drop-shadow(0 0 4px rgba(34,211,238,0.55)); } 50% { filter: drop-shadow(0 0 11px rgba(139,92,246,0.9)); } }
+    @keyframes qpNodeGlow { 0%, 100% { filter: drop-shadow(0 0 4px rgba(34,211,238,0.55)); } 50% { filter: drop-shadow(0 0 12px rgba(251,191,36,0.85)); } }
+    @keyframes qpOrbitSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    @keyframes qpOrbitRev { from { transform: rotate(360deg); } to { transform: rotate(0deg); } }
+    @keyframes qpBotFloat { 0%, 100% { transform: translateY(0px) scale(1); } 50% { transform: translateY(-6px) scale(1.03); } }
+    @keyframes qpWelcomeBar { from { width: 0%; } to { width: 100%; } }
+    #qpWelcomeSplash {
+      position: fixed; inset: 0; z-index: 10000;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+      background: radial-gradient(circle at 50% 42%, rgba(18, 34, 74, 0.97), rgba(3, 7, 18, 0.99));
+      backdrop-filter: blur(22px);
+      transition: opacity 0.55s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.55s ease;
+      cursor: pointer; text-align: center; padding: 20px;
+    }
+    #qpWelcomeSplash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
+    .qp-welcome-orb { animation: qpBotFloat 2.4s ease-in-out infinite; filter: drop-shadow(0 18px 34px rgba(34, 211, 238, 0.35)); }
+    .qp-orbit-cw { transform-origin: 60px 60px; animation: qpOrbitSpin 7s linear infinite; }
+    .qp-orbit-ccw { transform-origin: 60px 60px; animation: qpOrbitRev 5s linear infinite; }
+    .qp-welcome-title {
+      font-size: 26px; font-weight: 800; letter-spacing: 1px;
+      background: linear-gradient(92deg, #67e8f9 0%, #3b82f6 45%, #fbbf24 100%);
+      background-size: 200% auto; animation: qpShimmer 3.2s ease infinite;
+      -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+    }
+    .qp-welcome-sub { font-size: 13px; color: #cbd5e1; letter-spacing: 0.4px; }
+    .qp-welcome-prog { width: 220px; height: 4px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; }
+    .qp-welcome-prog > div { height: 100%; background: linear-gradient(90deg, #22d3ee, #3b82f6, #fbbf24); animation: qpWelcomeBar 1.75s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    .qp-bot-logo { width: 28px; height: 28px; flex-shrink: 0; vertical-align: middle; filter: drop-shadow(0 4px 10px rgba(34, 211, 238, 0.45)); animation: qpFloat2D 3s ease-in-out infinite; }
     body::before {
       content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
       background-image:
-        linear-gradient(to right, rgba(34, 211, 238, 0.08) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(34, 211, 238, 0.08) 1px, transparent 1px);
-      background-size: 36px 36px;
-      animation: qpGridDrift 20s linear infinite;
+        linear-gradient(to right, rgba(34, 211, 238, 0.055) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(34, 211, 238, 0.055) 1px, transparent 1px);
+      background-size: 40px 40px;
+      animation: qpGridDrift 22s linear infinite;
     }
     body::after {
       content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
       background:
-        radial-gradient(620px circle at 12% 10%, rgba(34, 211, 238, 0.13), transparent 60%),
-        radial-gradient(560px circle at 88% 18%, rgba(139, 92, 246, 0.13), transparent 60%),
-        radial-gradient(520px circle at 50% 92%, rgba(16, 185, 129, 0.09), transparent 60%);
+        radial-gradient(680px circle at 10% 8%, rgba(34, 211, 238, 0.16), transparent 58%),
+        radial-gradient(600px circle at 90% 14%, rgba(59, 130, 246, 0.16), transparent 58%),
+        radial-gradient(540px circle at 50% 94%, rgba(251, 191, 36, 0.09), transparent 60%);
     }
     [data-theme="light"] body::before {
       background-image:
-        linear-gradient(to right, rgba(37, 99, 235, 0.08) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(37, 99, 235, 0.08) 1px, transparent 1px);
+        linear-gradient(to right, rgba(37, 99, 235, 0.06) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(37, 99, 235, 0.06) 1px, transparent 1px);
     }
-    [data-theme="light"] body::after { opacity: 0.45; }
+    [data-theme="light"] body::after { opacity: 0.4; }
     .app-shell { position: relative; z-index: 1; }
     .topbar {
-      background: linear-gradient(135deg, rgba(13, 21, 44, 0.95), rgba(20, 28, 58, 0.92)) !important;
-      backdrop-filter: blur(16px);
-      border: 1.5px solid rgba(34, 211, 238, 0.42) !important;
-      box-shadow: 6px 6px 0 rgba(34, 211, 238, 0.22), 0 12px 32px rgba(0, 0, 0, 0.35) !important;
-      animation: qpFadeUp 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+      background: linear-gradient(145deg, rgba(16, 28, 58, 0.92), rgba(8, 14, 32, 0.96)) !important;
+      backdrop-filter: blur(20px);
+      border: 1px solid rgba(56, 189, 248, 0.34) !important;
+      box-shadow:
+        0 20px 45px -12px rgba(0, 0, 0, 0.75),
+        0 4px 14px rgba(34, 211, 238, 0.14),
+        inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+      animation: qpFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    [data-theme="light"] .topbar { background: #ffffff !important; border-color: rgba(37, 99, 235, 0.35) !important; box-shadow: 5px 5px 0 rgba(37, 99, 235, 0.16), 0 6px 18px rgba(15, 23, 42, 0.08) !important; }
+    [data-theme="light"] .topbar { background: linear-gradient(145deg, #ffffff, #f8fafc) !important; border-color: rgba(37, 99, 235, 0.25) !important; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.14), inset 0 1px 0 #ffffff !important; }
     button { transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, border-color 0.16s ease; }
     button:hover { transform: translate(-1.5px, -1.5px); box-shadow: 3px 3px 0 rgba(34, 211, 238, 0.35), 0 6px 16px rgba(34, 211, 238, 0.2); }
     button:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgba(34, 211, 238, 0.25); }
@@ -213,32 +243,32 @@
       gap: 12px; margin-bottom: 18px;
     }
     .kpi {
-      background: linear-gradient(155deg, rgba(14, 26, 54, 0.94), rgba(10, 17, 38, 0.97));
-      backdrop-filter: blur(12px);
-      border: 1.5px solid rgba(34, 211, 238, 0.28); border-top: 3px solid var(--cyan);
-      border-radius: 14px; padding: 14px 16px;
-      box-shadow: 5px 5px 0 rgba(34, 211, 238, 0.16), 0 8px 24px rgba(0, 0, 0, 0.3);
-      transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
-      animation: qpFadeUp 0.35s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+      background: linear-gradient(155deg, rgba(18, 30, 62, 0.90), rgba(9, 15, 34, 0.96));
+      backdrop-filter: blur(16px);
+      border: 1px solid rgba(56, 189, 248, 0.26); border-top: 3px solid var(--cyan);
+      border-radius: 16px; padding: 14px 16px;
+      box-shadow: 0 16px 34px -10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+      animation: qpFadeUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards;
     }
-    .kpi:nth-child(1) { animation-delay: 0.03s; }
-    .kpi:nth-child(2) { border-top-color: #10b981; border-color: rgba(16, 185, 129, 0.32); box-shadow: 5px 5px 0 rgba(16, 185, 129, 0.16), 0 8px 24px rgba(0, 0, 0, 0.3); animation-delay: 0.07s; }
-    .kpi:nth-child(3) { border-top-color: #8b5cf6; border-color: rgba(139, 92, 246, 0.34); box-shadow: 5px 5px 0 rgba(139, 92, 246, 0.16), 0 8px 24px rgba(0, 0, 0, 0.3); animation-delay: 0.11s; }
-    .kpi:nth-child(4) { border-top-color: #f59e0b; border-color: rgba(245, 158, 11, 0.34); box-shadow: 5px 5px 0 rgba(245, 158, 11, 0.16), 0 8px 24px rgba(0, 0, 0, 0.3); animation-delay: 0.15s; }
-    .kpi:nth-child(5) { border-top-color: #f472b6; border-color: rgba(244, 114, 182, 0.34); box-shadow: 5px 5px 0 rgba(244, 114, 182, 0.16), 0 8px 24px rgba(0, 0, 0, 0.3); animation-delay: 0.19s; }
-    .kpi:hover { transform: translate(-2px, -3px); border-color: rgba(34, 211, 238, 0.6); box-shadow: 7px 7px 0 rgba(34, 211, 238, 0.24), 0 12px 26px rgba(0, 0, 0, 0.35); }
+    .kpi:nth-child(1) { animation-delay: 0.04s; }
+    .kpi:nth-child(2) { border-top-color: #10b981; border-color: rgba(16, 185, 129, 0.30); animation-delay: 0.08s; }
+    .kpi:nth-child(3) { border-top-color: #3b82f6; border-color: rgba(59, 130, 246, 0.32); animation-delay: 0.12s; }
+    .kpi:nth-child(4) { border-top-color: #fbbf24; border-color: rgba(251, 191, 36, 0.32); animation-delay: 0.16s; }
+    .kpi:nth-child(5) { border-top-color: #a855f7; border-color: rgba(168, 85, 247, 0.32); animation-delay: 0.20s; }
+    .kpi:hover { transform: perspective(900px) translateY(-5px) rotateX(2deg); border-color: rgba(34, 211, 238, 0.65); box-shadow: 0 24px 44px -12px rgba(0, 0, 0, 0.78), 0 0 22px rgba(34, 211, 238, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22); }
     .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 4px; }
     .kpi .val { font-size: 20px; font-weight: 700; }
     .panel {
       width: 100%; max-width: 100%; min-width: 0;
-      background: linear-gradient(165deg, rgba(14, 22, 44, 0.92), rgba(10, 15, 32, 0.95)); backdrop-filter: blur(14px);
-      border: 1.5px solid rgba(56, 189, 248, 0.26); border-radius: 16px; padding: 16px;
-      box-shadow: 6px 6px 0 rgba(34, 211, 238, 0.12), 0 12px 32px rgba(0, 0, 0, 0.34);
+      background: linear-gradient(160deg, rgba(14, 23, 48, 0.90), rgba(7, 12, 28, 0.96)); backdrop-filter: blur(18px);
+      border: 1px solid rgba(56, 189, 248, 0.24); border-radius: 18px; padding: 16px;
+      box-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.70), inset 0 1px 0 rgba(255, 255, 255, 0.11);
       margin-bottom: 18px; overflow-x: auto; -webkit-overflow-scrolling: touch;
-      animation: qpFadeUp 0.36s cubic-bezier(0.22, 1, 0.36, 1);
-      transition: border-color 0.2s ease, box-shadow 0.2s ease;
+      animation: qpFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+      transition: border-color 0.22s ease, box-shadow 0.22s ease;
     }
-    .panel:hover { border-color: rgba(34, 211, 238, 0.45); }
+    .panel:hover { border-color: rgba(34, 211, 238, 0.44); box-shadow: 0 24px 50px -12px rgba(0, 0, 0, 0.78), 0 0 20px rgba(56, 189, 248, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
     .panel-head {
       display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
       margin-bottom: 12px; max-width: 100%; min-width: 0;
@@ -317,12 +347,45 @@
   </style>
 </head>
 <body>
+<div id="qpWelcomeSplash" onclick="this.classList.add('hide')" title="Click to enter">
+  <svg class="qp-welcome-orb" width="112" height="112" viewBox="0 0 120 120" fill="none">
+    <defs>
+      <radialGradient id="qpCoreGrad" cx="38%" cy="32%" r="65%">
+        <stop offset="0%" stop-color="#67e8f9"/>
+        <stop offset="48%" stop-color="#3b82f6"/>
+        <stop offset="100%" stop-color="#1e1b4b"/>
+      </radialGradient>
+    </defs>
+    <g class="qp-orbit-cw">
+      <ellipse cx="60" cy="60" rx="52" ry="20" stroke="#22d3ee" stroke-width="2" stroke-dasharray="10 6" opacity="0.85"/>
+    </g>
+    <g class="qp-orbit-ccw">
+      <ellipse cx="60" cy="60" rx="22" ry="52" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="8 6" opacity="0.75"/>
+    </g>
+    <circle cx="60" cy="60" r="30" fill="url(#qpCoreGrad)" stroke="#67e8f9" stroke-width="2"/>
+    <rect x="43" y="51" width="34" height="16" rx="8" fill="#030712" stroke="#38bdf8" stroke-width="1.5"/>
+    <circle cx="53" cy="59" r="3.5" fill="#22d3ee"/>
+    <circle cx="67" cy="59" r="3.5" fill="#fbbf24"/>
+  </svg>
+  <div class="qp-welcome-title">QUANT PILOT &times; DHAN AI</div>
+  <div class="qp-welcome-sub">Initializing 3D Institutional Desk &amp; 7-Agent Intelligence...</div>
+  <div class="qp-welcome-prog"><div></div></div>
+</div>
 <div id="sidebarBackdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)"></div>
 <div class="app-shell">
   <aside class="sidebar" id="appSidebar">
     <div>
       <div class="brand">
-        <h1 style="font-size:17px;margin:0;"><span class="live-dot"></span>QUANT PILOT</h1>
+        <h1 style="font-size:17px;margin:0;display:flex;align-items:center;gap:8px;">
+          <svg class="qp-bot-logo" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="28" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="12 6"/>
+            <circle cx="32" cy="32" r="19" fill="#0f172a" stroke="#fbbf24" stroke-width="2"/>
+            <rect x="20" y="26" width="24" height="12" rx="6" fill="#020617" stroke="#38bdf8" stroke-width="1.5"/>
+            <circle cx="27" cy="32" r="2.6" fill="#22d3ee"/>
+            <circle cx="37" cy="32" r="2.6" fill="#fbbf24"/>
+          </svg>
+          <span>QUANT PILOT</span>
+        </h1>
         <small style="display:block;margin-top:2px;">Dhan AI Trading Desk</small>
         <span id="qpSessionBadge" class="badge" style="margin-top:8px;border:1px solid rgba(34,211,238,0.35);background:rgba(34,211,238,0.1);color:var(--cyan);">SESSION</span>
       </div>
@@ -350,7 +413,16 @@
     <div class="brand">
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <button class="btn-ghost mobile-nav-btn" onclick="toggleSidebar()" title="Menu">&#9776; Menu</button>
-        <h1><span class="live-dot"></span>QUANT PILOT &times; DHAN AI</h1>
+        <h1 style="display:flex;align-items:center;gap:9px;">
+          <svg class="qp-bot-logo" viewBox="0 0 64 64" fill="none">
+            <circle cx="32" cy="32" r="28" stroke="#22d3ee" stroke-width="2.5" stroke-dasharray="12 6"/>
+            <circle cx="32" cy="32" r="19" fill="#0f172a" stroke="#fbbf24" stroke-width="2"/>
+            <rect x="20" y="26" width="24" height="12" rx="6" fill="#020617" stroke="#38bdf8" stroke-width="1.5"/>
+            <circle cx="27" cy="32" r="2.6" fill="#22d3ee"/>
+            <circle cx="37" cy="32" r="2.6" fill="#fbbf24"/>
+          </svg>
+          <span>QUANT PILOT &times; DHAN AI</span>
+        </h1>
       </div>
       <small id="connStatus">On-Demand Mode Ready (Press Scan Market)...</small>
     </div>
@@ -698,15 +770,32 @@
     </div>
   </div>
 
-  <div class="panel">
-    <div class="panel-head"><h2>Recent Closed Trades</h2></div>
+  <div class="panel" id="journalPanel">
+    <div class="panel-head">
+      <h2>&#128211; Professional Trading Journal &amp; Self-Improvement Log</h2>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <select id="journalFilter" onchange="renderJournalTable()">
+          <option value="ALL">All Trades</option>
+          <option value="WIN">Wins Only</option>
+          <option value="LOSS">Losses / SL</option>
+        </select>
+        <button class="btn-ghost" onclick="exportJournalCsv()">&#11015; Export CSV</button>
+      </div>
+    </div>
+    <div id="journalStats" class="ai-metrics" style="grid-template-columns:repeat(auto-fit,minmax(135px,1fr));margin-bottom:12px;">
+      <div class="ai-stat"><div class="k">Total Trades</div><div class="v">0</div></div>
+      <div class="ai-stat"><div class="k">Win Rate</div><div class="v">0%</div></div>
+      <div class="ai-stat"><div class="k">Profit Factor</div><div class="v">0.00</div></div>
+      <div class="ai-stat"><div class="k">Avg Win / Loss</div><div class="v">&mdash;</div></div>
+      <div class="ai-stat"><div class="k">Best / Worst Pair</div><div class="v">&mdash;</div></div>
+    </div>
     <div style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;">
     <table>
       <thead>
-        <tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>PnL</th><th>Reason</th></tr>
+        <tr><th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Exit</th><th>Net PnL</th><th>Outcome</th><th>Setup / Reason</th></tr>
       </thead>
       <tbody id="closedBody">
-        <tr><td colspan="7" class="muted">No closed trades yet.</td></tr>
+        <tr><td colspan="8" class="muted">No closed trades yet.</td></tr>
       </tbody>
     </table>
     </div>
@@ -2219,23 +2308,69 @@ async function refreshPortfolio() {
     }).join("");
   }
 
+  window._lastClosedTrades = p.closed_trades || [];
+  renderJournalTable();
+}
+
+function renderJournalTable() {
+  const trades = window._lastClosedTrades || [];
+  const filterEl = document.getElementById("journalFilter");
+  const mode = filterEl ? filterEl.value : "ALL";
+  const wins = trades.filter(t => Number(t.pnl_inr) >= 0);
+  const losses = trades.filter(t => Number(t.pnl_inr) < 0);
+  const grossWin = wins.reduce((s, t) => s + Number(t.pnl_inr || 0), 0);
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + Number(t.pnl_inr || 0), 0));
+  const wr = trades.length ? ((wins.length / trades.length) * 100).toFixed(1) : "0.0";
+  const pf = grossLoss > 0 ? (grossWin / grossLoss).toFixed(2) : (grossWin > 0 ? "MAX" : "0.00");
+  const avgW = wins.length ? (grossWin / wins.length).toFixed(2) : "0";
+  const avgL = losses.length ? (grossLoss / losses.length).toFixed(2) : "0";
+  const bySym = {};
+  trades.forEach(t => { bySym[t.symbol] = (bySym[t.symbol] || 0) + Number(t.pnl_inr || 0); });
+  const symEntries = Object.entries(bySym).sort((a, b) => b[1] - a[1]);
+  const bestPair = symEntries.length ? `${symEntries[0][0]} (${symEntries[0][1] >= 0 ? "+" : ""}${symEntries[0][1].toFixed(1)})` : "—";
+  const statsEl = document.getElementById("journalStats");
+  if (statsEl) {
+    statsEl.innerHTML = `
+      <div class="ai-stat"><div class="k">Total Trades</div><div class="v">${trades.length} (${wins.length}W/${losses.length}L)</div></div>
+      <div class="ai-stat"><div class="k">Win Rate</div><div class="v ${Number(wr) >= 50 ? "pos" : "neg"}">${wr}%</div></div>
+      <div class="ai-stat"><div class="k">Profit Factor</div><div class="v">${pf}</div></div>
+      <div class="ai-stat"><div class="k">Avg Win / Loss</div><div class="v"><span class="pos">+${avgW}</span> / <span class="neg">-${avgL}</span></div></div>
+      <div class="ai-stat"><div class="k">Top Pair PnL</div><div class="v">${bestPair}</div></div>
+    `;
+  }
+  const filtered = trades.filter(t => mode === "ALL" || (mode === "WIN" ? Number(t.pnl_inr) >= 0 : Number(t.pnl_inr) < 0));
   const closedBody = document.getElementById("closedBody");
-  if (!p.closed_trades.length) {
-    closedBody.innerHTML = '<tr><td colspan="7" class="muted">No closed trades yet.</td></tr>';
+  if (!filtered.length) {
+    closedBody.innerHTML = '<tr><td colspan="8" class="muted">No matching closed trades yet.</td></tr>';
   } else {
-    closedBody.innerHTML = p.closed_trades.map(t => {
+    closedBody.innerHTML = filtered.map(t => {
       const tpfx = ccy(t.symbol);
+      const isWin = Number(t.pnl_inr) >= 0;
       return `<tr>
       <td><strong>${t.symbol}</strong></td>
       <td><span class="badge badge-${t.side}">${t.side}</span></td>
       <td>${t.quantity}</td>
       <td>${tpfx}${fmt(t.entry_price, t.symbol)}</td>
       <td>${tpfx}${fmt(t.exit_price, t.symbol)}</td>
-      <td class="${t.pnl_inr >= 0 ? "pos" : "neg"}">${t.pnl_inr >= 0 ? "+" : ""}${tpfx}${fmt(t.pnl_inr)}</td>
+      <td class="${isWin ? "pos" : "neg"}">${isWin ? "+" : ""}${tpfx}${fmt(t.pnl_inr)}</td>
+      <td><span class="badge ${isWin ? "badge-BUY" : "badge-SELL"}">${isWin ? "WIN" : "LOSS"}</span></td>
       <td class="muted">${t.reason}</td>
     </tr>`;
     }).join("");
   }
+}
+
+function exportJournalCsv() {
+  const trades = window._lastClosedTrades || [];
+  if (!trades.length) return notify("No closed trades to export yet.");
+  const rows = [["Symbol", "Side", "Qty", "Entry", "Exit", "PnL", "Reason"]];
+  trades.forEach(t => rows.push([t.symbol, t.side, t.quantity, t.entry_price, t.exit_price, t.pnl_inr, `"${String(t.reason || "").replace(/"/g, '""')}"`]));
+  const blob = new Blob([rows.map(r => r.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `quant_pilot_journal_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  notify("Trading Journal CSV exported.");
 }
 
 async function placeTrade(symbol, side) {
@@ -2756,6 +2891,10 @@ async function initDashboardStandby() {
 }
 
 initDashboardStandby();
+setTimeout(() => {
+  const sp = document.getElementById("qpWelcomeSplash");
+  if (sp) sp.classList.add("hide");
+}, 1850);
 </script>
 </body>
 </html>
