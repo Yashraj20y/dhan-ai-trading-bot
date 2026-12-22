@@ -145,57 +145,63 @@
     .qp-welcome-sub { font-size: 13px; color: #cbd5e1; letter-spacing: 0.4px; }
     .qp-welcome-prog { width: 220px; height: 4px; border-radius: 999px; background: rgba(148,163,184,0.2); overflow: hidden; }
     .qp-welcome-prog > div { height: 100%; background: linear-gradient(90deg, #22d3ee, #3b82f6, #fbbf24); animation: qpWelcomeBar 1.75s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
-    .qp-welcome-card {
-      background: linear-gradient(155deg, rgba(16, 28, 60, 0.92), rgba(6, 11, 26, 0.96));
-      border: 1.5px solid rgba(56, 189, 248, 0.42); border-radius: 24px; padding: 30px 34px;
-      box-shadow: 0 30px 70px rgba(0,0,0,0.85), 0 0 40px rgba(34,211,238,0.22), inset 0 1px 0 rgba(255,255,255,0.2);
-      transform: perspective(1000px) rotateX(3deg); display: flex; flex-direction: column; align-items: center; gap: 14px; max-width: 400px; width: 100%;
+    .pnl-cal-head { display:flex; align-items:center; justify-content:space-between; margin: 14px 0 8px; flex-wrap:wrap; gap:8px; }
+    .pnl-cal-grid { display:grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-bottom: 14px; }
+    .pnl-cal-dow { text-align:center; font-size:10px; font-weight:700; color:var(--muted); text-transform:uppercase; padding-bottom:2px; }
+    .pnl-cal-cell {
+      min-height: 54px; border-radius: 10px; padding: 6px; border: 1px solid rgba(148,163,184,0.14);
+      background: rgba(15, 23, 42, 0.55); display: flex; flex-direction: column; justify-content: space-between;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.05); transition: transform 0.15s ease, border-color 0.15s ease;
     }
-    .qp-launch-btn {
-      margin-top: 6px; padding: 11px 24px; border-radius: 999px; font-size: 14px; font-weight: 800; letter-spacing: 0.5px;
-      background: linear-gradient(135deg, #22d3ee, #3b82f6, #fbbf24); background-size: 200% auto;
-      border: 1px solid rgba(255,255,255,0.35); color: #030712; cursor: pointer;
-      box-shadow: 0 10px 26px rgba(34, 211, 238, 0.45), inset 0 1px 0 rgba(255,255,255,0.6);
-      animation: qpShimmer 3s ease infinite;
-    }
+    .pnl-cal-cell:hover { transform: translateY(-2px); border-color: rgba(56,189,248,0.4); }
+    .pnl-cal-cell.win { background: linear-gradient(145deg, rgba(16,185,129,0.20), rgba(6,78,59,0.28)); border-color: rgba(16,185,129,0.42); }
+    .pnl-cal-cell.loss { background: linear-gradient(145deg, rgba(244,63,94,0.20), rgba(136,19,55,0.28)); border-color: rgba(244,63,94,0.42); }
+    .pnl-cal-cell.empty { background: transparent; border-color: transparent; box-shadow: none; pointer-events: none; }
+    .pnl-cal-day { font-size: 10px; color: var(--muted); font-weight: 700; }
+    .pnl-cal-amt { font-size: 11px; font-weight: 800; }
+    .pnl-cal-cnt { font-size: 9px; color: var(--muted); }
+    [data-theme="light"] .pnl-cal-cell { background: #f8fafc; border-color: rgba(15,23,42,0.10); }
+    [data-theme="light"] .pnl-cal-cell.win { background: rgba(16,185,129,0.14); }
+    [data-theme="light"] .pnl-cal-cell.loss { background: rgba(244,63,94,0.14); }
+    #qpWelcomeSplash { display: none !important; }
     #yash3dBg {
-      position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; opacity: 0.72;
+      position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; opacity: 0.92;
     }
-    [data-theme="light"] #yash3dBg { opacity: 0.28; }
+    [data-theme="light"] #yash3dBg { opacity: 0.25; }
     .qp-bot-logo { width: 28px; height: 28px; flex-shrink: 0; vertical-align: middle; filter: drop-shadow(0 4px 10px rgba(34, 211, 238, 0.45)); animation: qpFloat2D 3s ease-in-out infinite; }
     body::before {
       content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
       background-image:
-        linear-gradient(to right, rgba(34, 211, 238, 0.055) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(34, 211, 238, 0.055) 1px, transparent 1px);
-      background-size: 40px 40px;
-      animation: qpGridDrift 22s linear infinite;
+        linear-gradient(to right, rgba(148, 163, 184, 0.025) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.025) 1px, transparent 1px);
+      background-size: 56px 56px;
     }
     body::after {
       content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 0;
       background:
-        radial-gradient(680px circle at 10% 8%, rgba(34, 211, 238, 0.16), transparent 58%),
-        radial-gradient(600px circle at 90% 14%, rgba(59, 130, 246, 0.16), transparent 58%),
-        radial-gradient(540px circle at 50% 94%, rgba(251, 191, 36, 0.09), transparent 60%);
+        radial-gradient(900px circle at 15% 12%, rgba(30, 64, 175, 0.16), transparent 62%),
+        radial-gradient(760px circle at 85% 22%, rgba(14, 116, 144, 0.14), transparent 62%);
     }
     [data-theme="light"] body::before {
       background-image:
-        linear-gradient(to right, rgba(37, 99, 235, 0.06) 1px, transparent 1px),
-        linear-gradient(to bottom, rgba(37, 99, 235, 0.06) 1px, transparent 1px);
+        linear-gradient(to right, rgba(37, 99, 235, 0.05) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(37, 99, 235, 0.05) 1px, transparent 1px);
     }
-    [data-theme="light"] body::after { opacity: 0.4; }
-    .app-shell { position: relative; z-index: 1; }
+    [data-theme="light"] body::after { opacity: 0.35; }
+    .app-shell { position: relative; }
+    .wrap { position: relative; z-index: 1; }
+    .sidebar { z-index: 70 !important; background: rgba(7, 12, 28, 0.88) !important; backdrop-filter: blur(22px); }
+    .sidebar-backdrop { z-index: 65 !important; }
     .topbar {
-      background: linear-gradient(145deg, rgba(16, 28, 58, 0.92), rgba(8, 14, 32, 0.96)) !important;
-      backdrop-filter: blur(20px);
-      border: 1px solid rgba(56, 189, 248, 0.34) !important;
+      background: linear-gradient(135deg, rgba(14, 24, 52, 0.72), rgba(8, 14, 34, 0.78)) !important;
+      backdrop-filter: blur(22px) saturate(140%);
+      border: 1px solid rgba(56, 189, 248, 0.32) !important;
       box-shadow:
-        0 20px 45px -12px rgba(0, 0, 0, 0.75),
-        0 4px 14px rgba(34, 211, 238, 0.14),
-        inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
-      animation: qpFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+        0 18px 40px -12px rgba(0, 0, 0, 0.65),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18) !important;
+      animation: qpFadeUp 0.35s cubic-bezier(0.22, 1, 0.36, 1);
     }
-    [data-theme="light"] .topbar { background: linear-gradient(145deg, #ffffff, #f8fafc) !important; border-color: rgba(37, 99, 235, 0.25) !important; box-shadow: 0 14px 32px -10px rgba(15, 23, 42, 0.14), inset 0 1px 0 #ffffff !important; }
+    [data-theme="light"] .topbar { background: rgba(255, 255, 255, 0.88) !important; border-color: rgba(37, 99, 235, 0.22) !important; box-shadow: 0 12px 28px -10px rgba(15, 23, 42, 0.12), inset 0 1px 0 #ffffff !important; }
     button { transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, border-color 0.16s ease; }
     button:hover { transform: translate(-1.5px, -1.5px); box-shadow: 3px 3px 0 rgba(34, 211, 238, 0.35), 0 6px 16px rgba(34, 211, 238, 0.2); }
     button:active { transform: translate(1px, 1px); box-shadow: 1px 1px 0 rgba(34, 211, 238, 0.25); }
@@ -260,11 +266,11 @@
       gap: 12px; margin-bottom: 18px;
     }
     .kpi {
-      background: linear-gradient(155deg, rgba(18, 30, 62, 0.90), rgba(9, 15, 34, 0.96));
-      backdrop-filter: blur(16px);
+      background: linear-gradient(150deg, rgba(16, 28, 58, 0.68), rgba(8, 14, 34, 0.76));
+      backdrop-filter: blur(18px) saturate(140%);
       border: 1px solid rgba(56, 189, 248, 0.26); border-top: 3px solid var(--cyan);
       border-radius: 16px; padding: 14px 16px;
-      box-shadow: 0 16px 34px -10px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.15);
       transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease, border-color 0.22s ease;
       animation: qpFadeUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) backwards;
     }
@@ -273,19 +279,19 @@
     .kpi:nth-child(3) { border-top-color: #3b82f6; border-color: rgba(59, 130, 246, 0.32); animation-delay: 0.12s; }
     .kpi:nth-child(4) { border-top-color: #fbbf24; border-color: rgba(251, 191, 36, 0.32); animation-delay: 0.16s; }
     .kpi:nth-child(5) { border-top-color: #a855f7; border-color: rgba(168, 85, 247, 0.32); animation-delay: 0.20s; }
-    .kpi:hover { transform: perspective(900px) translateY(-5px) rotateX(2deg); border-color: rgba(34, 211, 238, 0.65); box-shadow: 0 24px 44px -12px rgba(0, 0, 0, 0.78), 0 0 22px rgba(34, 211, 238, 0.20), inset 0 1px 0 rgba(255, 255, 255, 0.22); }
+    .kpi:hover { transform: perspective(900px) translateY(-5px) rotateX(2deg); border-color: rgba(34, 211, 238, 0.65); box-shadow: 0 22px 42px -12px rgba(0, 0, 0, 0.72), 0 0 22px rgba(34, 211, 238, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.24); }
     .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; margin-bottom: 4px; }
     .kpi .val { font-size: 20px; font-weight: 700; }
     .panel {
       width: 100%; max-width: 100%; min-width: 0;
-      background: linear-gradient(160deg, rgba(14, 23, 48, 0.90), rgba(7, 12, 28, 0.96)); backdrop-filter: blur(18px);
+      background: linear-gradient(158deg, rgba(13, 22, 46, 0.70), rgba(7, 12, 28, 0.78)); backdrop-filter: blur(20px) saturate(140%);
       border: 1px solid rgba(56, 189, 248, 0.24); border-radius: 18px; padding: 16px;
-      box-shadow: 0 20px 44px -12px rgba(0, 0, 0, 0.70), inset 0 1px 0 rgba(255, 255, 255, 0.11);
+      box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.64), inset 0 1px 0 rgba(255, 255, 255, 0.14);
       margin-bottom: 18px; overflow-x: auto; -webkit-overflow-scrolling: touch;
       animation: qpFadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1);
       transition: border-color 0.22s ease, box-shadow 0.22s ease;
     }
-    .panel:hover { border-color: rgba(34, 211, 238, 0.44); box-shadow: 0 24px 50px -12px rgba(0, 0, 0, 0.78), 0 0 20px rgba(56, 189, 248, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16); }
+    .panel:hover { border-color: rgba(34, 211, 238, 0.44); box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.74), 0 0 20px rgba(56, 189, 248, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.18); }
     .panel-head {
       display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
       margin-bottom: 12px; max-width: 100%; min-width: 0;
@@ -318,9 +324,9 @@
       padding: 12px 16px; border-radius: 10px; display: none; max-width: 420px; z-index: 99;
     }
     .ai-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: stretch; width: 100%; max-width: 100%; min-width: 0; }
-    .ai-card { min-width: 0; max-width: 100%; width: 100%; background: var(--card-2); border: 1.5px solid var(--border); border-radius: 14px; padding: 14px; overflow: hidden; box-shadow: 4px 4px 0 rgba(15, 23, 42, 0.45); animation: qpFadeUp 0.32s ease; }
+    .ai-card { min-width: 0; max-width: 100%; width: 100%; background: rgba(14, 24, 52, 0.68); backdrop-filter: blur(16px); border: 1px solid rgba(56, 189, 248, 0.26); border-radius: 16px; padding: 14px; overflow: hidden; box-shadow: 0 14px 32px -10px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.14); animation: qpFadeUp 0.32s ease; }
     .ai-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 10px 0; }
-    .ai-stat { background: rgba(11,16,32,0.72); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; transition: transform 0.15s ease, border-color 0.15s ease; }
+    .ai-stat { background: rgba(10, 17, 38, 0.62); border: 1px solid rgba(56, 189, 248, 0.18); border-radius: 12px; padding: 8px 10px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08); transition: transform 0.18s ease, border-color 0.18s ease; }
     .ai-stat:hover { transform: translate(-1px, -2px); border-color: rgba(56, 189, 248, 0.4); }
     .ai-stat .k { font-size: 11px; color: var(--muted); }
     .ai-stat .v { font-size: 14px; font-weight: 700; }
@@ -808,6 +814,13 @@
       <div class="ai-stat"><div class="k">Profit Factor</div><div class="v">0.00</div></div>
       <div class="ai-stat"><div class="k">Avg Win / Loss</div><div class="v">&mdash;</div></div>
       <div class="ai-stat"><div class="k">Best / Worst Pair</div><div class="v">&mdash;</div></div>
+    </div>
+    <div id="pnlCalendarWrap">
+      <div class="pnl-cal-head">
+        <strong id="pnlCalTitle" style="font-size:13px;">&#128197; Monthly PnL Calendar</strong>
+        <span id="pnlCalMonthNet" class="muted" style="font-size:12px;">Month Net: 0.00</span>
+      </div>
+      <div id="pnlCalendarGrid" class="pnl-cal-grid"></div>
     </div>
     <div style="width:100%;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;">
     <table>
@@ -2378,6 +2391,54 @@ function renderJournalTable() {
     </tr>`;
     }).join("");
   }
+  renderPnlCalendar(trades);
+}
+
+function renderPnlCalendar(trades) {
+  const grid = document.getElementById("pnlCalendarGrid");
+  const titleEl = document.getElementById("pnlCalTitle");
+  const netEl = document.getElementById("pnlCalMonthNet");
+  if (!grid) return;
+  const now = new Date();
+  const yr = now.getFullYear(), mo = now.getMonth();
+  const monthName = now.toLocaleString("en-US", { month: "long", year: "numeric" });
+  if (titleEl) titleEl.textContent = `📅 PnL Calendar — ${monthName}`;
+  const byDay = {};
+  let monthNet = 0;
+  (trades || []).forEach(t => {
+    const dt = t.closed_at ? new Date(t.closed_at) : now;
+    if (dt.getFullYear() === yr && dt.getMonth() === mo) {
+      const d = dt.getDate();
+      if (!byDay[d]) byDay[d] = { pnl: 0, cnt: 0 };
+      const val = Number(t.pnl_inr || 0);
+      byDay[d].pnl += val;
+      byDay[d].cnt += 1;
+      monthNet += val;
+    }
+  });
+  if (netEl) {
+    netEl.className = monthNet >= 0 ? "pos" : "neg";
+    netEl.textContent = `Month Net: ${monthNet >= 0 ? "+" : ""}${monthNet.toFixed(2)}`;
+  }
+  const firstDow = new Date(yr, mo, 1).getDay();
+  const daysInMonth = new Date(yr, mo + 1, 0).getDate();
+  const dows = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  let html = dows.map(d => `<div class="pnl-cal-dow">${d}</div>`).join("");
+  for (let i = 0; i < firstDow; i++) html += `<div class="pnl-cal-cell empty"></div>`;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const info = byDay[d];
+    const cls = info ? (info.pnl >= 0 ? "win" : "loss") : "";
+    const amtTxt = info ? `${info.pnl >= 0 ? "+" : ""}${info.pnl.toFixed(1)}` : "—";
+    const cntTxt = info ? `${info.cnt}t` : "";
+    html += `<div class="pnl-cal-cell ${cls}">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="pnl-cal-day">${d}</span>
+        <span class="pnl-cal-cnt">${cntTxt}</span>
+      </div>
+      <div class="pnl-cal-amt ${info ? (info.pnl >= 0 ? "pos" : "neg") : "muted"}">${amtTxt}</div>
+    </div>`;
+  }
+  grid.innerHTML = html;
 }
 
 function exportJournalCsv() {
@@ -2927,54 +2988,30 @@ function launchYashBot() {
   const cv = document.getElementById("yash3dBg");
   if (!cv || !cv.getContext) return;
   const ctx = cv.getContext("2d");
-  let W = 0, H = 0, zOff = 0;
-  const pts = Array.from({ length: 44 }, (_, i) => ({
-    x: ((i * 73) % 200) - 100,
-    y: ((i * 41) % 120) - 60,
-    z: (i * 19) % 180 + 20,
-    c: i % 3 === 0 ? "#22d3ee" : (i % 3 === 1 ? "#3b82f6" : "#fbbf24"),
-  }));
+  let W = 0, H = 0, tick = 0;
+  const orbs = [
+    { bx: 0.22, by: 0.24, r: 340, spd: 0.008, ph: 0.0, c1: "rgba(37, 99, 235, 0.22)", c2: "rgba(37, 99, 235, 0)" },
+    { bx: 0.78, by: 0.28, r: 310, spd: 0.006, ph: 2.1, c1: "rgba(14, 165, 233, 0.18)", c2: "rgba(14, 165, 233, 0)" },
+    { bx: 0.52, by: 0.78, r: 360, spd: 0.005, ph: 4.2, c1: "rgba(99, 102, 241, 0.16)", c2: "rgba(99, 102, 241, 0)" },
+  ];
   const resize = () => { W = cv.width = window.innerWidth; H = cv.height = window.innerHeight; };
   resize();
   window.addEventListener("resize", resize);
   const draw = () => {
     if (!document.hidden && W > 0 && H > 0) {
+      tick += 1;
       ctx.clearRect(0, 0, W, H);
-      const hy = H * 0.44, cx = W * 0.5;
-      zOff = (zOff + 0.45) % 18;
-      ctx.strokeStyle = "rgba(34, 211, 238, 0.16)";
-      ctx.lineWidth = 1;
-      for (let gx = -12; gx <= 12; gx++) {
+      orbs.forEach(o => {
+        const cx = W * (o.bx + Math.sin(tick * o.spd + o.ph) * 0.06);
+        const cy = H * (o.by + Math.cos(tick * o.spd * 0.8 + o.ph) * 0.05);
+        const g = ctx.createRadialGradient(cx, cy, 10, cx, cy, o.r);
+        g.addColorStop(0, o.c1);
+        g.addColorStop(1, o.c2);
+        ctx.fillStyle = g;
         ctx.beginPath();
-        ctx.moveTo(cx + gx * 34, hy);
-        ctx.lineTo(cx + gx * 190, H);
-        ctx.stroke();
-      }
-      for (let gz = 1; gz <= 10; gz++) {
-        const d = (gz * 18 - zOff + 180) % 180 + 8;
-        const p = 240 / d;
-        const y = hy + p * 36;
-        if (y <= H) {
-          ctx.beginPath();
-          ctx.moveTo(0, y);
-          ctx.lineTo(W, y);
-          ctx.stroke();
-        }
-      }
-      pts.forEach(pt => {
-        pt.z -= 0.45;
-        if (pt.z < 12) pt.z = 190;
-        const s = 260 / pt.z;
-        const px = cx + pt.x * s;
-        const py = hy + pt.y * s;
-        const r = Math.max(1, Math.min(3.5, s * 0.55));
-        ctx.fillStyle = pt.c;
-        ctx.globalAlpha = Math.max(0.15, Math.min(0.85, 1 - pt.z / 200));
-        ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.arc(cx, cy, o.r, 0, Math.PI * 2);
         ctx.fill();
       });
-      ctx.globalAlpha = 1;
     }
     requestAnimationFrame(draw);
   };
