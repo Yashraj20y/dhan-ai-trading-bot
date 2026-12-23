@@ -212,6 +212,7 @@ def compile_and_backtest_strategy(
     closes = [c.close for c in candles]
     ema_f = compute_ema(closes, ema_fast_p)
     ema_s = compute_ema(closes, ema_slow_p)
+    ema_50 = compute_ema(closes, 50)
     rsi_arr = compute_rsi(closes, 14)
 
     trades: list[dict[str, Any]] = []
@@ -229,13 +230,17 @@ def compile_and_backtest_strategy(
         if pos is not None:
             hit_exit: tuple[float, str] | None = None
             if pos["side"] == "BUY":
+                if bar.high >= pos["entry"] + pos["atr"] * 0.95 and pos["sl"] < pos["entry"]:
+                    pos["sl"] = pos["entry"]
                 if bar.low <= pos["sl"]:
-                    hit_exit = (pos["sl"], "SL")
+                    hit_exit = (pos["sl"], "BE" if pos["sl"] >= pos["entry"] else "SL")
                 elif bar.high >= pos["tp"]:
                     hit_exit = (pos["tp"], "TP")
             else:
+                if bar.low <= pos["entry"] - pos["atr"] * 0.95 and pos["sl"] > pos["entry"]:
+                    pos["sl"] = pos["entry"]
                 if bar.high >= pos["sl"]:
-                    hit_exit = (pos["sl"], "SL")
+                    hit_exit = (pos["sl"], "BE" if pos["sl"] <= pos["entry"] else "SL")
                 elif bar.low <= pos["tp"]:
                     hit_exit = (pos["tp"], "TP")
 
@@ -273,22 +278,26 @@ def compile_and_backtest_strategy(
             allow_buy
             and ema_f[i] > ema_s[i]
             and bar.close > ema_f[i]
+            and bar.close > bar.open
+            and (bar.close > ema_50[i] or adx >= 24.0)
             and 40.0 <= rsi <= rsi_buy_max
-            and (not use_macd or mh > 0)
+            and (mh > 0 if not use_macd else mh > 0)
             and (not use_vwap or bar.close >= vwap)
         )
         bear_ok = (
             allow_sell
             and ema_f[i] < ema_s[i]
             and bar.close < ema_f[i]
+            and bar.close < bar.open
+            and (bar.close < ema_50[i] or adx >= 24.0)
             and rsi_sell_min <= rsi <= 60.0
-            and (not use_macd or mh < 0)
+            and (mh < 0 if not use_macd else mh < 0)
             and (not use_vwap or bar.close <= vwap)
         )
         if bull_ok:
-            pos = {"side": "BUY", "entry": bar.close, "sl": bar.close - atr * sl_mult, "tp": bar.close + atr * tp_mult}
+            pos = {"side": "BUY", "entry": bar.close, "atr": atr, "sl": bar.close - atr * sl_mult, "tp": bar.close + atr * tp_mult}
         elif bear_ok:
-            pos = {"side": "SELL", "entry": bar.close, "sl": bar.close + atr * sl_mult, "tp": bar.close - atr * tp_mult}
+            pos = {"side": "SELL", "entry": bar.close, "atr": atr, "sl": bar.close + atr * sl_mult, "tp": bar.close - atr * tp_mult}
 
     total = len(trades)
     win_rate = round((wins / total) * 100.0, 1) if total else 0.0
