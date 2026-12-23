@@ -729,7 +729,7 @@ class MT5Trader:
             sig = sig_by_sym.get(pos["bot_symbol"])
             if sig is None:
                 continue
-            if sig.action in ("BUY", "SELL") and sig.action != pos["side"]:
+            if sig.action in ("BUY", "SELL") and sig.action != pos["side"] and sig.confidence >= 84 and sig.adx >= 20.0:
                 closed = self._close_position(pos, f"reversal_{sig.action}")
                 if closed:
                     events.append(closed)
@@ -764,6 +764,8 @@ class MT5Trader:
         open_count = len(active_mt5_syms) + len(pending_mt5_syms)
         for bot_sym, sig in sig_by_sym.items():
             if sig.action not in ("BUY", "SELL") or sig.stop_loss is None or sig.target_3 is None:
+                continue
+            if sig.confidence < 78 or (sig.adx > 0 and sig.adx < 17.5):
                 continue
             if open_count >= self.settings.mt5_max_open_positions:
                 break
