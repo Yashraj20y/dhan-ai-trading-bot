@@ -365,20 +365,28 @@ def apply_custom_strategy_signal(
     prec = price_precision(base_sig.symbol, base_sig.dhan_segment, price)
     last_c = candles[-1]
     prev_c = candles[-2] if len(candles) >= 2 else candles[-1]
-    bull_confirmed = last_c.close > last_c.open and (prev_c.close >= prev_c.open or last_c.close > prev_c.high)
-    bear_confirmed = last_c.close < last_c.open and (prev_c.close <= prev_c.open or last_c.close < prev_c.low)
+    bull_confirmed = (
+        (last_c.close > last_c.open and (prev_c.close >= prev_c.open or last_c.close > prev_c.high))
+        or (adx >= 20.0 and last_c.close >= last_c.open and ema_f > ema_s and last_c.close > ema_s)
+    )
+    bear_confirmed = (
+        (last_c.close < last_c.open and (prev_c.close <= prev_c.open or last_c.close < prev_c.low))
+        or (adx >= 20.0 and last_c.close <= last_c.open and ema_f < ema_s and last_c.close < ema_s)
+    )
     last_m_dir = (
         1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH BUY")
         else (-1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH SELL") else 0)
     )
     yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
+    eff_rsi_buy_max = max(rsi_buy_max, 72.0) if (adx >= 24.0 and yash_eff_dir == 1) else rsi_buy_max
+    ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
 
     bull_ok = (
         allow_buy
         and adx >= adx_min
         and ema_f > ema_s
-        and price > ema_f
-        and 40.0 <= rsi <= rsi_buy_max
+        and price > (ema_f - ema_tol)
+        and 40.0 <= rsi <= eff_rsi_buy_max
         and (not use_macd or mh > 0)
         and (not use_vwap or price >= vwap)
         and bull_confirmed
@@ -388,7 +396,7 @@ def apply_custom_strategy_signal(
         allow_sell
         and adx >= adx_min
         and ema_f < ema_s
-        and price < ema_f
+        and price < (ema_f + ema_tol)
         and rsi_sell_min <= rsi <= 60.0
         and (not use_macd or mh < 0)
         and (not use_vwap or price <= vwap)
