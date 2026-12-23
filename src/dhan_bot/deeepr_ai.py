@@ -376,22 +376,42 @@ def apply_custom_strategy_signal(
     prec = price_precision(base_sig.symbol, base_sig.dhan_segment, price)
     last_c = candles[-1]
     prev_c = candles[-2] if len(candles) >= 2 else candles[-1]
+    sup_px = min(c.low for c in candles[-30:])
+    res_px = max(c.high for c in candles[-30:])
+    fast_bull_impulse = (
+        last_c.close > last_c.open
+        and (last_c.close - last_c.open) >= atr * 0.45
+        and last_c.close > prev_c.high
+        and (last_c.low - sup_px) <= atr * 1.5
+    )
+    fast_bear_impulse = (
+        last_c.close < last_c.open
+        and (last_c.open - last_c.close) >= atr * 0.45
+        and last_c.close < prev_c.low
+        and (res_px - last_c.high) <= atr * 1.5
+    )
     move_ok = abs(last_c.close - last_c.open) >= atr * 0.15 or abs(last_c.close - prev_c.close) >= atr * 0.25
     ema_gap_ok = abs(ema_f - ema_s) >= atr * 0.08
     bull_confirmed = (
-        move_ok
-        and ema_gap_ok
-        and (
-            (last_c.close > last_c.open and (prev_c.close >= prev_c.open or last_c.close > prev_c.high))
-            or (adx >= 20.0 and last_c.close >= last_c.open and ema_f > ema_s and last_c.close > ema_s)
+        fast_bull_impulse
+        or (
+            move_ok
+            and ema_gap_ok
+            and (
+                (last_c.close > last_c.open and (prev_c.close >= prev_c.open or last_c.close > prev_c.high))
+                or (adx >= 20.0 and last_c.close >= last_c.open and ema_f > ema_s and last_c.close > ema_s)
+            )
         )
     )
     bear_confirmed = (
-        move_ok
-        and ema_gap_ok
-        and (
-            (last_c.close < last_c.open and (prev_c.close <= prev_c.open or last_c.close < prev_c.low))
-            or (adx >= 20.0 and last_c.close <= last_c.open and ema_f < ema_s and last_c.close < ema_s)
+        fast_bear_impulse
+        or (
+            move_ok
+            and ema_gap_ok
+            and (
+                (last_c.close < last_c.open and (prev_c.close <= prev_c.open or last_c.close < prev_c.low))
+                or (adx >= 20.0 and last_c.close <= last_c.open and ema_f < ema_s and last_c.close < ema_s)
+            )
         )
     )
     last_m_dir = (
@@ -453,6 +473,8 @@ def apply_custom_strategy_signal(
             score += 4
         if (side_dir == 1 and htf_bias == "BULLISH") or (side_dir == -1 and htf_bias == "BEARISH"):
             score += 3
+        if (side_dir == 1 and fast_bull_impulse) or (side_dir == -1 and fast_bear_impulse):
+            score += 4
         return min(95, score)
 
     micro_buf = 10 ** -prec
@@ -461,15 +483,23 @@ def apply_custom_strategy_signal(
         if ai_score >= 78:
             entry = round(price - micro_buf, prec)
             risk = max(atr * sl_mult, price * 0.001)
+            sl_px = round(max(entry - risk, sup_px - atr * 0.25) if (sup_px < entry and (entry - sup_px) <= risk * 1.1) else (entry - risk), prec)
+            eff_risk = max(entry - sl_px, price * 0.001)
+            raw_tp3 = entry + eff_risk * tp_mult
+            if res_px > entry + eff_risk * 0.8 and (res_px - atr * 0.10) < raw_tp3:
+                tp3_px = round(max(entry + eff_risk * 1.25, res_px - atr * 0.10), prec)
+            else:
+                tp3_px = round(raw_tp3, prec)
+            tp_span = max(tp3_px - entry, eff_risk * 1.25)
             return base_sig.model_copy(
                 update={
                     "action": "BUY",
                     "confidence": ai_score,
                     "entry_price": entry,
-                    "stop_loss": round(entry - risk, prec),
-                    "target_1": round(entry + risk * 0.85, prec),
-                    "target_2": round(entry + risk * 1.50, prec),
-                    "target_3": round(entry + risk * tp_mult, prec),
+                    "stop_loss": sl_px,
+                    "target_1": round(entry + max(tp_span * 0.42, eff_risk * 0.65), prec),
+                    "target_2": round(entry + tp_span * 0.72, prec),
+                    "target_3": tp3_px,
                     "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
                 }
             )
@@ -478,15 +508,23 @@ def apply_custom_strategy_signal(
         if ai_score >= 78:
             entry = round(price + micro_buf, prec)
             risk = max(atr * sl_mult, price * 0.001)
+            sl_px = round(min(entry + risk, res_px + atr * 0.25) if (res_px > entry and (res_px - entry) <= risk * 1.1) else (entry + risk), prec)
+            eff_risk = max(sl_px - entry, price * 0.001)
+            raw_tp3 = entry - eff_risk * tp_mult
+            if sup_px < entry - eff_risk * 0.8 and (sup_px + atr * 0.10) > raw_tp3:
+                tp3_px = round(min(entry - eff_risk * 1.25, sup_px + atr * 0.10), prec)
+            else:
+                tp3_px = round(raw_tp3, prec)
+            tp_span = max(entry - tp3_px, eff_risk * 1.25)
             return base_sig.model_copy(
                 update={
                     "action": "SELL",
                     "confidence": ai_score,
                     "entry_price": entry,
-                    "stop_loss": round(entry + risk, prec),
-                    "target_1": round(entry - risk * 0.85, prec),
-                    "target_2": round(entry - risk * 1.50, prec),
-                    "target_3": round(entry - risk * tp_mult, prec),
+                    "stop_loss": sl_px,
+                    "target_1": round(entry - max(tp_span * 0.42, eff_risk * 0.65), prec),
+                    "target_2": round(entry - tp_span * 0.72, prec),
+                    "target_3": tp3_px,
                     "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
                 }
             )
