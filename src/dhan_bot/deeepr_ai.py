@@ -337,6 +337,7 @@ def apply_custom_strategy_signal(
     rule_text: str,
     base_sig: ScanSignal,
     candles: Sequence[Candle],
+    htf_bias: str | None = None,
 ) -> ScanSignal:
     """Evaluate a user-defined plain-English strategy on live closed bars and override BUY/SELL/WAIT."""
     if not rule_text.strip() or len(candles) < 35:
@@ -402,8 +403,12 @@ def apply_custom_strategy_signal(
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
     eff_adx_min = max(adx_min, 17.0)
 
+    htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
+    htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
+
     bull_ok = (
         allow_buy
+        and htf_allow_buy
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
         and ema_f > ema_s
         and (price > ema_macro or (adx >= 24.0 and yash_eff_dir == 1))
@@ -415,6 +420,7 @@ def apply_custom_strategy_signal(
     )
     bear_ok = (
         allow_sell
+        and htf_allow_sell
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
         and ema_f < ema_s
         and (price < ema_macro or (adx >= 24.0 and yash_eff_dir == -1))
@@ -431,37 +437,59 @@ def apply_custom_strategy_signal(
         if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
             return base_sig
 
+    def _dynamic_score(side_dir: int) -> int:
+        score = 72
+        if adx >= 22.0:
+            score += 6
+        elif adx >= 18.0:
+            score += 3
+        if yash_eff_dir == side_dir:
+            score += 5
+        if base_sig.volume_ratio >= 1.2:
+            score += 5
+        elif base_sig.volume_ratio >= 0.85:
+            score += 2
+        if (side_dir == 1 and price > ema_macro) or (side_dir == -1 and price < ema_macro):
+            score += 4
+        if (side_dir == 1 and htf_bias == "BULLISH") or (side_dir == -1 and htf_bias == "BEARISH"):
+            score += 3
+        return min(95, score)
+
     micro_buf = 10 ** -prec
     if bull_ok and yash_eff_dir != -1:
-        entry = round(price - micro_buf, prec)
-        risk = max(atr * sl_mult, price * 0.001)
-        return base_sig.model_copy(
-            update={
-                "action": "BUY",
-                "confidence": 82,
-                "entry_price": entry,
-                "stop_loss": round(entry - risk, prec),
-                "target_1": round(entry + risk * 0.85, prec),
-                "target_2": round(entry + risk * 1.50, prec),
-                "target_3": round(entry + risk * tp_mult, prec),
-                "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
-            }
-        )
+        ai_score = _dynamic_score(1)
+        if ai_score >= 78:
+            entry = round(price - micro_buf, prec)
+            risk = max(atr * sl_mult, price * 0.001)
+            return base_sig.model_copy(
+                update={
+                    "action": "BUY",
+                    "confidence": ai_score,
+                    "entry_price": entry,
+                    "stop_loss": round(entry - risk, prec),
+                    "target_1": round(entry + risk * 0.85, prec),
+                    "target_2": round(entry + risk * 1.50, prec),
+                    "target_3": round(entry + risk * tp_mult, prec),
+                    "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
+                }
+            )
     if bear_ok and yash_eff_dir != 1:
-        entry = round(price + micro_buf, prec)
-        risk = max(atr * sl_mult, price * 0.001)
-        return base_sig.model_copy(
-            update={
-                "action": "SELL",
-                "confidence": 82,
-                "entry_price": entry,
-                "stop_loss": round(entry + risk, prec),
-                "target_1": round(entry - risk * 0.85, prec),
-                "target_2": round(entry - risk * 1.50, prec),
-                "target_3": round(entry - risk * tp_mult, prec),
-                "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
-            }
-        )
+        ai_score = _dynamic_score(-1)
+        if ai_score >= 78:
+            entry = round(price + micro_buf, prec)
+            risk = max(atr * sl_mult, price * 0.001)
+            return base_sig.model_copy(
+                update={
+                    "action": "SELL",
+                    "confidence": ai_score,
+                    "entry_price": entry,
+                    "stop_loss": round(entry + risk, prec),
+                    "target_1": round(entry - risk * 0.85, prec),
+                    "target_2": round(entry - risk * 1.50, prec),
+                    "target_3": round(entry - risk * tp_mult, prec),
+                    "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
+                }
+            )
     if base_sig.action in ("BUY", "SELL"):
         if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
             return base_sig

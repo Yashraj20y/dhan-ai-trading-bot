@@ -581,6 +581,13 @@ def create_app(
                                 f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
                                 f"Target 1 Hit — Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b>."
                             )
+                    elif active.entry_price is not None and active.target_1 is not None and can_trail_t1:
+                        t1_dist = abs(float(active.target_1) - float(active.entry_price))
+                        prog = (hi - float(active.entry_price)) if is_buy else (float(active.entry_price) - lo)
+                        if t1_dist > 0 and prog >= t1_dist * 0.75:
+                            half_sl = round((float(active.entry_price) + float(active.stop_loss)) / 2.0, 4)
+                            if (is_buy and half_sl > float(active.stop_loss)) or ((not is_buy) and half_sl < float(active.stop_loss)):
+                                new_sl = half_sl
                 # Sideways / Reversal Market Anomaly Protection: lock profit early & alert on Telegram
                 is_sideways_anom = (fresh.adx > 0 and fresh.adx < 16.0) or ("Choppy" in fresh.market_regime) or ("Sideways" in fresh.market_regime)
                 is_rev_anom = fresh.action in ("BUY", "SELL") and fresh.action != active.action and fresh.confidence >= 74
@@ -983,7 +990,7 @@ def create_app(
             htf_bias=htf_bias,
         )
         if getattr(app.state, "custom_strategy_rule", ""):
-            sig = apply_custom_strategy_signal(app.state.custom_strategy_rule, sig, candles[:-1])
+            sig = apply_custom_strategy_signal(app.state.custom_strategy_rule, sig, candles[:-1], htf_bias=htf_bias)
         live_bar = candles[-1]
         prev_closed = candles[-2]
         if sig.action == "WAIT" and len(candles) >= 53:
