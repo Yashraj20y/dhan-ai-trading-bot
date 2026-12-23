@@ -421,7 +421,7 @@ def apply_custom_strategy_signal(
     yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
     eff_rsi_buy_max = max(rsi_buy_max, 72.0) if (adx >= 24.0 and yash_eff_dir == 1) else rsi_buy_max
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
-    eff_adx_min = max(adx_min, 17.0)
+    eff_adx_min = max(adx_min, 15.0)
 
     htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
     htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
@@ -480,7 +480,7 @@ def apply_custom_strategy_signal(
     micro_buf = 10 ** -prec
     if bull_ok and yash_eff_dir != -1:
         ai_score = _dynamic_score(1)
-        if ai_score >= 78:
+        if ai_score >= 74:
             entry = round(price - micro_buf, prec)
             risk = max(atr * sl_mult, price * 0.001)
             sl_px = round(max(entry - risk, sup_px - atr * 0.25) if (sup_px < entry and (entry - sup_px) <= risk * 1.1) else (entry - risk), prec)
@@ -505,7 +505,7 @@ def apply_custom_strategy_signal(
             )
     if bear_ok and yash_eff_dir != 1:
         ai_score = _dynamic_score(-1)
-        if ai_score >= 78:
+        if ai_score >= 74:
             entry = round(price + micro_buf, prec)
             risk = max(atr * sl_mult, price * 0.001)
             sl_px = round(min(entry + risk, res_px + atr * 0.25) if (res_px > entry and (res_px - entry) <= risk * 1.1) else (entry + risk), prec)

@@ -1024,13 +1024,11 @@ def create_app(
                 dhan_segment=item.dhan_segment,
                 htf_bias=htf_bias,
             )
-            if getattr(app.state, "custom_strategy_rule", ""):
-                live_sig = apply_custom_strategy_signal(app.state.custom_strategy_rule, live_sig, eval_candles, htf_bias=htf_bias)
             live_rng = max(live_bar.high - live_bar.low, 0.0)
             live_body = abs(live_bar.close - live_bar.open)
             min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00018 if item.dhan_segment == "COMMODITY" else 0.00028)
-            min_body = max(live_rng * 0.50, live_bar.close * min_pct)
-            if live_sig.confidence >= 80 and (live_sig.adx <= 0 or live_sig.adx >= 19.0) and (
+            min_body = max(live_rng * 0.35, live_bar.close * min_pct)
+            if live_sig.confidence >= 74 and (live_sig.adx <= 0 or live_sig.adx >= 15.5) and (
                 (
                     live_sig.action == "BUY"
                     and live_bar.close > live_bar.open

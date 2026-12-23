@@ -765,7 +765,7 @@ class MT5Trader:
         for bot_sym, sig in sig_by_sym.items():
             if sig.action not in ("BUY", "SELL") or sig.stop_loss is None or sig.target_3 is None:
                 continue
-            if sig.confidence < 78 or (sig.adx > 0 and sig.adx < 17.5):
+            if sig.confidence < 74 or (sig.adx > 0 and sig.adx < 15.5):
                 continue
             if open_count >= self.settings.mt5_max_open_positions:
                 break
