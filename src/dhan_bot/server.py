@@ -397,8 +397,14 @@ def create_app(
             return updated_open
 
         if active is not None:
-            sl_hit = (active.action == "BUY" and active.stop_loss is not None and lo <= active.stop_loss) or (
-                active.action == "SELL" and active.stop_loss is not None and hi >= active.stop_loss
+            is_trailed_lock = active.entry_price is not None and active.stop_loss is not None and (
+                (active.action == "BUY" and active.stop_loss >= active.entry_price)
+                or (active.action == "SELL" and active.stop_loss <= active.entry_price)
+            )
+            sl_check_lo = fresh.price if is_trailed_lock else lo
+            sl_check_hi = fresh.price if is_trailed_lock else hi
+            sl_hit = (active.action == "BUY" and active.stop_loss is not None and sl_check_lo <= active.stop_loss) or (
+                active.action == "SELL" and active.stop_loss is not None and sl_check_hi >= active.stop_loss
             )
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
@@ -1665,7 +1671,14 @@ def create_app(
 
     @app.get("/api/portfolio", dependencies=[Depends(_require_pin)])
     async def get_portfolio() -> dict[str, object]:
-        return store.state.model_dump()
+        payload = store.state.model_dump()
+        mt5_t = getattr(app.state, "mt5_trader", None)
+        if mt5_t is not None and getattr(mt5_t, "_connected", False) and hasattr(mt5_t, "get_recent_closed_deals"):
+            mt5_deals = mt5_t.get_recent_closed_deals(35)
+            if mt5_deals:
+                existing = list(payload.get("closed_trades") or [])
+                payload["closed_trades"] = mt5_deals + existing
+        return payload
 
     @app.post("/api/trade", dependencies=[Depends(_require_pin)])
     async def place_trade(req: TradeRequest) -> dict[str, object]:

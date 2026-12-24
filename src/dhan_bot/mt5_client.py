@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -619,6 +619,57 @@ class MT5Trader:
                     "profit": float(getattr(pos, "profit", 0.0)),
                 }
             )
+        return out
+
+    def get_recent_closed_deals(self, days: int = 35) -> list[dict[str, Any]]:
+        """Return recent closed MT5 deals formatted for the dashboard Journal & PnL Calendar."""
+        mt5 = self._api()
+        if not self._connected or not hasattr(mt5, "history_deals_get"):
+            return []
+        try:
+            now_dt = datetime.now(timezone.utc)
+            start_dt = now_dt - timedelta(days=max(1, days))
+            deals = mt5.history_deals_get(start_dt, now_dt) or []
+        except Exception:
+            return []
+        entry_prices: dict[int, float] = {}
+        out: list[dict[str, Any]] = []
+        for d in deals:
+            pos_id = int(getattr(d, "position_id", 0) or 0)
+            entry_flag = int(getattr(d, "entry", 0) or 0)
+            px = float(getattr(d, "price", 0.0) or 0.0)
+            if entry_flag == 0 and pos_id > 0 and px > 0:
+                entry_prices[pos_id] = px
+                continue
+            pnl = float(getattr(d, "profit", 0.0) or 0.0)
+            if entry_flag != 1 and pnl == 0.0:
+                continue
+            broker_sym = str(getattr(d, "symbol", "") or "")
+            if not broker_sym:
+                continue
+            dtype = int(getattr(d, "type", 0) or 0)
+            # Closing deal type is opposite of original position side (SELL=1 closes BUY, BUY=0 closes SELL)
+            orig_side = "BUY" if dtype == 1 else "SELL"
+            ts_val = int(getattr(d, "time", 0) or 0)
+            closed_iso = (
+                datetime.fromtimestamp(ts_val, tz=timezone.utc).isoformat()
+                if ts_val > 0
+                else datetime.now(timezone.utc).isoformat()
+            )
+            cmt = str(getattr(d, "comment", "") or "").strip()
+            out.append(
+                {
+                    "symbol": self._reverse_bot_symbol(broker_sym),
+                    "side": orig_side,
+                    "quantity": float(getattr(d, "volume", 0.0) or 0.0),
+                    "entry_price": round(entry_prices.get(pos_id, px), 5),
+                    "exit_price": round(px, 5),
+                    "pnl_inr": round(pnl + float(getattr(d, "swap", 0.0) or 0.0) + float(getattr(d, "commission", 0.0) or 0.0), 2),
+                    "reason": f"MT5: {cmt}" if cmt else "MT5 Closed Deal",
+                    "closed_at": closed_iso,
+                }
+            )
+        out.reverse()
         return out
 
     def _get_bot_pending_orders(self) -> list[Any]:
