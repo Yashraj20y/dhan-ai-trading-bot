@@ -759,9 +759,15 @@ class PublicNSEFeed:
             return aligned
 
         if aligned and aligned[-1].ts < cur_bucket:
+            gap_bars = (cur_bucket - aligned[-1].ts) > step * 2
+            ref_open = (
+                round(spot_mid, prec)
+                if gap_bars or abs(spot_mid - aligned[-1].close) > max_dev
+                else aligned[-1].close
+            )
             live_bar = self._merge_spot_tick(
                 existing_spot if existing_spot and existing_spot.ts == cur_bucket else None,
-                aligned[-1].close,
+                ref_open,
                 round(spot_mid, prec),
                 timeframe,
                 now_ts=now_ts,
