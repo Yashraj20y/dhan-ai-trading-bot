@@ -825,6 +825,7 @@ class PublicNSEFeed:
             or self._binance_pair(yahoo_symbol)
             or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
             or yahoo_symbol in _KRAKEN_FX_MAP
+            or yahoo_symbol == "GC=F"
         )
         cache_ttl = 2.0 if is_24x7 else (10.0 if self._is_nse_open_ist() else 60.0)
         now = time.time()
@@ -934,8 +935,9 @@ class PublicNSEFeed:
                 smoothed = [candles[0]]
                 for b in candles[1:]:
                     prev_c = smoothed[-1].close
+                    is_adj = (b.ts - smoothed[-1].ts) <= step * 2
                     same_dir = (b.close - prev_c) * (b.close - b.open) > 0 or abs(b.close - b.open) < 0.08
-                    if same_dir and abs(b.open - prev_c) > 0.05:
+                    if is_adj and same_dir and 0.05 < abs(b.open - prev_c) <= max(2.5, prev_c * 0.001):
                         o = round(prev_c, 3)
                         smoothed.append(Candle(ts=b.ts, open=o, high=round(max(b.high, o, b.close), 3), low=round(min(b.low, o, b.close), 3), close=b.close, volume=b.volume))
                     else:
@@ -962,6 +964,7 @@ class PublicNSEFeed:
             or self._binance_pair(yahoo_symbol)
             or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
             or yahoo_symbol in _KRAKEN_FX_MAP
+            or yahoo_symbol == "GC=F"
         )
         now = time.time()
         cur_bucket = int(now) - (int(now) % step)
