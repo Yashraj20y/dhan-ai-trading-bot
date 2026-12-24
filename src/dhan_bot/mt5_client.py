@@ -780,8 +780,8 @@ class MT5Trader:
             sig = sig_by_sym.get(pos["bot_symbol"])
             if sig is None:
                 continue
-            if sig.action in ("BUY", "SELL") and sig.action != pos["side"] and sig.confidence >= 84 and sig.adx >= 20.0:
-                closed = self._close_position(pos, f"reversal_{sig.action}")
+            if sig.action == "WAIT" or (sig.action in ("BUY", "SELL") and sig.action != pos["side"] and sig.confidence >= 84 and sig.adx >= 20.0):
+                closed = self._close_position(pos, f"reversal_{sig.action}" if sig.action != "WAIT" else "signal_WAIT")
                 if closed:
                     events.append(closed)
                     active_mt5_syms.discard(pos["symbol"])
