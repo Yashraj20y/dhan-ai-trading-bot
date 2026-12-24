@@ -162,7 +162,7 @@ def compute_quant_pulse(
                 (prev_dir != 1 and bull_close and candles[i].close > candles[i - 1].high)
                 or (prev_dir == 1 and near_pulse and bull_close and candles[i].close > candles[i - 1].high)
             ):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 8 or (is_major_flip and markers[-1]["shape"] == "arrowDown"):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 5 or (is_major_flip and markers[-1]["shape"] == "arrowDown"):
                     markers.append(
                         {
                             "_idx": i,
@@ -177,7 +177,7 @@ def compute_quant_pulse(
                 (er >= 0.28 and c3 < -cur_atr * 0.90 and need_bear_flip and bear_close and candles[i].close < candles[i - 1].low)
                 or (er >= 0.34 and ((prev_dir != -1 and bear_close and candles[i].close < candles[i - 1].low) or (prev_dir == -1 and near_pulse and bear_close)))
             ):
-                if not markers or (i - int(markers[-1]["_idx"])) >= 8 or (is_major_flip and markers[-1]["shape"] == "arrowUp"):
+                if not markers or (i - int(markers[-1]["_idx"])) >= 5 or (is_major_flip and markers[-1]["shape"] == "arrowUp"):
                     markers.append(
                         {
                             "_idx": i,

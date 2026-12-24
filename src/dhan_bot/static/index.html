@@ -2035,7 +2035,13 @@ function renderDeepAI() {
         if (tKey < minTs) cacheMap.delete(tKey);
       }
       window._markerCacheByChart[chartKey] = cacheMap;
-      const rawMarkers = Array.from(cacheMap.values()).sort((a, b) => a.time - b.time);
+      const sortedRaw = Array.from(cacheMap.values()).sort((a, b) => a.time - b.time);
+      const rawMarkers = [];
+      for (const m of sortedRaw) {
+        const prev = rawMarkers[rawMarkers.length - 1];
+        if (prev && prev.text === m.text && (m.time - prev.time) < stepSec * 5) continue;
+        rawMarkers.push(m);
+      }
       tvCandleSeries.setMarkers(rawMarkers);
     }
 

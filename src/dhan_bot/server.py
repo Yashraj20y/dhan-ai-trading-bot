@@ -565,18 +565,15 @@ def create_app(
                 new_sl = open_pos.stop_loss if open_pos is not None else active.stop_loss
                 if open_pos is None and active.stop_loss is not None:
                     is_buy = active.action == "BUY"
-                    hit_t2 = active.target_2 is not None and (hi >= active.target_2 if is_buy else lo <= active.target_2)
-                    hit_t1 = active.target_1 is not None and (hi >= active.target_1 if is_buy else lo <= active.target_1)
-                    t1_confirmed_1m = timeframe != "1m" or (
-                        active.target_1 is not None
-                        and (fresh.price >= active.target_1 if is_buy else fresh.price <= active.target_1)
-                    ) or (
-                        active.target_1 is not None and active.target_2 is not None
-                        and (
-                            hi >= (active.target_1 + active.target_2) / 2.0
-                            if is_buy
-                            else lo <= (active.target_1 + active.target_2) / 2.0
-                        )
+                    hit_t2 = active.target_2 is not None and (
+                        (fresh.price >= active.target_2 if timeframe == "1m" else hi >= active.target_2)
+                        if is_buy
+                        else (fresh.price <= active.target_2 if timeframe == "1m" else lo <= active.target_2)
+                    )
+                    hit_t1 = active.target_1 is not None and (
+                        (fresh.price >= active.target_1 if timeframe == "1m" else hi >= active.target_1)
+                        if is_buy
+                        else (fresh.price <= active.target_1 if timeframe == "1m" else lo <= active.target_1)
                     )
                     can_trail_t2 = active.target_1 is not None and (active.stop_loss < active.target_1 if is_buy else active.stop_loss > active.target_1)
                     can_trail_t1 = active.entry_price is not None and (active.stop_loss < active.entry_price if is_buy else active.stop_loss > active.entry_price)
@@ -589,7 +586,7 @@ def create_app(
                                 f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
                                 f"Target 2 Hit — Move SL from {active.stop_loss} → <b>T1 ({new_sl})</b>."
                             )
-                    elif hit_t1 and can_trail_t1 and t1_confirmed_1m:
+                    elif hit_t1 and can_trail_t1:
                         new_sl = active.entry_price
                         tkey = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "T1")
                         if tkey not in reversal_warnings:
@@ -598,11 +595,6 @@ def create_app(
                                 f"📌 <b>ADJUST THE TRAIL: {item.symbol} ({timeframe})</b>\n"
                                 f"Target 1 Hit — Move SL from {active.stop_loss} → <b>Breakeven ({new_sl})</b>."
                             )
-                    elif hit_t1 and can_trail_t1 and active.entry_price is not None:
-                        # On 1m wick-only T1 touch, tighten SL by 65% instead of exact breakeven so pullback wicks don't stop out TP2/TP3
-                        tight_sl = round(float(active.entry_price) + (float(active.stop_loss) - float(active.entry_price)) * 0.35, 4)
-                        if (is_buy and tight_sl > float(active.stop_loss)) or ((not is_buy) and tight_sl < float(active.stop_loss)):
-                            new_sl = tight_sl
                 # Sideways / Reversal Market Anomaly Protection: lock profit early & alert on Telegram
                 is_sideways_anom = (fresh.adx > 0 and fresh.adx < 16.0) or ("Choppy" in fresh.market_regime) or ("Sideways" in fresh.market_regime)
                 is_rev_anom = fresh.action in ("BUY", "SELL") and fresh.action != active.action and fresh.confidence >= 74
