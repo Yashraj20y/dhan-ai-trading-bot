@@ -446,14 +446,17 @@ def apply_custom_strategy_signal(
 
     recent_red = any(c.close < c.open for c in candles[-4:-1])
     recent_green = any(c.close > c.open for c in candles[-4:-1])
-    buy_room_ok = (res_px - price) >= atr * 0.60 or price >= res_px
-    sell_room_ok = (price - sup_px) >= atr * 0.60 or price <= sup_px
+    buy_room_ok = (res_px - price) >= atr * 0.85 or price >= res_px
+    sell_room_ok = (price - sup_px) >= atr * 0.85 or price <= sup_px
+    major_uptrend_pullback = (ema_f > ema_s and price > ema_macro) or (htf_bias == "BULLISH" and price > ema_s)
+    major_downtrend_bounce = (ema_f < ema_s and price < ema_macro) or (htf_bias == "BEARISH" and price < ema_s)
     hammer_bull_reversal = (
         allow_buy
         and yash_eff_dir != -1
         and adx >= max(adx_min, 15.5)
         and rsi <= max(rsi_buy_max, 72.0)
         and buy_room_ok
+        and (not major_downtrend_bounce or yash_eff_dir == 1)
         and last_c.close > last_c.open
         and (
             (_is_bull_hammer(prev_c) and last_c.close > prev_c.close and (yash_eff_dir == 1 or base_sig.volume_ratio >= 0.90))
@@ -466,6 +469,7 @@ def apply_custom_strategy_signal(
         and adx >= max(adx_min, 15.5)
         and rsi >= min(rsi_sell_min, 28.0)
         and sell_room_ok
+        and (not major_uptrend_pullback or yash_eff_dir == -1)
         and last_c.close < last_c.open
         and (
             (_is_bear_star(prev_c) and last_c.close < prev_c.close and (yash_eff_dir == -1 or base_sig.volume_ratio >= 0.90))

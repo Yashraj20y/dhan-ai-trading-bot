@@ -3237,6 +3237,17 @@ def test_custom_strategy_hammer_and_shooting_star_reversals() -> None:
     sell_sig = apply_custom_strategy_signal(rule, sell_wait, up_bars, htf_bias="BULLISH")
     assert sell_sig.action == "SELL" and sell_sig.confidence >= 74
 
+    # Minor red pullback inside a strong uptrend must NOT fire a counter-trend SELL
+    pullback_bars = [
+        Candle(ts=1700000000 + i * 60, open=49400 + i * 6, high=49415 + i * 6, low=49395 + i * 6, close=49410 + i * 6, volume=100)
+        for i in range(38)
+    ] + [
+        Candle(ts=1700000000 + 38 * 60, open=49640.0, high=49690.0, low=49630.0, close=49632.0, volume=120),
+        Candle(ts=1700000000 + 39 * 60, open=49632.0, high=49636.0, low=49620.0, close=49622.0, volume=110),
+    ]
+    pullback_wait = base_wait.model_copy(update={"price": 49622.0, "rsi": 58.0, "qptp_dir": 0, "market_regime": "Strong Uptrend"})
+    assert apply_custom_strategy_signal(rule, pullback_wait, pullback_bars, htf_bias="BULLISH").action != "SELL"
+
 
 def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
     from dhan_bot.scanner import compute_historical_winrate
