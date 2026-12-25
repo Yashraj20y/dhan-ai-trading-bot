@@ -1227,7 +1227,7 @@ async function resetSignalLocks() {
   const sym = selectedSymbol || "";
   const qs = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
   await apiFetch(`/api/signals/reset${qs}`, { method: "POST" });
-  tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
+  tvPriceLines.forEach(pl => { try { (tvLevelSeries || tvCandleSeries).removePriceLine(pl); } catch (_) {} });
   tvPriceLines = [];
   lastPriceLinesKey = "";
   if (sym) {
@@ -1258,7 +1258,7 @@ async function resetAllSignals() {
   const autoEl = document.getElementById("autoRefresh");
   if (autoEl) autoEl.checked = false;
   await apiFetch("/api/signals/reset", { method: "POST" });
-  tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
+  tvPriceLines.forEach(pl => { try { (tvLevelSeries || tvCandleSeries).removePriceLine(pl); } catch (_) {} });
   tvPriceLines = [];
   lastPriceLinesKey = "";
   latestSignals = [];
@@ -1493,6 +1493,7 @@ let tvChart = null;
 let tvCandleSeries = null;
 let tvEma9Series = null;
 let tvPulseSeries = null;
+let tvLevelSeries = null;
 let showChartLines = true;
 
 function toggleChartLines() {
@@ -1895,9 +1896,10 @@ function renderDeepAI() {
         borderUpColor: "#16c784", borderDownColor: "#ea3943",
         wickUpColor: "#16c784", wickDownColor: "#ea3943",
       });
-      tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines });
-      tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines });
-      tvPulseSeries = tvChart.addLineSeries({ color: "#a855f7", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "YASH", visible: showChartLines });
+      tvEma9Series = tvChart.addLineSeries({ color: "#4c8dff", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines, autoscaleInfoProvider: () => null });
+      tvEma21Series = tvChart.addLineSeries({ color: "#f5b942", lineWidth: 2, priceLineVisible: false, lastValueVisible: false, visible: showChartLines, autoscaleInfoProvider: () => null });
+      tvPulseSeries = tvChart.addLineSeries({ color: "#a855f7", lineWidth: 2, priceLineVisible: false, lastValueVisible: true, title: "YASH", visible: showChartLines, autoscaleInfoProvider: () => null });
+      tvLevelSeries = tvChart.addLineSeries({ color: "rgba(0,0,0,0)", lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, autoscaleInfoProvider: () => null });
       tvChart.subscribeCrosshairMove((param) => {
         const hoverEl = document.getElementById("aiHoverOhlc");
         if (!hoverEl) return;
@@ -2059,14 +2061,21 @@ function renderDeepAI() {
       tvCandleSeries.setMarkers(rawMarkers);
     }
 
+    if (tvLevelSeries && sortedCandles.length) {
+      const lastBar = sortedCandles[sortedCandles.length - 1];
+      tvLevelSeries.setData([{ time: lastBar.time, value: lastBar.close }]);
+    } else if (tvLevelSeries) {
+      tvLevelSeries.setData([]);
+    }
     const linesKey = `${chartKey}|${s.action}|${s.stop_loss}|${s.entry_price}|${s.target_1}|${s.target_2}|${s.target_3}|${s.support_level}|${s.resistance_level}`;
     if (linesKey !== lastPriceLinesKey || !isSameChart) {
       lastPriceLinesKey = linesKey;
-      tvPriceLines.forEach(pl => tvCandleSeries.removePriceLine(pl));
+      const lvlTarget = tvLevelSeries || tvCandleSeries;
+      tvPriceLines.forEach(pl => { try { lvlTarget.removePriceLine(pl); } catch (_) {} });
       tvPriceLines = [];
       const addLvl = (val, title, color, style = LightweightCharts.LineStyle.Dashed) => {
         if (val === null || val === undefined) return;
-        tvPriceLines.push(tvCandleSeries.createPriceLine({
+        tvPriceLines.push(lvlTarget.createPriceLine({
           price: Number(val), color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title,
         }));
       };
