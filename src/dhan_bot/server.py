@@ -1032,12 +1032,14 @@ def create_app(
                     and live_bar.close > live_bar.open
                     and live_bar.close > prev_closed.close
                     and live_body >= min_body
+                    and not (htf_bias == "BEARISH" and live_sig.ema_fast < live_sig.ema_slow and live_sig.qptp_dir != 1)
                     and (live_sig.stop_loss is None or live_bar.close > live_sig.stop_loss)
                 ) or (
                     live_sig.action == "SELL"
                     and live_bar.close < live_bar.open
                     and live_bar.close < prev_closed.close
                     and live_body >= min_body
+                    and not (htf_bias == "BULLISH" and live_sig.ema_fast > live_sig.ema_slow and live_sig.qptp_dir != -1)
                     and (live_sig.stop_loss is None or live_bar.close < live_sig.stop_loss)
                 )
             ):

@@ -505,7 +505,9 @@ def apply_custom_strategy_signal(
     if base_sig.action in ("BUY", "SELL") and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):
-        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
+        if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
+            return base_sig
+        if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
             return base_sig
 
     def _dynamic_score(side_dir: int) -> int:
@@ -579,9 +581,10 @@ def apply_custom_strategy_signal(
                     "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
                 }
             )
-    if base_sig.action in ("BUY", "SELL"):
-        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
-            return base_sig
+    if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
+        return base_sig
+    if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
+        return base_sig
     return base_sig.model_copy(
         update={
             "action": "WAIT",

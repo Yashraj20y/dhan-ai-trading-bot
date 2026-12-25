@@ -3248,6 +3248,19 @@ def test_custom_strategy_hammer_and_shooting_star_reversals() -> None:
     pullback_wait = base_wait.model_copy(update={"price": 49622.0, "rsi": 58.0, "qptp_dir": 0, "market_regime": "Strong Uptrend"})
     assert apply_custom_strategy_signal(rule, pullback_wait, pullback_bars, htf_bias="BULLISH").action != "SELL"
 
+    # Minor green bounce inside a strong downtrend must NOT fire a counter-trend BUY
+    bounce_bars = [
+        Candle(ts=1700000000 + i * 60, open=49600 - i * 6, high=49605 - i * 6, low=49585 - i * 6, close=49590 - i * 6, volume=100)
+        for i in range(38)
+    ] + [
+        Candle(ts=1700000000 + 38 * 60, open=49360.0, high=49372.0, low=49350.0, close=49370.0, volume=120),
+        Candle(ts=1700000000 + 39 * 60, open=49370.0, high=49385.0, low=49368.0, close=49382.0, volume=110),
+    ]
+    bounce_sig = base_wait.model_copy(
+        update={"action": "BUY", "price": 49382.0, "rsi": 43.0, "qptp_dir": 0, "reason": "Support Bounce BUY", "market_regime": "Downtrend"}
+    )
+    assert apply_custom_strategy_signal(rule, bounce_sig, bounce_bars, htf_bias="BEARISH").action != "BUY"
+
 
 def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
     from dhan_bot.scanner import compute_historical_winrate
