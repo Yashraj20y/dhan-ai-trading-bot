@@ -903,9 +903,17 @@ class PublicNSEFeed:
             if yahoo_symbol == "GC=F" and candles:
                 step = _TIMEFRAME_SECONDS.get(timeframe, 300)
                 cur_bucket = int(time.time()) - (int(time.time()) % step)
+                gap_indices = [
+                    i for i in range(max(1, len(candles) - 120), len(candles))
+                    if (candles[i].ts - candles[i - 1].ts) > step * 10
+                ]
+                if gap_indices:
+                    post_gap = candles[gap_indices[-1] :]
+                    if len(post_gap) >= 25:
+                        candles = post_gap
                 has_big_gap = any(
                     (candles[i].ts - candles[i - 1].ts) > step * 10
-                    for i in range(max(1, len(candles) - 90), len(candles))
+                    for i in range(1, len(candles))
                 )
                 if len(candles) < 53 or candles[-1].ts < cur_bucket - step or has_big_gap:
                     try:

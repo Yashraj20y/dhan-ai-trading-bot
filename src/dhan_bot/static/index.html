@@ -1217,7 +1217,13 @@ setInterval(() => {
 }, 15000);
 
 async function resetSignalLocks() {
-  resetPauseUntil = Date.now() + 60000;
+  resetPauseUntil = Number.MAX_SAFE_INTEGER;
+  if (typeof continuousTrackTimer !== "undefined" && continuousTrackTimer) {
+    clearInterval(continuousTrackTimer);
+    continuousTrackTimer = null;
+  }
+  const autoEl = document.getElementById("autoRefresh");
+  if (autoEl) autoEl.checked = false;
   const sym = selectedSymbol || "";
   const qs = sym ? `?symbol=${encodeURIComponent(sym)}` : "";
   await apiFetch(`/api/signals/reset${qs}`, { method: "POST" });
@@ -1244,7 +1250,13 @@ async function resetSignalLocks() {
 }
 
 async function resetAllSignals() {
-  resetPauseUntil = Date.now() + 60000;
+  resetPauseUntil = Number.MAX_SAFE_INTEGER;
+  if (typeof continuousTrackTimer !== "undefined" && continuousTrackTimer) {
+    clearInterval(continuousTrackTimer);
+    continuousTrackTimer = null;
+  }
+  const autoEl = document.getElementById("autoRefresh");
+  if (autoEl) autoEl.checked = false;
   await apiFetch("/api/signals/reset", { method: "POST" });
   tvPriceLines.forEach(pl => { try { tvCandleSeries.removePriceLine(pl); } catch (_) {} });
   tvPriceLines = [];
@@ -1256,7 +1268,7 @@ async function resetAllSignals() {
   renderSignals();
   renderQuantCouncil();
   if (selectedSymbol) await loadStandbyChart(selectedSymbol);
-  notify("All signals reset to Standby (60s auto-scan pause).");
+  notify("All signals reset to Standby — waiting for manual scan.");
 }
 
 async function scanMarket(manual = false, scanAll = false) {
