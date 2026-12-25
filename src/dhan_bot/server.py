@@ -1026,7 +1026,7 @@ def create_app(
             live_body = abs(live_bar.close - live_bar.open)
             min_pct = 0.00008 if item.dhan_segment == "FX" else (0.00018 if item.dhan_segment == "COMMODITY" else 0.00028)
             min_body = max(live_rng * 0.35, live_bar.close * min_pct)
-            if live_sig.confidence >= 74 and (live_sig.adx <= 0 or live_sig.adx >= 15.5) and (
+            if live_sig.confidence >= 74 and (live_sig.adx <= 0 or live_sig.adx >= 19.5 or live_sig.qptp_dir != 0) and (
                 (
                     live_sig.action == "BUY"
                     and live_bar.close > live_bar.open

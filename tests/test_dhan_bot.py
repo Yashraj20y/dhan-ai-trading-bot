@@ -3261,6 +3261,16 @@ def test_custom_strategy_hammer_and_shooting_star_reversals() -> None:
     )
     assert apply_custom_strategy_signal(rule, bounce_sig, bounce_bars, htf_bias="BEARISH").action != "BUY"
 
+    # Sideways chop (oscillating around EMA with neutral YASH and low ADX) must stay WAIT
+    chop_bars = [
+        Candle(ts=1700000000 + i * 60, open=50300 + (8 if i % 2 == 0 else -8), high=50315, low=50285, close=50300 + (-8 if i % 2 == 0 else 8), volume=90)
+        for i in range(40)
+    ]
+    chop_sig = base_wait.model_copy(
+        update={"action": "BUY", "price": 50308.0, "adx": 18.0, "rsi": 52.0, "qptp_dir": 0, "market_regime": "Choppy / Range-Bound"}
+    )
+    assert apply_custom_strategy_signal(rule, chop_sig, chop_bars, htf_bias="NEUTRAL").action == "WAIT"
+
 
 def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
     from dhan_bot.scanner import compute_historical_winrate

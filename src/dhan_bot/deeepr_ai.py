@@ -364,7 +364,8 @@ def apply_custom_strategy_signal(
     allow_sell = "only buy" not in low and "buy only" not in low
 
     closes = [c.close for c in candles]
-    ema_f = compute_ema(closes, ema_fast_p)[-1]
+    ema_f_series = compute_ema(closes, ema_fast_p)
+    ema_f = ema_f_series[-1]
     ema_s = compute_ema(closes, ema_slow_p)[-1]
     ema_macro = compute_ema(closes, min(len(closes), 50))[-1]
     rsi = compute_rsi(closes, 14)[-1]
@@ -477,7 +478,17 @@ def apply_custom_strategy_signal(
         )
     )
 
-    bull_ok = hammer_bull_reversal or (
+    ema_crosses = sum(
+        1 for i in range(-9, 0)
+        if (closes[i] > ema_f_series[i]) != (closes[i - 1] > ema_f_series[i - 1])
+    ) if len(closes) >= 12 else 0
+    is_sideways_chop = (
+        (adx < 19.5 and yash_eff_dir == 0)
+        or (ema_crosses >= 4 and adx < 23.0 and yash_eff_dir == 0)
+        or (abs(ema_f - ema_s) < atr * 0.14 and adx < 22.0 and yash_eff_dir == 0)
+    )
+
+    bull_ok = (not is_sideways_chop) and (hammer_bull_reversal or (
         allow_buy
         and htf_allow_buy
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
@@ -488,8 +499,8 @@ def apply_custom_strategy_signal(
         and (not use_macd or mh > 0)
         and (not use_vwap or price >= vwap)
         and bull_confirmed
-    )
-    bear_ok = hammer_bear_reversal or (
+    ))
+    bear_ok = (not is_sideways_chop) and (hammer_bear_reversal or (
         allow_sell
         and htf_allow_sell
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
@@ -500,9 +511,9 @@ def apply_custom_strategy_signal(
         and (not use_macd or mh < 0)
         and (not use_vwap or price <= vwap)
         and bear_confirmed
-    )
+    ))
 
-    if base_sig.action in ("BUY", "SELL") and (
+    if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):
         if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
@@ -581,10 +592,11 @@ def apply_custom_strategy_signal(
                     "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
                 }
             )
-    if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
-        return base_sig
-    if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
-        return base_sig
+    if not is_sideways_chop:
+        if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
+            return base_sig
+        if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
+            return base_sig
     return base_sig.model_copy(
         update={
             "action": "WAIT",
