@@ -880,7 +880,7 @@
         </div>
 
         <!-- Chart Canvas Area -->
-        <div class="flex-1 min-w-0 relative bg-[#0c0d0e]">
+        <div class="flex-1 min-w-0 relative bg-[#0c0d0e] flex flex-col">
           <!-- OHLC Top Floating Strip -->
           <div class="absolute top-2.5 left-3 right-16 z-10 flex flex-wrap items-center gap-2.5 text-[10px] sm:text-[11px] font-mono pointer-events-none">
             <span id="chartPairTag" class="font-bold text-white bg-black/50 px-1.5 py-0.5 rounded">BTC/USDT · 5m</span>
@@ -890,7 +890,7 @@
             <span class="text-zinc-400">C <strong id="ohlcC" class="text-white">--</strong></span>
           </div>
 
-          <div id="candleWrap" class="relative h-[310px] sm:h-[460px] w-full">
+          <div id="candleWrap" class="relative flex-1 min-h-[390px] sm:min-h-[460px] w-full">
             <div id="scanLaser"></div>
             <div id="execBurstWrap"></div>
             <canvas id="candleCanvas" class="w-full h-full block cursor-crosshair" style="touch-action: none;"></canvas>
@@ -1799,7 +1799,7 @@
 
         const W = rect.width;
         const H = rect.height;
-        const padL = 8, padR = 72, padT = 26, padB = 26, volH = 54;
+        const padL = 8, padR = 72, padT = 24, padB = 22, volH = 42;
         const plotW = W - padL - padR;
         const priceH = H - padT - padB - volH;
 
