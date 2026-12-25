@@ -422,7 +422,7 @@ def apply_custom_strategy_signal(
     yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
     eff_rsi_buy_max = max(rsi_buy_max, 72.0) if (adx >= 24.0 and yash_eff_dir == 1) else rsi_buy_max
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
-    eff_adx_min = max(adx_min, 15.0)
+    eff_adx_min = min(adx_min, 11.5) if (abs(ema_f - ema_s) >= atr * 0.12) else adx_min
 
     htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
     htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
@@ -483,9 +483,9 @@ def apply_custom_strategy_signal(
         if (closes[i] > ema_f_series[i]) != (closes[i - 1] > ema_f_series[i - 1])
     ) if len(closes) >= 12 else 0
     is_sideways_chop = (
-        (adx < 19.5 and yash_eff_dir == 0)
+        (adx < 11.0 and yash_eff_dir == 0)
         or (ema_crosses >= 4 and adx < 23.0 and yash_eff_dir == 0)
-        or (abs(ema_f - ema_s) < atr * 0.14 and adx < 22.0 and yash_eff_dir == 0)
+        or (abs(ema_f - ema_s) < atr * 0.12 and adx < 18.0 and yash_eff_dir == 0)
     )
 
     bull_ok = (not is_sideways_chop) and (hammer_bull_reversal or (

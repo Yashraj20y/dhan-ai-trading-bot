@@ -129,7 +129,7 @@ def register_quantbots_routes(
         meta, bars = await fetch_qb_candles(feed, pair, tf)
         if not bars:
             raise HTTPException(status_code=503, detail=f"Candles unavailable for {pair}")
-        tail = bars[-90:]
+        tail = bars[-180:]
         ohlcv = [
             {
                 "t": datetime.fromtimestamp(c.ts).strftime("%H:%M"),
@@ -173,7 +173,7 @@ def register_quantbots_routes(
         atr = max(compute_atr(bars, 14), closes[-1] * 0.002)
         prec = price_precision(sym, seg, closes[-1])
         bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
-        side = "LONG" if bull else "SHORT"
+        side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
         entry = sig.entry_price or round(closes[-1], prec)
         sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
         tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)

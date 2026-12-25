@@ -886,7 +886,7 @@
           <div id="candleWrap" class="relative h-[310px] sm:h-[460px] w-full">
             <div id="scanLaser"></div>
             <div id="execBurstWrap"></div>
-            <canvas id="candleCanvas" class="w-full h-full block cursor-crosshair"></canvas>
+            <canvas id="candleCanvas" class="w-full h-full block cursor-crosshair" style="touch-action: none;"></canvas>
             <div class="absolute bottom-8 right-20 z-10 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 border border-white/10 text-[10px] font-bold tracking-wider text-zinc-200 pointer-events-none">
               <span class="w-2 h-2 rounded-full bg-qb-lime"></span>
               QUANT BOTS
@@ -2100,9 +2100,10 @@
         document.getElementById('analysisIdle').classList.add('hidden');
         const res = document.getElementById('analysisResult');
         res.classList.remove('hidden');
-        const sideBadge = side === 'LONG' ? 'bg-qb-lime text-qb-bg' : 'bg-qb-red text-qb-bg';
+        const sideBadge = side === 'LONG' ? 'bg-qb-lime text-qb-bg' : (side === 'SHORT' ? 'bg-qb-red text-qb-bg' : 'bg-zinc-700 text-zinc-100');
+        const borderCls = side === 'LONG' ? 'border-qb-lime/40' : (side === 'SHORT' ? 'border-qb-red/40' : 'border-qb-border');
         res.innerHTML = `
-          <div class="panel-enter p-4 rounded-2xl bg-qb-card border ${side === 'LONG' ? 'border-qb-lime/40' : 'border-qb-red/40'} space-y-3">
+          <div class="panel-enter p-4 rounded-2xl bg-qb-card border ${borderCls} space-y-3">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${sideBadge}">${side}</span>

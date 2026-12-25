@@ -3557,7 +3557,7 @@ def test_quantbots_dashboard_and_api_endpoints(tmp_path: Path) -> None:
         cd = tc.get("/api/qb/candles?pair=BTC/USDT&tf=5m")
         assert cd.status_code == 200 and len(cd.json()["ohlcv"]) > 0
         sc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=5m")
-        assert sc.status_code == 200 and sc.json()["side"] in ("LONG", "SHORT")
+        assert sc.status_code == 200 and sc.json()["side"] in ("LONG", "SHORT", "WAIT")
         ord_res = tc.post("/api/order", json={"pair": "BTC/USDT", "side": "LONG", "margin": 500, "leverage": 5})
         assert ord_res.status_code == 200 and ord_res.json()["mode"] == "paper"
         pos_id = ord_res.json()["id"]
