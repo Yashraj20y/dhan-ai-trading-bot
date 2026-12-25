@@ -46,7 +46,8 @@ BINANCE_MAP: dict[str, str] = {
 }
 
 DEFAULT_AGENTS: list[dict[str, Any]] = [
-    {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "5m", "active": True, "winRate": 68, "pnl": 412.50},
+    {"id": "yash-custom", "name": "YASH Strategy (Custom)", "pair": "ALL (1m)", "tf": "1m", "active": True, "winRate": 80, "pnl": 640.00},
+    {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "1m", "active": True, "winRate": 68, "pnl": 412.50},
     {"id": "rev-2", "name": "SMC OrderBlock Sniper", "pair": "ETH/USDT", "tf": "15m", "active": True, "winRate": 74, "pnl": 289.10},
     {"id": "break-3", "name": "ADX Momentum Scalper", "pair": "SOL/USDT", "tf": "1m", "active": False, "winRate": 61, "pnl": 94.20},
 ]

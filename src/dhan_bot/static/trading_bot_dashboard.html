@@ -940,7 +940,7 @@
         </div>
         <div id="activeCustomStrategyBox" class="p-3 rounded-xl bg-qb-input border border-qb-lime/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
           <div>
-            <div class="text-[10px] uppercase font-bold text-qb-lime">Active Custom Strategy</div>
+            <div class="text-[10px] uppercase font-bold text-qb-lime">YASH Strategy (Custom)</div>
             <div id="activeCustomStrategyText" class="font-mono text-zinc-200 mt-0.5">Loading custom strategy...</div>
           </div>
           <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-qb-limeDim text-qb-lime self-start sm:self-center">LIVE ON 1M</span>
@@ -1522,6 +1522,7 @@
           { side: 'LONG', pair: 'BTC/USDT', tf: '1H', entry: 49005.46, sl: 48507.20, tp: 50480.00, status: 'Waiting entry' }
         ],
         agents: [
+          { id: 'yash-custom', name: 'YASH Strategy (Custom)', pair: 'ALL (1m)', running: true, winRate: 80.0, pnl: 640.00, trades: 18 },
           { id: 'A-1', name: 'SMC Structure Bot', pair: 'BTC/USDT', running: true, winRate: 68.4, pnl: 1420.50, trades: 29 },
           { id: 'A-2', name: 'Liquidity Sweep Scalper', pair: 'ETH/USDT', running: true, winRate: 71.2, pnl: 840.25, trades: 41 },
           { id: 'A-3', name: 'EMA Cross Momentum', pair: 'SOL/USDT', running: false, winRate: 61.5, pnl: 315.80, trades: 18 },

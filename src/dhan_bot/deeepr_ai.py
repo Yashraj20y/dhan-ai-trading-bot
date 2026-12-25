@@ -564,7 +564,7 @@ def apply_custom_strategy_signal(
                     "target_1": round(entry + max(tp_span * 0.38, eff_risk * 0.55), prec),
                     "target_2": round(entry + tp_span * 0.68, prec),
                     "target_3": tp3_px,
-                    "reason": f"Custom Strategy BUY ({rule_text.strip()[:55]})",
+                    "reason": f"YASH Custom Strategy BUY ({rule_text.strip()[:55]})",
                 }
             )
     if bear_ok and yash_eff_dir != 1:
@@ -589,7 +589,7 @@ def apply_custom_strategy_signal(
                     "target_1": round(entry - max(tp_span * 0.38, eff_risk * 0.55), prec),
                     "target_2": round(entry - tp_span * 0.68, prec),
                     "target_3": tp3_px,
-                    "reason": f"Custom Strategy SELL ({rule_text.strip()[:55]})",
+                    "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:55]})",
                 }
             )
     if not is_sideways_chop:
@@ -606,6 +606,6 @@ def apply_custom_strategy_signal(
             "target_1": None,
             "target_2": None,
             "target_3": None,
-            "reason": f"Custom Strategy WAIT (ADX {adx:.1f}, RSI {rsi:.1f})",
+            "reason": f"YASH Custom Strategy WAIT (ADX {adx:.1f}, RSI {rsi:.1f})",
         }
     )
