@@ -796,6 +796,9 @@
         <button data-mode="analytics" class="top-mode-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-qb-muted hover:text-white bg-qb-card border border-qb-border whitespace-nowrap transition-colors">
           <i data-lucide="briefcase" class="w-3.5 h-3.5"></i> Portfolio
         </button>
+        <button data-mode="telegram" class="top-mode-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-qb-muted hover:text-white bg-qb-card border border-qb-border whitespace-nowrap transition-colors">
+          <i data-lucide="send" class="w-3.5 h-3.5"></i> Telegram
+        </button>
       </div>
     </div>
   </header>
@@ -831,6 +834,13 @@
         <button id="scanChartBtn" class="lime-btn-anim flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-qb-lime text-qb-bg shadow-lg shadow-qb-lime/15">
           <i data-lucide="scan" class="w-3.5 h-3.5 stroke-[2.5]"></i>
           Scan chart
+        </button>
+        <button id="resetSignalBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-red hover:text-qb-red">
+          <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i>
+          Reset Signal
+        </button>
+        <button id="resetAllBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-red hover:text-qb-red">
+          Reset All
         </button>
       </div>
 
@@ -920,6 +930,13 @@
             <p class="text-[11px] text-qb-muted">Build rule-based bots without code and deploy straight to AI Agents.</p>
           </div>
           <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-qb-limeDim text-qb-lime">UNLOCKED</span>
+        </div>
+        <div id="activeCustomStrategyBox" class="p-3 rounded-xl bg-qb-input border border-qb-lime/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div>
+            <div class="text-[10px] uppercase font-bold text-qb-lime">Active Custom Strategy</div>
+            <div id="activeCustomStrategyText" class="font-mono text-zinc-200 mt-0.5">Loading custom strategy...</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-qb-limeDim text-qb-lime self-start sm:self-center">LIVE ON 1M</span>
         </div>
         <form id="builderForm" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
@@ -1120,6 +1137,28 @@
             <tbody id="historyBody" class="divide-y divide-qb-border/60"></tbody>
           </table>
         </div>
+      </div>
+
+      <!-- ALT VIEW: Telegram Alerts -->
+      <div id="view-telegram" class="mode-view hidden bg-qb-panel border border-qb-border rounded-2xl p-4 sm:p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-bold text-white flex items-center gap-2"><i data-lucide="send" class="w-4 h-4 text-qb-lime"></i> Telegram Alerts</h2>
+            <p class="text-[11px] text-qb-muted">Configure instant BUY/SELL, TP1/TP2/TP3, and SL alerts to your Telegram chat.</p>
+          </div>
+          <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-qb-limeDim text-qb-lime">ALERTS</span>
+        </div>
+        <form id="telegramForm" class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label class="block text-[11px] text-qb-muted mb-1">Telegram Bot Token</label>
+            <input id="tgTokenInput" type="password" placeholder="123456:ABC-DEF..." class="w-full bg-qb-input border border-qb-border rounded-xl px-3 py-2 text-white font-mono focus:border-qb-lime focus:outline-none" />
+          </div>
+          <div>
+            <label class="block text-[11px] text-qb-muted mb-1">Telegram Chat ID</label>
+            <input id="tgChatIdInput" type="text" placeholder="-1001234567890" class="w-full bg-qb-input border border-qb-border rounded-xl px-3 py-2 text-white font-mono focus:border-qb-lime focus:outline-none" />
+          </div>
+          <button type="submit" class="sm:col-span-2 lime-btn-anim py-2.5 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs mt-1">Save Telegram Settings</button>
+        </form>
       </div>
     </div>
 
@@ -1445,6 +1484,12 @@
         activeTool: 'cursor',
         soundOn: false,
         customLines: [],
+        drawings: [],
+        viewCount: 64,
+        panOffset: 0,
+        yZoom: 1.0,
+        yPan: 0,
+        customStrategyRule: '',
         magnet: true,
         hoverIdx: -1,
         tick: 0,
@@ -1752,17 +1797,26 @@
 
         ctx.clearRect(0, 0, W, H);
         const m = state.markets[state.pair];
-        const candles = m.candles;
-        if (!candles.length) return;
+        const allCandles = m.candles;
+        if (!allCandles.length) return;
+        const count = Math.max(12, Math.min(allCandles.length, state.viewCount || 64));
+        const maxPan = Math.max(0, allCandles.length - count);
+        state.panOffset = Math.max(0, Math.min(maxPan, state.panOffset || 0));
+        const endIdx = allCandles.length - state.panOffset;
+        const startIdx = Math.max(0, endIdx - count);
+        const candles = allCandles.slice(startIdx, endIdx);
 
         let minP = Math.min(...candles.map(c => c.l));
         let maxP = Math.max(...candles.map(c => c.h));
         if (state.scanResult && state.scanResult.pair === state.pair) {
           minP = Math.min(minP, state.scanResult.sl);
-          maxP = Math.max(maxP, state.scanResult.tp);
+          maxP = Math.max(maxP, state.scanResult.tp3 || state.scanResult.tp);
         }
         const padP = (maxP - minP) * 0.08 || maxP * 0.01;
         minP -= padP; maxP += padP;
+        const midP = (minP + maxP) / 2 + (state.yPan || 0);
+        const halfP = ((maxP - minP) / 2) / Math.max(0.25, Math.min(4.0, state.yZoom || 1.0));
+        minP = midP - halfP; maxP = midP + halfP;
         const rangeP = maxP - minP || 1;
         const maxV = Math.max(...candles.map(c => c.v), 1);
 
@@ -1887,6 +1941,33 @@
           ctx.fillText(`S/R ${fmtP(state.pair, line.price)}`, padL + 8, ly - 4);
         });
 
+        // User TradingView-style drawings (trendline / rect / fib / note)
+        state.drawings.filter(d => d.pair === state.pair).forEach(d => {
+          const x1 = xC(Math.max(0, Math.min(candles.length - 1, d.i1 - startIdx)));
+          const x2 = xC(Math.max(0, Math.min(candles.length - 1, d.i2 - startIdx)));
+          const y1 = yP(d.p1), y2 = yP(d.p2);
+          ctx.save();
+          ctx.strokeStyle = '#c6f432';
+          ctx.lineWidth = 1.5;
+          if (d.type === 'rect') {
+            ctx.fillStyle = 'rgba(198,244,50,0.10)';
+            ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+            ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+          } else if (d.type === 'fib') {
+            [0, 0.382, 0.5, 0.618, 1].forEach(lvl => {
+              const fy = y1 + (y2 - y1) * lvl;
+              ctx.beginPath(); ctx.moveTo(Math.min(x1, x2), fy); ctx.lineTo(Math.max(x1, x2), fy); ctx.stroke();
+            });
+          } else if (d.type === 'text') {
+            ctx.fillStyle = '#c6f432';
+            ctx.font = 'bold 11px Inter, sans-serif';
+            ctx.fillText(d.text || 'Note', x1, y1);
+          } else {
+            ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+          }
+          ctx.restore();
+        });
+
         // Live price horizontal dashed line & coral/lime badge
         const lastC = candles[candles.length - 1];
         const isBull = lastC.c >= lastC.o;
@@ -1941,6 +2022,12 @@
       let isScanning = false;
       function runChartScan() {
         if (isScanning) return;
+        state.live = true;
+        const simBtn = document.getElementById('toggleSimBtn');
+        if (simBtn) {
+          simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-qb-lime animate-pulse"></span> Live';
+          simBtn.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-limeDim border border-qb-lime/35 text-qb-lime flex items-center gap-1.5';
+        }
         isScanning = true;
         switchDock('analysis');
         switchTopMode('chart');
@@ -2053,6 +2140,7 @@
               <div class="flex justify-between"><span class="text-qb-muted">Structure</span><span class="text-white font-semibold">${state.scanResult.structure}</span></div>
               <div class="flex justify-between"><span class="text-qb-muted">RSI (14) / ADX</span><span class="font-mono text-zinc-200">${state.scanResult.rsi} / ${state.scanResult.adx}</span></div>
               <div class="flex justify-between"><span class="text-qb-muted">Order Block</span><span class="font-mono text-zinc-200">${fmtP(state.pair, obLow)} – ${fmtP(state.pair, obHigh)}</span></div>
+              <div class="flex justify-between gap-2"><span class="text-qb-muted shrink-0">Strategy</span><span class="font-mono text-qb-lime text-right truncate">${state.scanResult.reason || (state.customStrategyRule ? 'Custom Strategy Active' : 'Quant AI')}</span></div>
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button id="applyScanToTicket" class="lime-btn-anim py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Load into Trade</button>
@@ -2649,13 +2737,47 @@
         });
 
         document.getElementById('scanChartBtn').addEventListener('click', runChartScan);
-        document.getElementById('clearScanBtn').addEventListener('click', () => {
+        const doReset = async (allPairs) => {
+          state.live = false;
+          const simBtn = document.getElementById('toggleSimBtn');
+          if (simBtn) {
+            simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span> Paused';
+            simBtn.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-card border border-qb-border text-qb-muted flex items-center gap-1.5';
+          }
+          try {
+            const qs = allPairs ? '' : `?symbol=${encodeURIComponent(state.pair.replace('/', ''))}`;
+            await fetch(`/api/signals/reset${qs}`, { method: 'POST' });
+          } catch (e) {}
           state.scanResult = null;
           state.customLines = state.customLines.filter(l => l.pair !== state.pair);
+          state.drawings = allPairs ? [] : state.drawings.filter(d => d.pair !== state.pair);
           document.getElementById('analysisResult').classList.add('hidden');
           document.getElementById('analysisIdle').classList.remove('hidden');
           drawChart();
-          toast('Cleared scan overlays', 'info');
+          toast(allPairs ? 'All signals reset — waiting for manual scan' : `${state.pair} reset — waiting for manual scan`, 'info');
+        };
+        const rsb2 = document.getElementById('resetSignalBtn');
+        if (rsb2) rsb2.addEventListener('click', () => doReset(false));
+        const rab = document.getElementById('resetAllBtn');
+        if (rab) rab.addEventListener('click', () => doReset(true));
+        document.getElementById('clearScanBtn').addEventListener('click', () => doReset(false));
+
+        const tgForm = document.getElementById('telegramForm');
+        if (tgForm) tgForm.addEventListener('submit', async e => {
+          e.preventDefault();
+          const token = document.getElementById('tgTokenInput').value.trim();
+          const chatId = document.getElementById('tgChatIdInput').value.trim();
+          try {
+            const r = await fetch('/api/telegram/settings', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ telegram_bot_token: token, telegram_chat_id: chatId }),
+            });
+            if (!r.ok) throw new Error('Failed to save Telegram settings');
+            toast('Telegram alert settings saved', 'lime');
+          } catch (err) {
+            toast(err.message || 'Telegram save failed', 'red');
+          }
         });
 
         document.querySelectorAll('.draw-tool-btn').forEach(b => b.addEventListener('click', () => {
@@ -2670,21 +2792,124 @@
         });
 
         const canvas = document.getElementById('candleCanvas');
+        let dragState = null;
+        let pinchDist = 0;
+
+        canvas.addEventListener('wheel', e => {
+          e.preventDefault();
+          const delta = e.deltaY > 0 ? 6 : -6;
+          state.viewCount = Math.max(12, Math.min(120, (state.viewCount || 64) + delta));
+          drawChart();
+        }, { passive: false });
+
+        canvas.addEventListener('dblclick', e => {
+          state.viewCount = 64; state.panOffset = 0; state.yZoom = 1.0; state.yPan = 0;
+          drawChart();
+          toast('Chart scale reset', 'info');
+        });
+
+        canvas.addEventListener('mousedown', e => {
+          const r = canvas.getBoundingClientRect();
+          const relX = e.clientX - r.left;
+          const relY = e.clientY - r.top;
+          const isAxis = relX >= r.width - 72;
+          dragState = {
+            x0: e.clientX, y0: e.clientY, relX, relY, isAxis,
+            pan0: state.panOffset || 0, yZoom0: state.yZoom || 1.0, yPan0: state.yPan || 0,
+            moved: false
+          };
+        });
+
+        window.addEventListener('mouseup', e => {
+          if (!dragState) return;
+          if (dragState.moved && !dragState.isAxis && ['trend', 'rect', 'fib'].includes(state.activeTool)) {
+            const r = canvas.getBoundingClientRect();
+            const len = state.markets[state.pair].candles.length;
+            const count = Math.max(12, Math.min(len, state.viewCount || 64));
+            const startIdx = Math.max(0, len - (state.panOffset || 0) - count);
+            const plotW = Math.max(1, r.width - 80);
+            const i1 = startIdx + Math.floor(((dragState.x0 - r.left - 8) / plotW) * count);
+            const i2 = startIdx + Math.floor(((e.clientX - r.left - 8) / plotW) * count);
+            const m = state.markets[state.pair];
+            const vis = m.candles.slice(startIdx, startIdx + count);
+            if (vis.length) {
+              const mn = Math.min(...vis.map(c => c.l));
+              const mx = Math.max(...vis.map(c => c.h));
+              const priceH = Math.max(1, r.height - 106);
+              const p1 = mx - ((dragState.y0 - r.top - 26) / priceH) * (mx - mn || 1);
+              const p2 = mx - ((e.clientY - r.top - 26) / priceH) * (mx - mn || 1);
+              state.drawings.push({ pair: state.pair, type: state.activeTool, i1, i2, p1, p2 });
+              drawChart();
+            }
+          }
+          dragState = null;
+        });
+
         canvas.addEventListener('mousemove', e => {
           const r = canvas.getBoundingClientRect();
           const relX = e.clientX - r.left - 8;
           const plotW = r.width - 80;
-          const len = state.markets[state.pair].candles.length;
+          const allC = state.markets[state.pair].candles;
+          const len = Math.max(1, Math.min(allC.length, state.viewCount || 64));
+          if (dragState) {
+            const dx = e.clientX - dragState.x0;
+            const dy = e.clientY - dragState.y0;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) dragState.moved = true;
+            if (dragState.isAxis) {
+              state.yZoom = Math.max(0.25, Math.min(4.0, dragState.yZoom0 * (1 - dy * 0.006)));
+              drawChart();
+              return;
+            }
+            if (!['trend', 'rect', 'fib'].includes(state.activeTool)) {
+              const barsPerPx = len / Math.max(1, plotW);
+              state.panOffset = Math.max(0, Math.round(dragState.pan0 + dx * barsPerPx));
+              const vis = allC.slice(Math.max(0, allC.length - state.panOffset - len), allC.length - state.panOffset);
+              if (vis.length) {
+                const rng = (Math.max(...vis.map(c => c.h)) - Math.min(...vis.map(c => c.l))) || 1;
+                state.yPan = dragState.yPan0 + (dy / Math.max(1, r.height - 106)) * rng;
+              }
+              drawChart();
+              return;
+            }
+          }
           state.hoverIdx = (relX >= 0 && relX <= plotW && len > 0) ? Math.min(len - 1, Math.max(0, Math.floor((relX / plotW) * len))) : -1;
           drawChart();
         });
         canvas.addEventListener('mouseleave', () => { state.hoverIdx = -1; drawChart(); });
         const handleTouchChart = e => {
           if (!e.touches || !e.touches.length) return;
+          if (e.touches.length === 2) {
+            const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+            if (pinchDist > 0) {
+              const diff = pinchDist - d;
+              state.viewCount = Math.max(12, Math.min(120, Math.round((state.viewCount || 64) + diff * 0.15)));
+              drawChart();
+            }
+            pinchDist = d;
+            return;
+          }
+          pinchDist = 0;
           const r = canvas.getBoundingClientRect();
-          const relX = e.touches[0].clientX - r.left - 8;
+          const t = e.touches[0];
+          const relX = t.clientX - r.left - 8;
           const plotW = r.width - 80;
-          const len = state.markets[state.pair].candles.length;
+          const len = Math.max(1, Math.min(state.markets[state.pair].candles.length, state.viewCount || 64));
+          if (e.type === 'touchstart') {
+            dragState = { x0: t.clientX, y0: t.clientY, isAxis: (t.clientX - r.left) >= r.width - 72, pan0: state.panOffset || 0, yZoom0: state.yZoom || 1.0, yPan0: state.yPan || 0 };
+          } else if (e.type === 'touchmove' && dragState) {
+            const dx = t.clientX - dragState.x0;
+            const dy = t.clientY - dragState.y0;
+            if (dragState.isAxis) {
+              state.yZoom = Math.max(0.25, Math.min(4.0, dragState.yZoom0 * (1 - dy * 0.006)));
+            } else {
+              state.panOffset = Math.max(0, Math.round(dragState.pan0 + dx * (len / Math.max(1, plotW))));
+              const vis = state.markets[state.pair].candles.slice(-len);
+              const rng = vis.length ? ((Math.max(...vis.map(c => c.h)) - Math.min(...vis.map(c => c.l))) || 1) : 1;
+              state.yPan = dragState.yPan0 + (dy / Math.max(1, r.height - 106)) * rng;
+            }
+            drawChart();
+            return;
+          }
           if (relX >= 0 && relX <= plotW && len > 0) {
             state.hoverIdx = Math.min(len - 1, Math.max(0, Math.floor((relX / plotW) * len)));
             drawChart();
@@ -2826,7 +3051,19 @@
         try { PAIRS.forEach(sym => seedCandles(sym, 64, 1)); } catch (e) {}
         try { bindEvents(); } catch (e) { console.error(e); }
         try { renderAll(); } catch (e) { console.error(e); }
-        Promise.all([fetchLiveMarkets(), fetchLivePortfolio(), fetchLiveNews(), fetchLiveDerivs(state.pair)]).then(() => {
+        Promise.all([
+          fetchLiveMarkets(),
+          fetchLivePortfolio(),
+          fetchLiveNews(),
+          fetchLiveDerivs(state.pair),
+          fetch('/api/analytics').then(r => r.ok ? r.json() : null).then(d => {
+            if (d && d.custom_strategy_rule) {
+              state.customStrategyRule = d.custom_strategy_rule;
+              const el = document.getElementById('activeCustomStrategyText');
+              if (el) el.textContent = d.custom_strategy_rule;
+            }
+          }).catch(() => {})
+        ]).then(() => {
           try { renderAll(); } catch (e) {}
         });
         if (timer) clearInterval(timer);

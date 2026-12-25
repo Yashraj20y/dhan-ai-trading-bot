@@ -201,6 +201,7 @@ def register_quantbots_routes(
             "rr": rr,
             "confidence": sig.confidence,
             "custom_strategy": bool(custom_rule),
+            "custom_strategy_rule": custom_rule,
             "structure": f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})",
             "reason": sig.reason,
         }
@@ -335,6 +336,7 @@ def register_quantbots_routes(
             "profit_factor": pf,
             "realized_pnl": round(sum(t.pnl_inr for t in closed), 2),
             "agents": app.state.qb_agents,
+            "custom_strategy_rule": str(getattr(app.state, "custom_strategy_rule", "") or ""),
             "paper_mode": cfg.trading_mode != "live",
         }
 
