@@ -3139,6 +3139,17 @@ def test_trade_memory_learns_from_sl_loss_and_prevents_repeated_mistake(tmp_path
     assert guarded_sig.action == "WAIT"
     assert notes and mem.summary()["avoided_mistakes_count"] >= 1
 
+    # Strong YASH-aligned breakout BUY must NOT be falsely blocked to WAIT
+    strong_buy = ScanSignal(
+        symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+        price=3780.0, change_pct=0.2, action="BUY", confidence=80,
+        entry_price=3780.0, stop_loss=3776.0, target_1=3783.0, target_2=3785.0, target_3=3788.0,
+        ema_fast=3777.0, ema_slow=3775.0, rsi=71.0, atr=3.0, adx=18.5, vwap=3781.0,
+        qptp_dir=1, market_regime="Strong Uptrend", reason="YASH Breakout BUY", dhan_segment="COMMODITY",
+    )
+    allowed_sig, _ = mem.apply_rules(strong_buy, htf_bias="BEAR")
+    assert allowed_sig.action == "BUY"
+
 
 def test_deeepr_ai_copilot_strategy_builder_and_on_demand_scan_endpoints(tmp_path: Path) -> None:
     cfg = Settings(data_dir=tmp_path / "data", on_demand_scan_only=True, enable_background_scanner=False)

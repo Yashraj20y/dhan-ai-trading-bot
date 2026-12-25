@@ -373,43 +373,43 @@ class TradeMemoryEngine:
         notes: list[str] = []
         blocked_reasons: list[str] = []
         sl_boost_atr = self.state.adaptive_sl_boost
+        yash_aligned = (sig.action == "BUY" and sig.qptp_dir == 1) or (sig.action == "SELL" and sig.qptp_dir == -1)
+        strong_breakout = yash_aligned and sig.adx >= 15.5 and sig.confidence >= 74
 
-        if self.state.adaptive_adx_floor > 18.0 and sig.adx < self.state.adaptive_adx_floor:
+        if self.state.adaptive_adx_floor > 18.0 and sig.adx < self.state.adaptive_adx_floor and not strong_breakout:
             blocked_reasons.append(f"Self-Tuned ADX Floor ({sig.adx:.1f} < {self.state.adaptive_adx_floor:.1f})")
 
         for r in active_rules:
             if r.cause == "COUNTER_HTF" and (
                 (sig.action == "BUY" and htf_bias == "BEAR")
                 or (sig.action == "SELL" and htf_bias == "BULL")
-            ) and sig.confidence < 90 and not (
-                (sig.action == "BUY" and sig.qptp_dir == 1 and sig.adx >= 20.0)
-                or (sig.action == "SELL" and sig.qptp_dir == -1 and sig.adx >= 20.0)
-            ):
+            ) and sig.confidence < 86 and not strong_breakout:
                 r.avoided_count += 1
                 blocked_reasons.append(f"Memory Rule blocked Counter-HTF {sig.action} (HTF={htf_bias})")
-            elif r.cause == "LOW_ADX_CHOP" and r.min_adx > 0 and sig.adx < r.min_adx:
+            elif r.cause == "LOW_ADX_CHOP" and r.min_adx > 0 and sig.adx < r.min_adx and not strong_breakout and sig.confidence < 84:
                 r.avoided_count += 1
                 blocked_reasons.append(f"Memory Rule blocked low ADX ({sig.adx:.1f} < {r.min_adx:.0f})")
-            elif r.cause == "RSI_CHASE" and (
-                (sig.action == "BUY" and sig.rsi > 66.0)
-                or (sig.action == "SELL" and sig.rsi < 34.0)
-            ):
-                r.avoided_count += 1
-                blocked_reasons.append(f"Memory Rule blocked stretched RSI ({sig.rsi:.1f})")
-            elif r.cause == "COUNTER_VWAP" and sig.vwap > 0 and (
+            elif r.cause == "RSI_CHASE":
+                rsi_hi = 78.0 if strong_breakout else 74.0
+                rsi_lo = 22.0 if strong_breakout else 26.0
+                if (sig.action == "BUY" and sig.rsi > rsi_hi) or (sig.action == "SELL" and sig.rsi < rsi_lo):
+                    r.avoided_count += 1
+                    blocked_reasons.append(f"Memory Rule blocked stretched RSI ({sig.rsi:.1f})")
+            elif r.cause == "COUNTER_VWAP" and sig.vwap > 0 and not strong_breakout and (
                 (sig.action == "BUY" and sig.price < sig.vwap * 0.999)
                 or (sig.action == "SELL" and sig.price > sig.vwap * 1.001)
             ):
                 r.avoided_count += 1
                 blocked_reasons.append(f"Memory Rule blocked counter-VWAP {sig.action}")
-            elif r.cause == "EXTENDED_FROM_EMA" and sig.atr > 0 and abs(sig.price - sig.ema_fast) > sig.atr * 1.20:
-                r.avoided_count += 1
-                blocked_reasons.append("Memory Rule blocked overextended EMA chase")
+            elif r.cause == "EXTENDED_FROM_EMA" and sig.atr > 0:
+                ema_mult = 2.30 if strong_breakout else 1.85
+                if abs(sig.price - sig.ema_fast) > sig.atr * ema_mult:
+                    r.avoided_count += 1
+                    blocked_reasons.append("Memory Rule blocked overextended EMA chase")
             elif r.cause == "TIGHT_SL_WICK" and r.atr_sl_boost > 0:
                 sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost)
             elif r.cause == "CROSS_PAIR_SPIKE":
                 sl_boost_atr = max(sl_boost_atr, r.atr_sl_boost or 0.25)
-                yash_aligned = (sig.action == "BUY" and sig.qptp_dir == 1) or (sig.action == "SELL" and sig.qptp_dir == -1)
                 if not yash_aligned and sig.atr > 0 and abs(sig.price - sig.ema_fast) > sig.atr * 1.45 and sig.confidence < 88:
                     r.avoided_count += 1
                     blocked_reasons.append("Cross-Pair Macro/News Spike Guard blocked overextended spike chase")
