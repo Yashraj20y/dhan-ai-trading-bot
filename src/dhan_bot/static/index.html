@@ -1237,7 +1237,7 @@ async function resetSignalLocks() {
     renderSignals();
     renderQuantCouncil();
     await loadStandbyChart(sym);
-    notify(`${sym} signal reset to Standby (60s auto-scan pause).`);
+    notify(`${sym} signal reset to Standby — waiting for manual scan.`);
   } else {
     latestSignals = [];
     latestVerdicts = {};
@@ -1245,8 +1245,10 @@ async function resetSignalLocks() {
     standbyChartData = null;
     renderSignals();
     renderQuantCouncil();
-    notify("Signals reset to Standby.");
+    notify("Signals reset to Standby — waiting for manual scan.");
   }
+  const cs = document.getElementById("connStatus");
+  if (cs) cs.textContent = "Standby — waiting for manual scan.";
 }
 
 async function resetAllSignals() {
@@ -1272,7 +1274,11 @@ async function resetAllSignals() {
 }
 
 async function scanMarket(manual = false, scanAll = false) {
-  if (manual) resetPauseUntil = 0;
+  if (manual) {
+    resetPauseUntil = 0;
+  } else if (Date.now() < resetPauseUntil) {
+    return;
+  }
   if (isScanning) {
     pendingScan = true;
     return;
@@ -1366,14 +1372,14 @@ async function scanMarket(manual = false, scanAll = false) {
     renderDeepAI();
     renderQuantCouncil();
     renderStatus(data);
-    if (typeof data.on_demand_scan_only === "boolean") syncScanModeUI(data.on_demand_scan_only);
+    if (typeof data.on_demand_scan_only === "boolean" && Date.now() >= resetPauseUntil) syncScanModeUI(data.on_demand_scan_only);
     // Auto-continue scanning active BUY/SELL signals until SL or Target is hit
     const hasActiveTradeSig = latestSignals.some(x => x.action === "BUY" || x.action === "SELL");
     if (hasActiveTradeSig) {
       if (!continuousTrackTimer) {
         continuousTrackTarget = null;
         continuousTrackTimer = setInterval(() => {
-          if (isScanning) return;
+          if (isScanning || Date.now() < resetPauseUntil) return;
           const autoEl = document.getElementById("autoRefresh");
           const isContinuous = Boolean(autoEl && autoEl.checked);
           if (isContinuous && latestSignals.some(x => x.action === "BUY" || x.action === "SELL")) {

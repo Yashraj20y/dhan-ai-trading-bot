@@ -3200,6 +3200,44 @@ def test_deeepr_ai_copilot_strategy_builder_and_on_demand_scan_endpoints(tmp_pat
         assert "win_rate_pct" in strat and "profit_factor" in strat
 
 
+def test_custom_strategy_hammer_and_shooting_star_reversals() -> None:
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+    from dhan_bot.dhan_client import Candle
+    from dhan_bot.scanner import ScanSignal
+
+    rule = "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
+    # Downtrend followed by a bullish hammer reversal candle
+    down_bars = [
+        Candle(ts=1700000000 + i * 60, open=49600 - i * 4, high=49610 - i * 4, low=49585 - i * 4, close=49590 - i * 4, volume=100)
+        for i in range(40)
+    ]
+    hammer_bar = Candle(ts=1700000000 + 40 * 60, open=49430.0, high=49450.0, low=49360.0, close=49445.0, volume=220)
+    down_bars.append(hammer_bar)
+    base_wait = ScanSignal(
+        symbol="BTC-USD", display_name="Bitcoin", timeframe="1m", source="nse_public",
+        price=49445.0, change_pct=-0.2, action="WAIT", confidence=55,
+        ema_fast=49460.0, ema_slow=49480.0, rsi=36.0, atr=25.0, adx=19.0, vwap=49470.0,
+        qptp_dir=1, volume_ratio=1.3, market_regime="Downtrend", reason="WAIT", dhan_segment="CRYPTO",
+    )
+    buy_sig = apply_custom_strategy_signal(rule, base_wait, down_bars, htf_bias="BEARISH")
+    assert buy_sig.action == "BUY" and buy_sig.confidence >= 74
+
+    # Unconfirmed lone hammer without YASH or follow-through must stay WAIT
+    unconfirmed_wait = base_wait.model_copy(update={"qptp_dir": 0, "volume_ratio": 0.6})
+    assert apply_custom_strategy_signal(rule, unconfirmed_wait, down_bars, htf_bias="BEARISH").action == "WAIT"
+
+    # Uptrend followed by a bearish shooting-star reversal candle
+    up_bars = [
+        Candle(ts=1700000000 + i * 60, open=49400 + i * 4, high=49415 + i * 4, low=49390 + i * 4, close=49410 + i * 4, volume=100)
+        for i in range(40)
+    ]
+    star_bar = Candle(ts=1700000000 + 40 * 60, open=49575.0, high=49645.0, low=49555.0, close=49560.0, volume=220)
+    up_bars.append(star_bar)
+    sell_wait = base_wait.model_copy(update={"price": 49560.0, "rsi": 68.0, "qptp_dir": -1, "market_regime": "Uptrend"})
+    sell_sig = apply_custom_strategy_signal(rule, sell_wait, up_bars, htf_bias="BULLISH")
+    assert sell_sig.action == "SELL" and sell_sig.confidence >= 74
+
+
 def test_standby_candles_endpoint_and_stable_winrate(tmp_path: Path) -> None:
     from dhan_bot.scanner import compute_historical_winrate
 
