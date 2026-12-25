@@ -145,6 +145,8 @@ def compute_quant_pulse(
                 new_dir = 0
                 p_val = adapt_arr[i]
 
+        max_band_dev = min(cur_atr * 2.2, candles[i].close * 0.0025)
+        p_val = max(candles[i].close - max_band_dev, min(candles[i].close + max_band_dev, p_val))
         dir_arr[i] = new_dir
         pulse_arr[i] = p_val
 

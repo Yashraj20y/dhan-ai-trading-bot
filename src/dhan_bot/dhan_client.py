@@ -899,39 +899,58 @@ class PublicNSEFeed:
                     else:
                         raise DhanAPIError(f"Failed to fetch candles for {yahoo_symbol}")
 
-            # Backfill missing earlier or delayed COMEX GC=F bars using continuous spot-gold PAXGUSDT candles (v13)
+            # Backfill missing earlier, mid-session gap, or delayed COMEX GC=F bars using continuous spot-gold PAXGUSDT candles (v13)
             if yahoo_symbol == "GC=F" and candles:
                 step = _TIMEFRAME_SECONDS.get(timeframe, 300)
                 cur_bucket = int(time.time()) - (int(time.time()) % step)
-                if len(candles) < 53 or candles[-1].ts < cur_bucket - step:
+                has_big_gap = any(
+                    (candles[i].ts - candles[i - 1].ts) > step * 10
+                    for i in range(max(1, len(candles) - 90), len(candles))
+                )
+                if len(candles) < 53 or candles[-1].ts < cur_bucket - step or has_big_gap:
                     try:
                         paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
                         if paxg:
-                            def _shift_bars(src: list[Candle], offset: float) -> list[Candle]:
-                                return [
+                            if has_big_gap:
+                                # Keep continuous recent PAXG-USD bars aligned to latest GC=F close to eliminate multi-hour holes & flat lines
+                                seam_offset = round(candles[-1].close - paxg[-1].close, 3)
+                                candles = [
                                     Candle(
                                         ts=b.ts,
-                                        open=round(b.open + offset, 3),
-                                        high=round(b.high + offset, 3),
-                                        low=round(b.low + offset, 3),
-                                        close=round(b.close + offset, 3),
+                                        open=round(b.open + seam_offset, 3),
+                                        high=round(b.high + seam_offset, 3),
+                                        low=round(b.low + seam_offset, 3),
+                                        close=round(b.close + seam_offset, 3),
                                         volume=b.volume,
                                     )
-                                    for b in src
+                                    for b in paxg[-250:]
                                 ]
+                            else:
+                                def _shift_bars(src: list[Candle], offset: float) -> list[Candle]:
+                                    return [
+                                        Candle(
+                                            ts=b.ts,
+                                            open=round(b.open + offset, 3),
+                                            high=round(b.high + offset, 3),
+                                            low=round(b.low + offset, 3),
+                                            close=round(b.close + offset, 3),
+                                            volume=b.volume,
+                                        )
+                                        for b in src
+                                    ]
 
-                            lead_anchor = next((b for b in reversed(paxg) if b.ts <= candles[0].ts), paxg[0])
-                            lead_offset = round(candles[0].open - lead_anchor.close, 3)
-                            leading = _shift_bars([b for b in paxg if b.ts < candles[0].ts], lead_offset)
-                            tail_anchor = next((b for b in reversed(paxg) if b.ts <= candles[-1].ts), paxg[0])
-                            seam_offset = round(candles[-1].close - tail_anchor.close, 3)
-                            trailing = (
-                                _shift_bars([b for b in paxg if b.ts > candles[-1].ts], seam_offset)
-                                if candles[-1].ts < cur_bucket - step
-                                else []
-                            )
-                            if leading or trailing:
-                                candles = (leading + candles + trailing)[-250:]
+                                lead_anchor = next((b for b in reversed(paxg) if b.ts <= candles[0].ts), paxg[0])
+                                lead_offset = round(candles[0].open - lead_anchor.close, 3)
+                                leading = _shift_bars([b for b in paxg if b.ts < candles[0].ts], lead_offset)
+                                tail_anchor = next((b for b in reversed(paxg) if b.ts <= candles[-1].ts), paxg[0])
+                                seam_offset = round(candles[-1].close - tail_anchor.close, 3)
+                                trailing = (
+                                    _shift_bars([b for b in paxg if b.ts > candles[-1].ts], seam_offset)
+                                    if candles[-1].ts < cur_bucket - step
+                                    else []
+                                )
+                                if leading or trailing:
+                                    candles = (leading + candles + trailing)[-250:]
                     except Exception:
                         pass
             elif candles and len(candles) < 53 and ckey in self._last_good_candles and len(self._last_good_candles[ckey]) >= 53:
@@ -940,8 +959,13 @@ class PublicNSEFeed:
             if yahoo_symbol == "GC=F" and timeframe == "1m" and candles and len(candles) >= 2:
                 smoothed = [candles[0]]
                 for b in candles[1:]:
-                    prev_c = smoothed[-1].close
-                    is_adj = (b.ts - smoothed[-1].ts) <= step * 2
+                    prev_b = smoothed[-1]
+                    prev_c = prev_b.close
+                    if (b.ts - prev_b.ts) > step * 4 and abs(b.close - b.open) > max(3.0, b.close * 0.0008):
+                        c_px = round(b.close, 3)
+                        smoothed.append(Candle(ts=b.ts, open=c_px, high=c_px, low=c_px, close=c_px, volume=b.volume))
+                        continue
+                    is_adj = (b.ts - prev_b.ts) <= step * 2
                     same_dir = (b.close - prev_c) * (b.close - b.open) > 0 or abs(b.close - b.open) < 0.08
                     if is_adj and same_dir and 0.05 < abs(b.open - prev_c) <= max(2.5, prev_c * 0.001):
                         o = round(prev_c, 3)

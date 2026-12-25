@@ -2026,20 +2026,22 @@ function renderDeepAI() {
     }
     if (typeof tvCandleSeries.setMarkers === "function") {
       window._markerCacheByChart = window._markerCacheByChart || {};
-      const cacheMap = window._markerCacheByChart[chartKey] || new Map();
-      (s.chart_markers || []).forEach(m => {
+      const cacheMap = new Map();
+      const incoming = (s.chart_markers && s.chart_markers.length)
+        ? s.chart_markers
+        : Array.from((window._markerCacheByChart[chartKey] || new Map()).values());
+      incoming.forEach(m => {
         const snapT = Math.floor(Number(m.time) / stepSec) * stepSec;
         if (snapT >= minTs) cacheMap.set(snapT, Object.assign({}, m, { time: snapT }));
       });
-      for (const tKey of Array.from(cacheMap.keys())) {
-        if (tKey < minTs) cacheMap.delete(tKey);
-      }
       window._markerCacheByChart[chartKey] = cacheMap;
       const sortedRaw = Array.from(cacheMap.values()).sort((a, b) => a.time - b.time);
       const rawMarkers = [];
+      const lastByText = {};
       for (const m of sortedRaw) {
-        const prev = rawMarkers[rawMarkers.length - 1];
-        if (prev && prev.text === m.text && (m.time - prev.time) < stepSec * 5) continue;
+        const lastT = lastByText[m.text];
+        if (lastT !== undefined && (m.time - lastT) < stepSec * 5) continue;
+        lastByText[m.text] = m.time;
         rawMarkers.push(m);
       }
       tvCandleSeries.setMarkers(rawMarkers);
