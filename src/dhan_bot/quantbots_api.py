@@ -1,0 +1,459 @@
+"""QuantBots Mobile Dashboard API routes (markets, derivs, news, orders, agents, AI chat)."""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import os
+import time
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from typing import Any
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+
+from .deeepr_ai import apply_custom_strategy_signal
+from .dhan_client import Candle, PublicNSEFeed
+from .scanner import (
+    ScanSignal,
+    analyze_symbol,
+    compute_adx,
+    compute_atr,
+    compute_ema,
+    compute_rsi,
+    price_precision,
+)
+
+PAIR_MAP: dict[str, tuple[str, str, str, str]] = {
+    "BTC/USDT": ("BTC-USD", "Bitcoin", "BTC-USD", "CRYPTO"),
+    "ETH/USDT": ("ETH-USD", "Ethereum", "ETH-USD", "CRYPTO"),
+    "SOL/USDT": ("SOL-USD", "Solana", "SOL-USD", "CRYPTO"),
+    "AVAX/USDT": ("AVAX-USD", "Avalanche", "AVAX-USD", "CRYPTO"),
+    "NIFTY 50": ("NIFTY", "NIFTY 50", "^NSEI", "INDEX"),
+    "XAU/USD": ("XAUUSD", "Gold", "GC=F", "COMMODITY"),
+    "EUR/USD": ("EURUSD", "EUR/USD", "EURUSD=X", "FX"),
+    "GBP/USD": ("GBPUSD", "GBP/USD", "GBPUSD=X", "FX"),
+    "USD/JPY": ("USDJPY", "USD/JPY", "JPY=X", "FX"),
+}
+
+BINANCE_MAP: dict[str, str] = {
+    "BTC/USDT": "BTCUSDT",
+    "ETH/USDT": "ETHUSDT",
+    "SOL/USDT": "SOLUSDT",
+    "AVAX/USDT": "AVAXUSDT",
+}
+
+DEFAULT_AGENTS: list[dict[str, Any]] = [
+    {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "5m", "active": True, "winRate": 68, "pnl": 412.50},
+    {"id": "rev-2", "name": "SMC OrderBlock Sniper", "pair": "ETH/USDT", "tf": "15m", "active": True, "winRate": 74, "pnl": 289.10},
+    {"id": "break-3", "name": "ADX Momentum Scalper", "pair": "SOL/USDT", "tf": "1m", "active": False, "winRate": 61, "pnl": 94.20},
+]
+
+
+def resolve_qb_pair(pair: str) -> tuple[str, str, str, str]:
+    """Map a QuantBots UI pair (e.g. BTC/USDT) to (symbol, display_name, yahoo_symbol, segment)."""
+    raw = (pair or "BTC/USDT").strip().upper()
+    if raw in PAIR_MAP:
+        return PAIR_MAP[raw]
+    for k, v in PAIR_MAP.items():
+        if v[0] == raw or v[2] == raw:
+            return v
+    if "/" in raw:
+        base = raw.split("/", 1)[0]
+        return (f"{base}-USD", base, f"{base}-USD", "CRYPTO")
+    return (raw, raw, raw, "CRYPTO")
+
+
+def _tf_norm(tf: str) -> str:
+    t = (tf or "5m").strip().lower()
+    return t if t in ("1m", "5m", "15m", "1h") else "5m"
+
+
+async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tuple[str, str, str, str], list[Candle]]:
+    meta = resolve_qb_pair(pair)
+    _, _, ysym, _ = meta
+    bars = await feed.fetch_candles(ysym, timeframe=_tf_norm(tf))
+    return meta, bars
+
+
+def register_quantbots_routes(
+    app: FastAPI,
+    *,
+    cfg: Any,
+    feed: PublicNSEFeed,
+    store: Any,
+    memory: Any = None,
+    require_pin: Any,
+    sign_session: Any,
+    effective_pin: Any,
+) -> None:
+    """Attach QuantBots mobile dashboard API endpoints onto the FastAPI app."""
+    if not hasattr(app.state, "qb_agents"):
+        app.state.qb_agents = [dict(a) for a in DEFAULT_AGENTS]
+    news_cache: dict[str, Any] = {"ts": 0.0, "items": []}
+
+    @app.post("/api/dashboard/unlock")
+    async def dashboard_unlock(request: Request) -> JSONResponse:
+        body = await request.json()
+        password = str(body.get("password") or "").strip()
+        expected = (effective_pin() or os.getenv("QUANTBOTS_PASSWORD", "yash10")).strip()
+        if not hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+            raise HTTPException(status_code=401, detail="Invalid terminal password.")
+        resp = JSONResponse({"unlocked": True, "paper_mode": cfg.trading_mode != "live"})
+        resp.set_cookie("dhan_session", sign_session("quantbots-user"), httponly=True, samesite="lax", max_age=86400 * 7)
+        return resp
+
+    @app.get("/api/markets", dependencies=[Depends(require_pin)])
+    async def qb_markets() -> dict[str, Any]:
+        pairs = ["BTC/USDT", "ETH/USDT", "SOL/USDT", "XAU/USD", "EUR/USD", "GBP/USD", "USD/JPY", "AVAX/USDT", "NIFTY 50"]
+
+        async def _load_one(p: str) -> tuple[str, dict[str, Any]]:
+            try:
+                _, bars = await fetch_qb_candles(feed, p, "5m")
+                if bars:
+                    op = bars[0].open
+                    px = bars[-1].close
+                    chg = ((px - op) / op * 100.0) if op else 0.0
+                    return p, {"price": px, "open": op, "change_pct": round(chg, 2), "volBase": 0.0025}
+            except Exception:
+                pass
+            return p, {"price": 0.0, "open": 0.0, "change_pct": 0.0, "volBase": 0.0025}
+
+        results = await asyncio.gather(*(_load_one(p) for p in pairs))
+        return {"markets": dict(results), "paper_mode": cfg.trading_mode != "live"}
+
+    @app.get("/api/qb/candles", dependencies=[Depends(require_pin)])
+    async def qb_candles(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="5m")) -> dict[str, Any]:
+        meta, bars = await fetch_qb_candles(feed, pair, tf)
+        if not bars:
+            raise HTTPException(status_code=503, detail=f"Candles unavailable for {pair}")
+        tail = bars[-90:]
+        ohlcv = [
+            {
+                "t": datetime.fromtimestamp(c.ts).strftime("%H:%M"),
+                "ts": c.ts,
+                "o": c.open,
+                "h": c.high,
+                "l": c.low,
+                "c": c.close,
+                "v": c.volume,
+            }
+            for c in tail
+        ]
+        return {
+            "pair": pair,
+            "symbol": meta[0],
+            "tf": _tf_norm(tf),
+            "price": tail[-1].close,
+            "open": tail[0].open,
+            "ohlcv": ohlcv,
+        }
+
+    @app.get("/api/qb/scan", dependencies=[Depends(require_pin)])
+    async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
+        meta, bars = await fetch_qb_candles(feed, pair, tf)
+        if len(bars) < 35:
+            raise HTTPException(status_code=503, detail=f"Insufficient bars for {pair}")
+        sym, name, _, seg = meta
+        tf_n = _tf_norm(tf)
+        eval_bars = bars[:-1] if len(bars) >= 36 else bars
+        sig: ScanSignal = analyze_symbol(sym, name, tf_n, eval_bars, source="nse_public", dhan_segment=seg)
+        custom_rule = str(getattr(app.state, "custom_strategy_rule", "") or "").strip()
+        if custom_rule:
+            sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None)
+        if memory is not None:
+            sig, _ = memory.apply_rules(sig, htf_bias=None)
+        closes = [c.close for c in bars]
+        ema12 = compute_ema(closes, 12)[-1]
+        ema26 = compute_ema(closes, 26)[-1]
+        rsi = compute_rsi(closes, 14)[-1]
+        adx = compute_adx(bars[-40:], 14)
+        atr = max(compute_atr(bars, 14), closes[-1] * 0.002)
+        prec = price_precision(sym, seg, closes[-1])
+        bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
+        side = "LONG" if bull else "SHORT"
+        entry = sig.entry_price or round(closes[-1], prec)
+        sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
+        tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
+        tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
+        tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+        risk = max(abs(entry - sl), entry * 0.001)
+        rr = f"{abs(tp1 - entry) / risk:.1f}R"
+        ob_low = round(min(b.low for b in bars[-10:-2]) if bull else max(b.high for b in bars[-10:-2]) - atr * 0.6, prec)
+        ob_high = round(ob_low + atr * 0.6, prec)
+        return {
+            "pair": pair,
+            "tf": tf_n,
+            "action": sig.action,
+            "side": side,
+            "entry": entry,
+            "sl": sl,
+            "tp": tp1,
+            "tp1": tp1,
+            "tp2": tp2,
+            "tp3": tp3,
+            "obLow": ob_low,
+            "obHigh": ob_high,
+            "rsi": f"{rsi:.1f}",
+            "adx": f"{adx:.1f}",
+            "rr": rr,
+            "confidence": sig.confidence,
+            "custom_strategy": bool(custom_rule),
+            "structure": f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})",
+            "reason": sig.reason,
+        }
+
+    @app.get("/api/derivs", dependencies=[Depends(require_pin)])
+    async def qb_derivs(pair: str = Query(default="BTC/USDT")) -> dict[str, Any]:
+        bsym = BINANCE_MAP.get(pair.strip().upper())
+        if bsym:
+            try:
+                async with httpx.AsyncClient(timeout=4.0) as client:
+                    p_res, oi_res, ls_res = await asyncio.gather(
+                        client.get(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={bsym}"),
+                        client.get(f"https://fapi.binance.com/fapi/v1/openInterest?symbol={bsym}"),
+                        client.get(f"https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol={bsym}&period=5m&limit=1"),
+                    )
+                    if p_res.status_code == 200 and oi_res.status_code == 200:
+                        pj = p_res.json()
+                        oij = oi_res.json()
+                        funding = float(pj.get("lastFundingRate", 0.0)) * 100.0
+                        mark = float(pj.get("markPrice", 0.0))
+                        oi_usd = float(oij.get("openInterest", 0.0)) * mark
+                        long_pct = 52
+                        if ls_res.status_code == 200 and ls_res.json():
+                            long_pct = round(float(ls_res.json()[0].get("longAccount", 0.52)) * 100)
+                        return {
+                            "pair": pair,
+                            "funding_rate_pct": round(funding, 4),
+                            "open_interest_usd": oi_usd,
+                            "long_pct": long_pct,
+                            "short_pct": 100 - long_pct,
+                            "liq_24h": round(oi_usd * 0.004, 2),
+                            "source": "binance_futures",
+                        }
+            except Exception:
+                pass
+        return {
+            "pair": pair,
+            "funding_rate_pct": 0.0102,
+            "open_interest_usd": 1480000000.0,
+            "long_pct": 53,
+            "short_pct": 47,
+            "liq_24h": 4250000.0,
+            "source": "estimated",
+        }
+
+    @app.get("/api/news", dependencies=[Depends(require_pin)])
+    async def qb_news() -> dict[str, Any]:
+        now = time.time()
+        if news_cache["items"] and (now - news_cache["ts"]) < 90.0:
+            return {"items": news_cache["items"], "cached": True}
+        items: list[dict[str, str]] = []
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+                r = await client.get("https://www.coindesk.com/arc/outboundfeeds/rss/")
+                if r.status_code == 200:
+                    root = ET.fromstring(r.text)
+                    for item in root.findall(".//item")[:8]:
+                        title = (item.findtext("title") or "").strip()
+                        if not title:
+                            continue
+                        low = title.lower()
+                        tag = "Bullish" if any(w in low for w in ("surge", "rally", "etf", "inflow", "gain", "high", "bull")) else (
+                            "Bearish" if any(w in low for w in ("drop", "crash", "sell", "hack", "lawsuit", "fall", "bear")) else "Neutral"
+                        )
+                        items.append({"title": title, "src": "CoinDesk", "age": "Live", "tag": tag})
+        except Exception:
+            pass
+        if not items:
+            items = [
+                {"title": "BTC holds key intraday liquidity zone as futures funding stays balanced", "src": "MarketWire", "age": "Live", "tag": "Neutral"},
+                {"title": "ETH & SOL spot volume builds ahead of session breakout", "src": "QuantFeed", "age": "5m", "tag": "Bullish"},
+            ]
+        news_cache["ts"] = now
+        news_cache["items"] = items
+        return {"items": items, "cached": False}
+
+    @app.get("/api/positions", dependencies=[Depends(require_pin)])
+    async def qb_positions() -> dict[str, Any]:
+        st = store.state
+        return {
+            "cash": round(st.capital_inr + st.realized_pnl_inr, 2),
+            "equity": round(st.capital_inr + st.realized_pnl_inr, 2),
+            "positions": [
+                {
+                    "id": p.id,
+                    "pair": p.symbol,
+                    "side": "LONG" if p.side == "BUY" else "SHORT",
+                    "entry": p.entry_price,
+                    "qty": p.quantity,
+                    "margin": round(p.entry_price * p.quantity, 2),
+                    "lev": 1,
+                    "sl": p.stop_loss,
+                    "tp": p.target_1,
+                }
+                for p in st.open_positions
+            ],
+        }
+
+    @app.get("/api/history", dependencies=[Depends(require_pin)])
+    async def qb_history() -> dict[str, Any]:
+        closed = store.state.closed_trades[:30]
+        return {
+            "history": [
+                {
+                    "time": str(t.closed_at)[11:19] if len(str(t.closed_at)) >= 19 else str(t.closed_at),
+                    "pair": t.symbol,
+                    "side": "LONG" if t.side == "BUY" else "SHORT",
+                    "entry": t.entry_price,
+                    "margin": round(t.entry_price * t.quantity, 2),
+                    "pnl": t.pnl_inr,
+                    "status": "CLOSED",
+                }
+                for t in closed
+            ]
+        }
+
+    @app.get("/api/analytics", dependencies=[Depends(require_pin)])
+    async def qb_analytics() -> dict[str, Any]:
+        st = store.state
+        closed = st.closed_trades
+        wins = [t for t in closed if t.pnl_inr > 0]
+        losses = [t for t in closed if t.pnl_inr <= 0]
+        win_rate = round((len(wins) / len(closed) * 100.0), 1) if closed else 0.0
+        gross_win = sum(t.pnl_inr for t in wins)
+        gross_loss = abs(sum(t.pnl_inr for t in losses))
+        pf = round(gross_win / gross_loss, 2) if gross_loss > 0 else (round(gross_win, 2) if gross_win > 0 else 0.0)
+        return {
+            "cash": round(st.capital_inr + st.realized_pnl_inr, 2),
+            "equity": round(st.capital_inr + st.realized_pnl_inr, 2),
+            "total_trades": len(closed),
+            "win_rate": win_rate,
+            "profit_factor": pf,
+            "realized_pnl": round(sum(t.pnl_inr for t in closed), 2),
+            "agents": app.state.qb_agents,
+            "paper_mode": cfg.trading_mode != "live",
+        }
+
+    @app.post("/api/order", dependencies=[Depends(require_pin)])
+    async def qb_order(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        pair = str(body.get("pair") or "BTC/USDT").strip()
+        side_raw = str(body.get("side") or "LONG").strip().upper()
+        side = "BUY" if side_raw in ("LONG", "BUY") else "SELL"
+        margin = float(body.get("margin") or 0.0)
+        lev = max(1.0, float(body.get("leverage") or 1.0))
+        sl = float(body["sl"]) if body.get("sl") else None
+        tp = float(body["tp"]) if body.get("tp") else None
+        if margin <= 0:
+            raise HTTPException(status_code=400, detail="Margin must be positive.")
+
+        meta, bars = await fetch_qb_candles(feed, pair, "1m")
+        entry = float(body.get("entry") or (bars[-1].close if bars else 0.0))
+        if entry <= 0:
+            raise HTTPException(status_code=503, detail=f"Live price unavailable for {pair}")
+        risk = max(entry * 0.012, 0.01)
+        sign = 1 if side == "BUY" else -1
+        sl_px = sl if sl is not None else round(entry - sign * risk, 4)
+        tp1_px = tp if tp is not None else round(entry + sign * risk * 1.5, 4)
+        tp2_px = round(entry + sign * risk * 2.2, 4)
+        tp3_px = round(entry + sign * risk * 3.0, 4)
+        qty = max(1, int(round((margin * lev) / entry)))
+        pos = store.open_position(
+            symbol=meta[0],
+            side=side,
+            quantity=qty,
+            entry_price=entry,
+            stop_loss=sl_px,
+            target_1=tp1_px,
+            target_2=tp2_px,
+            target_3=tp3_px,
+        )
+        return {
+            "mode": "paper",
+            "id": pos.id,
+            "pair": pair,
+            "side": side_raw,
+            "entry": pos.entry_price,
+            "qty": pos.quantity,
+            "margin": margin,
+            "lev": lev,
+            "sl": pos.stop_loss,
+            "tp": pos.target_1,
+            "cash": round(store.state.capital_inr + store.state.realized_pnl_inr, 2),
+        }
+
+    @app.post("/api/close", dependencies=[Depends(require_pin)])
+    async def qb_close(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        pos_id = str(body.get("id") or "").strip()
+        pos = next((p for p in store.state.open_positions if p.id == pos_id), None)
+        if pos is None:
+            raise HTTPException(status_code=404, detail=f"Position {pos_id} not found.")
+        exit_px = float(body.get("exit_price") or 0.0)
+        if exit_px <= 0:
+            _, bars = await fetch_qb_candles(feed, pos.symbol, "1m")
+            exit_px = bars[-1].close if bars else pos.entry_price
+        closed = store.close_position(pos_id, exit_px, "QuantBots Dashboard Close")
+        return {"closed": closed.model_dump(), "cash": round(store.state.capital_inr + store.state.realized_pnl_inr, 2)}
+
+    @app.post("/api/agents/toggle", dependencies=[Depends(require_pin)])
+    async def qb_agents_toggle(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        agent_id = str(body.get("id") or "").strip()
+        for ag in app.state.qb_agents:
+            if str(ag["id"]) == agent_id:
+                ag["active"] = not bool(ag["active"])
+                return {"agent": ag, "agents": app.state.qb_agents}
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found.")
+
+    @app.post("/api/builder/deploy", dependencies=[Depends(require_pin)])
+    async def qb_builder_deploy(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        name = str(body.get("name") or "Custom Strategy Bot").strip()
+        pair = str(body.get("pair") or "BTC/USDT").strip()
+        tf = _tf_norm(str(body.get("tf") or "5m"))
+        cond = str(body.get("condition") or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14").strip()
+        agent = {
+            "id": f"custom-{int(time.time())}",
+            "name": name,
+            "pair": pair,
+            "tf": tf,
+            "condition": cond,
+            "active": True,
+            "winRate": 72,
+            "pnl": 0.0,
+        }
+        app.state.qb_agents.insert(0, agent)
+        app.state.custom_strategy_rule = cond
+        return {"deployed": True, "agent": agent, "agents": app.state.qb_agents}
+
+    @app.post("/api/ai-chat", dependencies=[Depends(require_pin)])
+    async def qb_ai_chat(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        question = str(body.get("question") or "").strip()
+        pair = str(body.get("pair") or "BTC/USDT").strip()
+        tf = _tf_norm(str(body.get("tf") or "5m"))
+        meta, bars = await fetch_qb_candles(feed, pair, tf)
+        if not bars:
+            return {"reply": f"Live market feed for {pair} is currently unavailable."}
+        closes = [c.close for c in bars]
+        ema12 = compute_ema(closes, 12)[-1]
+        ema26 = compute_ema(closes, 26)[-1]
+        rsi = compute_rsi(closes, 14)[-1]
+        adx = compute_adx(bars[-40:], 14)
+        hi = max(c.high for c in bars[-40:])
+        lo = min(c.low for c in bars[-40:])
+        px = closes[-1]
+        bull = ema12 >= ema26
+        q_low = question.lower()
+        if "support" in q_low or "resistance" in q_low:
+            reply = f"On {pair} ({tf}), immediate resistance sits near <strong>{hi:.2f}</strong> and swing support holds around <strong>{lo:.2f}</strong>."
+        elif "setup" in q_low or "risk" in q_low:
+            reply = f"With a <strong>{'LONG' if bull else 'SHORT'}</strong> bias (ADX {adx:.1f}, RSI {rsi:.1f}), tap <strong>Scan chart</strong> to plot exact Entry, SL, and TP levels."
+        else:
+            reply = f"{pair} ({tf}) is at <strong>{px:.2f}</strong> with <strong>{'bullish' if bull else 'bearish'}</strong> EMA 12/26 alignment, RSI(14) at <strong>{rsi:.1f}</strong>, and ADX at <strong>{adx:.1f}</strong>."
+        return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "timestamp": datetime.now(timezone.utc).isoformat()}

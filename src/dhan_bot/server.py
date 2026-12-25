@@ -38,6 +38,7 @@ from dhan_bot.dhan_client import (
 )
 from dhan_bot.mt5_client import MT5Error, MT5Trader, is_mt5_available, parse_mt5_symbols
 from dhan_bot.notifier import TelegramNotifier
+from dhan_bot.quantbots_api import register_quantbots_routes
 from dhan_bot.paper_store import PaperStore
 from dhan_bot.protections import ProtectionManager, evaluate_roi_target
 from dhan_bot.quant_council import evaluate_quant_council
@@ -1245,11 +1246,32 @@ def create_app(
         return None
 
     @app.get("/", response_class=HTMLResponse)
+    @app.get("/dashboard", response_class=HTMLResponse)
+    @app.get("/quantbots", response_class=HTMLResponse)
+    async def quantbots_dashboard() -> HTMLResponse:
+        qb_path = STATIC_INDEX.parent / "trading_bot_dashboard.html"
+        return HTMLResponse(
+            content=qb_path.read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
+        )
+
+    @app.get("/classic", response_class=HTMLResponse)
     async def index() -> HTMLResponse:
         return HTMLResponse(
             content=STATIC_INDEX.read_text(encoding="utf-8"),
             headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache"},
         )
+
+    register_quantbots_routes(
+        app,
+        cfg=cfg,
+        feed=feed,
+        store=store,
+        memory=memory,
+        require_pin=_require_pin,
+        sign_session=_sign_session,
+        effective_pin=_effective_pin,
+    )
 
     @app.get("/health")
     async def health() -> dict[str, object]:

@@ -156,7 +156,7 @@ def test_dashboard_endpoints_scan_trade_and_settings(tmp_path: Path) -> None:
     )
 
     with TestClient(app) as client:
-        html = client.get("/")
+        html = client.get("/classic")
         assert html.status_code == 200
         assert "Dhan Market Scanner" in html.text
 
@@ -464,7 +464,7 @@ async def test_sl_hit_unlocks_signal_and_prevents_immediate_rebuy(tmp_path: Path
 
     # Interactive chart UI uses LightweightCharts + zoom controls
     client = TestClient(app)
-    html = client.get("/").text
+    html = client.get("/classic").text
     assert "lightweight-charts" in html
     assert "zoomChart(" in html
     assert "fitChart()" in html
@@ -1807,7 +1807,7 @@ async def test_cloud_oanda_gold_and_endpoints(tmp_path: Path) -> None:
             cloud_trader=trader,
         )
         with TestClient(app) as tc:
-            home_html = tc.get("/").text
+            home_html = tc.get("/classic").text
             assert "Delta Exchange Auto-Trade" in home_html
             assert 'id="deltaApiKey"' in home_html and 'id="deltaApiSecret"' in home_html
             assert "demo.delta.exchange" in home_html
@@ -2803,7 +2803,7 @@ async def test_cloud_delta_india_demo_gold_crypto_hmac_and_endpoints(tmp_path: P
             cloud_trader=trader,
         )
         with TestClient(app) as tc:
-            home_html = tc.get("/").text
+            home_html = tc.get("/classic").text
             assert "Delta Exchange Auto-Trade" in home_html
             assert 'id="deltaApiKey"' in home_html and 'id="deltaApiSecret"' in home_html
             assert "demo.delta.exchange" in home_html
@@ -3168,7 +3168,7 @@ def test_deeepr_ai_copilot_strategy_builder_and_on_demand_scan_endpoints(tmp_pat
         wl = tc.get("/api/watchlist?timeframe=5m").json()
         assert len(wl["pairs"]) >= 10 and all(p["action"] == "STANDBY" for p in wl["pairs"])
 
-        home = tc.get("/").text
+        home = tc.get("/classic").text
         assert "Deeepr AI Copilot" in home
         assert "Voice: Scan Market" in home
         assert "Bot Self-Learning Memory" in home
@@ -3400,7 +3400,7 @@ def test_quant_council_freqtrade_protections_and_candle_spike_guard(tmp_path):
     feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
     app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
     with TestClient(app) as tc:
-        html = tc.get("/").text
+        html = tc.get("/classic").text
         assert 'id="memoryMenuBtn"' in html
         assert 'id="memoryBox"' in html
         assert 'id="quantCouncilPanel"' in html
@@ -3429,7 +3429,7 @@ def test_auth_login_gmail_oauth_and_auto_scan_defaults(tmp_path):
     feed_bars = _candles([100.0 + i * 0.1 for i in range(120)])
     app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
     with TestClient(app) as tc:
-        html = tc.get("/").text
+        html = tc.get("/classic").text
         assert 'id="loginEmail"' not in html
         assert 'id="googleLoginBtn"' not in html
         assert 'id="pinInput"' in html
@@ -3526,6 +3526,51 @@ def test_quant_pulse_proprietary_indicator_sideways_and_uptrend():
     sig = analyze_symbol("XAUUSD", "Gold Spot", "1m", up, source="nse_public", dhan_segment="COMMODITY")
     assert len(sig.chart_pulse) > 0
     assert sig.qptp_dir == 1
+
+
+def test_quantbots_dashboard_and_api_endpoints(tmp_path: Path) -> None:
+    """QuantBots dashboard serves cleanly without inline password and all API endpoints work in paper mode."""
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        dashboard_pin="yash10",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    feed_bars = _candles([50000.0 + i * 15.0 for i in range(90)])
+    app = create_app(cfg, public_feed=_FakeFeed(feed_bars))
+    with TestClient(app) as tc:
+        dash = tc.get("/")
+        assert dash.status_code == 200
+        assert "QuantBots" in dash.text
+        assert "yash10" not in dash.text
+        assert tc.get("/dashboard").status_code == 200
+
+        bad = tc.post("/api/dashboard/unlock", json={"password": "wrong"})
+        assert bad.status_code == 401
+        ok = tc.post("/api/dashboard/unlock", json={"password": "yash10"})
+        assert ok.status_code == 200 and ok.json()["unlocked"] is True
+
+        mk = tc.get("/api/markets")
+        assert mk.status_code == 200 and "BTC/USDT" in mk.json()["markets"]
+        cd = tc.get("/api/qb/candles?pair=BTC/USDT&tf=5m")
+        assert cd.status_code == 200 and len(cd.json()["ohlcv"]) > 0
+        sc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=5m")
+        assert sc.status_code == 200 and sc.json()["side"] in ("LONG", "SHORT")
+        ord_res = tc.post("/api/order", json={"pair": "BTC/USDT", "side": "LONG", "margin": 500, "leverage": 5})
+        assert ord_res.status_code == 200 and ord_res.json()["mode"] == "paper"
+        pos_id = ord_res.json()["id"]
+        assert tc.get("/api/positions").status_code == 200
+        assert tc.get("/api/analytics").status_code == 200
+        cls_res = tc.post("/api/close", json={"id": pos_id})
+        assert cls_res.status_code == 200
+        assert tc.get("/api/history").status_code == 200
+        assert tc.post("/api/agents/toggle", json={"id": "trend-1"}).status_code == 200
+        dep = tc.post("/api/builder/deploy", json={"name": "BreakoutPro", "pair": "BTC/USDT", "tf": "5m", "condition": "EMA(9,21), RSI < 70"})
+        assert dep.status_code == 200 and dep.json()["deployed"] is True
+        chat = tc.post("/api/ai-chat", json={"question": "support and resistance?", "pair": "BTC/USDT", "tf": "5m"})
+        assert chat.status_code == 200 and "BTC/USDT" in chat.json()["reply"]
 
 
 
