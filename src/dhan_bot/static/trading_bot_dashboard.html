@@ -894,7 +894,7 @@
             <span class="text-zinc-400">C <strong id="ohlcC" class="text-white">--</strong></span>
           </div>
 
-          <div id="candleWrap" class="relative h-[340px] sm:h-[460px] w-full">
+          <div id="candleWrap" class="relative h-[421px] sm:h-[460px] w-full">
             <div id="scanLaser"></div>
             <div id="execBurstWrap"></div>
             <canvas id="candleCanvas" class="w-full h-full block cursor-crosshair" style="touch-action: none;"></canvas>
@@ -1829,7 +1829,7 @@
 
         const W = rect.width;
         const H = rect.height;
-        const padL = 8, padR = 72, padT = 24, padB = 22, volH = 42;
+        const padL = 4, padR = 70, padT = 22, padB = 18, volH = 42;
         const plotW = W - padL - padR;
         const priceH = H - padT - padB - volH;
 
@@ -2155,32 +2155,44 @@
         const emaSlow = calcEMA(closes, 26);
         const rsi = calcRSI(closes, 14);
         const bull = scanData ? (scanData.side === 'LONG') : (emaFast[emaFast.length - 1] >= emaSlow[emaSlow.length - 1]);
-        const entry = scanData ? Number(scanData.entry) : m.price;
-        const riskDist = entry * 0.011;
         const side = scanData ? scanData.side : (bull ? 'LONG' : 'SHORT');
-        const sl = scanData ? Number(scanData.sl) : (bull ? entry - riskDist : entry + riskDist);
-        const tp1 = scanData ? Number(scanData.tp1 || scanData.tp) : (bull ? entry + riskDist * 1.1 : entry - riskDist * 1.1);
-        const tp2 = scanData ? Number(scanData.tp2 || tp1) : (bull ? entry + riskDist * 1.9 : entry - riskDist * 1.9);
-        const tp3 = scanData ? Number(scanData.tp3 || tp2) : (bull ? entry + riskDist * 2.8 : entry - riskDist * 2.8);
-        const tp = tp1;
-        const obLow = scanData ? Number(scanData.obLow) : (bull ? entry * 0.992 : entry * 1.003);
-        const obHigh = scanData ? Number(scanData.obHigh) : (bull ? entry * 0.997 : entry * 1.009);
+        const prevScan = state.scansByPair[state.pair];
+        const keepLocked = silent && prevScan && prevScan.side === side && side !== 'WAIT' && prevScan.entry > 0;
+        let entry = null, sl = null, tp1 = null, tp2 = null, tp3 = null, tp = null;
+        if (side !== 'WAIT') {
+          if (keepLocked) {
+            entry = prevScan.entry; sl = prevScan.sl; tp1 = prevScan.tp1; tp2 = prevScan.tp2; tp3 = prevScan.tp3; tp = prevScan.tp;
+          } else {
+            entry = scanData && scanData.entry != null ? Number(scanData.entry) : m.price;
+            const riskDist = entry * 0.011;
+            sl = scanData && scanData.sl != null ? Number(scanData.sl) : (bull ? entry - riskDist : entry + riskDist);
+            tp1 = scanData && (scanData.tp1 != null || scanData.tp != null) ? Number(scanData.tp1 || scanData.tp) : (bull ? entry + riskDist * 1.1 : entry - riskDist * 1.1);
+            tp2 = scanData && scanData.tp2 != null ? Number(scanData.tp2) : (bull ? entry + riskDist * 1.9 : entry - riskDist * 1.9);
+            tp3 = scanData && scanData.tp3 != null ? Number(scanData.tp3) : (bull ? entry + riskDist * 2.8 : entry - riskDist * 2.8);
+            tp = tp1;
+          }
+        }
+        const obBase = entry || m.price;
+        const obLow = scanData ? Number(scanData.obLow) : (bull ? obBase * 0.992 : obBase * 1.003);
+        const obHigh = scanData ? Number(scanData.obHigh) : (bull ? obBase * 0.997 : obBase * 1.009);
 
         state.scanResult = {
           pair: state.pair, tf: state.tf, side, action: scanData ? scanData.action : (bull ? 'BUY' : 'SELL'),
           entry, sl, tp, tp1, tp2, tp3, obLow, obHigh,
           rsi: scanData ? String(scanData.rsi) : rsi.toFixed(1),
           adx: scanData ? String(scanData.adx) : '20.0',
-          rr: scanData ? String(scanData.rr) : '2.6R',
+          rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
           reason: scanData ? String(scanData.reason || '') : '',
           structure: scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)')
         };
         state.scansByPair[state.pair] = state.scanResult;
 
-        state.scanTrades.unshift({
-          side, pair: state.pair, tf: state.tf, entry, sl, tp, status: 'Waiting entry'
-        });
-        if (state.scanTrades.length > 5) state.scanTrades.pop();
+        if (side !== 'WAIT' && !keepLocked) {
+          state.scanTrades.unshift({
+            side, pair: state.pair, tf: state.tf, entry, sl, tp, status: 'Waiting entry'
+          });
+          if (state.scanTrades.length > 5) state.scanTrades.pop();
+        }
 
         document.getElementById('analysisIdle').classList.add('hidden');
         const res = document.getElementById('analysisResult');
@@ -2200,23 +2212,23 @@
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center font-mono text-xs">
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Entry</div>
-                <div class="text-sky-400 font-bold">${fmtP(state.pair, entry)}</div>
+                <div class="text-sky-400 font-bold">${entry != null ? fmtP(state.pair, entry) : '--'}</div>
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Stop Loss</div>
-                <div class="text-qb-red font-bold">${fmtP(state.pair, sl)}</div>
+                <div class="text-qb-red font-bold">${sl != null ? fmtP(state.pair, sl) : '--'}</div>
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">TP1</div>
-                <div class="text-qb-lime font-bold">${fmtP(state.pair, tp1)}</div>
+                <div class="text-qb-lime font-bold">${tp1 != null ? fmtP(state.pair, tp1) : '--'}</div>
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">TP2</div>
-                <div class="text-qb-lime font-bold">${fmtP(state.pair, tp2)}</div>
+                <div class="text-qb-lime font-bold">${tp2 != null ? fmtP(state.pair, tp2) : '--'}</div>
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">TP3</div>
-                <div class="text-qb-lime font-bold">${fmtP(state.pair, tp3)}</div>
+                <div class="text-qb-lime font-bold">${tp3 != null ? fmtP(state.pair, tp3) : '--'}</div>
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Signal</div>
@@ -2236,6 +2248,7 @@
           </div>`;
 
         document.getElementById('applyScanToTicket').addEventListener('click', () => {
+          if (sl == null || tp == null) { toast('No active BUY/SELL setup yet (WAIT)', 'info'); return; }
           document.getElementById('slInput').value = sl.toFixed(2);
           document.getElementById('tpInput').value = tp.toFixed(2);
           switchDock('trade');
@@ -2465,7 +2478,7 @@
               const r = await fetch('/api/agents/toggle', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ id: ag.id })
+                body: JSON.stringify({ id: ag.id, active: ag.running })
               });
               if (r.ok) {
                 const d = await r.json();
@@ -2776,9 +2789,6 @@
 
         if (state.tick % 2 === 1) {
           await Promise.all([fetchLiveCandles(state.pair, state.tf), fetchLiveMarkets()]);
-          if (state.autoScanActive && !isScanning) {
-            await finalizeChartScan(true);
-          }
         }
         if (state.tick % 6 === 0) {
           await fetchLivePortfolio();
@@ -3255,6 +3265,12 @@
           fetchLiveNews(),
           fetchLiveDerivs(state.pair),
           fetch('/api/analytics').then(r => r.ok ? r.json() : null).then(d => {
+            if (d && Array.isArray(d.agents)) {
+              d.agents.forEach(ba => {
+                const local = state.agents.find(x => x.id === ba.id);
+                if (local && typeof ba.active === 'boolean') local.running = ba.active;
+              });
+            }
             if (d && d.custom_strategy_rule) {
               state.customStrategyRule = d.custom_strategy_rule;
               const el = document.getElementById('activeCustomStrategyText');
@@ -3266,6 +3282,11 @@
         });
         if (timer) clearInterval(timer);
         timer = setInterval(stepSim, 3000);
+        setInterval(() => {
+          if (state.live && state.autoScanActive && !isScanning) {
+            finalizeChartScan(true);
+          }
+        }, 4000);
         // Run Pro Max cinematic boot splash with rising candlestick & particle canvas
         (function runBootSplash() {
           const splash = document.getElementById('bootSplash');

@@ -184,13 +184,17 @@ def register_quantbots_routes(
         prec = price_precision(sym, seg, closes[-1])
         bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
         side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
-        entry = sig.entry_price or round(closes[-1], prec)
-        sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
-        tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
-        tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
-        tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
-        risk = max(abs(entry - sl), entry * 0.001)
-        rr = f"{abs(tp1 - entry) / risk:.1f}R"
+        if side == "WAIT":
+            entry = sl = tp1 = tp2 = tp3 = None
+            rr = "--"
+        else:
+            entry = sig.entry_price or round(closes[-1], prec)
+            sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
+            tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
+            tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
+            tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+            risk = max(abs(entry - sl), entry * 0.001)
+            rr = f"{abs(tp1 - entry) / risk:.1f}R"
         ob_low = round(min(b.low for b in bars[-10:-2]) if bull else max(b.high for b in bars[-10:-2]) - atr * 0.6, prec)
         ob_high = round(ob_low + atr * 0.6, prec)
         return {
@@ -418,7 +422,10 @@ def register_quantbots_routes(
         agent_id = str(body.get("id") or "").strip()
         for ag in app.state.qb_agents:
             if str(ag["id"]) == agent_id:
-                ag["active"] = not bool(ag["active"])
+                if "active" in body and body["active"] is not None:
+                    ag["active"] = bool(body["active"])
+                else:
+                    ag["active"] = not bool(ag["active"])
                 return {"agent": ag, "agents": app.state.qb_agents}
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found.")
 
