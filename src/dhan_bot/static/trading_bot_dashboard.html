@@ -2204,9 +2204,31 @@
           if (state.scanTrades.length > 5) state.scanTrades.pop();
         }
         savePersistedScanState();
+        renderAnalysisCard();
 
-        document.getElementById('analysisIdle').classList.add('hidden');
+        drawChart();
+        renderTradePanel();
+        const sideChanged = !prevScan || prevScan.side !== side;
+        if (!silent || sideChanged) {
+          playUiSound(side === 'LONG' ? 920 : 420, 0.14);
+          toast(`Scan complete: ${side} setup on ${state.pair}`, side === 'LONG' ? 'lime' : (side === 'SHORT' ? 'red' : 'info'));
+        }
+      }
+
+      function renderAnalysisCard() {
+        const sr = state.scanResult;
+        const idle = document.getElementById('analysisIdle');
         const res = document.getElementById('analysisResult');
+        if (!idle || !res) return;
+        if (!sr) {
+          res.classList.add('hidden');
+          idle.classList.remove('hidden');
+          return;
+        }
+        const side = sr.side || 'WAIT';
+        const entry = sr.entry, sl = sr.sl, tp1 = sr.tp1, tp2 = sr.tp2, tp3 = sr.tp3, tp = sr.tp;
+        const obLow = sr.obLow, obHigh = sr.obHigh;
+        idle.classList.add('hidden');
         res.classList.remove('hidden');
         const sideBadge = side === 'LONG' ? 'bg-qb-lime text-qb-bg' : (side === 'SHORT' ? 'bg-qb-red text-qb-bg' : 'bg-zinc-700 text-zinc-100');
         const borderCls = side === 'LONG' ? 'border-qb-lime/40' : (side === 'SHORT' ? 'border-qb-red/40' : 'border-qb-border');
@@ -2215,12 +2237,12 @@
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${sideBadge}">${side}</span>
-                <span class="text-sm font-bold text-white font-mono">${state.pair} · ${state.tf}</span>
+                <span class="text-sm font-bold text-white font-mono">${sr.pair || state.pair} · ${sr.tf || state.tf}</span>
                 ${state.autoScanActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue...</span>' : ''}
               </div>
-              <span class="text-xs font-mono text-qb-lime font-bold">R:R ${state.scanResult.rr}</span>
+              <span class="text-xs font-mono text-qb-lime font-bold">R:R ${sr.rr}</span>
             </div>
-            ${state.scanResult.trendAlert ? `<div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11px] font-mono text-amber-300">⚠️ ${state.scanResult.trendAlert}</div>` : ''}
+            ${sr.trendAlert ? `<div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11px] font-mono text-amber-300">⚠️ ${sr.trendAlert}</div>` : ''}
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center font-mono text-xs">
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Entry</div>
@@ -2244,16 +2266,16 @@
               </div>
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Signal</div>
-                <div class="text-white font-bold">${state.scanResult.action}</div>
+                <div class="text-white font-bold">${sr.action}</div>
               </div>
             </div>
             <div class="space-y-1.5 text-xs">
-              <div class="flex justify-between"><span class="text-qb-muted">Structure</span><span class="text-white font-semibold">${state.scanResult.structure}</span></div>
-              <div class="flex justify-between"><span class="text-qb-muted">Confidence</span><span class="font-mono text-qb-lime font-bold">${state.scanResult.confidence || 0}%</span></div>
-              <div class="flex justify-between"><span class="text-qb-muted">RSI (14) / ADX</span><span class="font-mono text-zinc-200">${state.scanResult.rsi} / ${state.scanResult.adx}</span></div>
+              <div class="flex justify-between"><span class="text-qb-muted">Structure</span><span class="text-white font-semibold">${sr.structure}</span></div>
+              <div class="flex justify-between"><span class="text-qb-muted">Confidence</span><span class="font-mono text-qb-lime font-bold">${sr.confidence || 0}%</span></div>
+              <div class="flex justify-between"><span class="text-qb-muted">RSI (14) / ADX</span><span class="font-mono text-zinc-200">${sr.rsi} / ${sr.adx}</span></div>
               <div class="flex justify-between"><span class="text-qb-muted">Order Block</span><span class="font-mono text-zinc-200">${fmtP(state.pair, obLow)} – ${fmtP(state.pair, obHigh)}</span></div>
-              <div class="flex justify-between gap-2"><span class="text-qb-muted shrink-0">Strategy</span><span class="font-mono text-qb-lime text-right truncate">${state.scanResult.reason || (state.customStrategyRule ? 'Custom Strategy Active' : 'Quant AI')}</span></div>
-              ${Array.isArray(state.scanResult.aiFactors) && state.scanResult.aiFactors.length ? `<div class="flex flex-wrap gap-1 pt-1">${state.scanResult.aiFactors.map(f => `<span class="px-2 py-0.5 rounded-md bg-qb-input border border-qb-border text-[10px] font-mono text-zinc-300">${f}</span>`).join('')}</div>` : ''}
+              <div class="flex justify-between gap-2"><span class="text-qb-muted shrink-0">Strategy</span><span class="font-mono text-qb-lime text-right truncate">${sr.reason || (state.customStrategyRule ? 'Custom Strategy Active' : 'Quant AI')}</span></div>
+              ${Array.isArray(sr.aiFactors) && sr.aiFactors.length ? `<div class="flex flex-wrap gap-1 pt-1">${sr.aiFactors.map(f => `<span class="px-2 py-0.5 rounded-md bg-qb-input border border-qb-border text-[10px] font-mono text-zinc-300">${f}</span>`).join('')}</div>` : ''}
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button id="applyScanToTicket" class="lime-btn-anim py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Load into Trade</button>
@@ -2269,14 +2291,6 @@
           toast('SL & TP loaded into Trade Ticket', 'lime');
         });
         document.getElementById('rescanBtn').addEventListener('click', runChartScan);
-
-        drawChart();
-        renderTradePanel();
-        const sideChanged = !prevScan || prevScan.side !== side;
-        if (!silent || sideChanged) {
-          playUiSound(side === 'LONG' ? 920 : 420, 0.14);
-          toast(`Scan complete: ${side} setup on ${state.pair}`, side === 'LONG' ? 'lime' : (side === 'SHORT' ? 'red' : 'info'));
-        }
       }
 
       // Render Trade Panel
@@ -2785,6 +2799,7 @@
         renderNews();
         renderAgents();
         renderHistory();
+        renderAnalysisCard();
       }
 
       // AI Chat Backend Responder
@@ -2997,6 +3012,25 @@
           toast('Cleared drawings (signals kept intact)', 'info');
         });
 
+        async function loadTelegramSettings() {
+          try {
+            const saved = JSON.parse(localStorage.getItem('qb_tg_saved_v1') || 'null');
+            if (saved) {
+              if (saved.chat_id) document.getElementById('tgChatIdInput').value = saved.chat_id;
+              if (saved.token) document.getElementById('tgTokenInput').value = saved.token;
+            }
+          } catch (e) {}
+          try {
+            const r = await fetch('/api/telegram/settings');
+            if (r.ok) {
+              const d = await r.json();
+              if (d.chat_id) document.getElementById('tgChatIdInput').value = d.chat_id;
+              if (d.token_masked) document.getElementById('tgTokenInput').placeholder = `Saved: ${d.token_masked}`;
+            }
+          } catch (e) {}
+        }
+        loadTelegramSettings();
+
         const tgForm = document.getElementById('telegramForm');
         if (tgForm) tgForm.addEventListener('submit', async e => {
           e.preventDefault();
@@ -3009,6 +3043,7 @@
               body: JSON.stringify({ telegram_bot_token: token, telegram_chat_id: chatId }),
             });
             if (!r.ok) throw new Error('Failed to save Telegram settings');
+            try { localStorage.setItem('qb_tg_saved_v1', JSON.stringify({ token, chat_id: chatId })); } catch (e) {}
             toast('Telegram alert settings saved', 'lime');
           } catch (err) {
             toast(err.message || 'Telegram save failed', 'red');

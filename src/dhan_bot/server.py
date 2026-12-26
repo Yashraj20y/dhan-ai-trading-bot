@@ -1787,9 +1787,18 @@ def create_app(
 
         return {"connected": False, "message": "Settings saved (Paper mode)."}
 
+    @app.get("/api/telegram/settings", dependencies=[Depends(_require_pin)])
+    async def get_telegram_settings() -> dict[str, object]:
+        tok = cfg.telegram_bot_token.strip()
+        cid = cfg.telegram_chat_id.strip()
+        masked = f"{'*' * max(4, len(tok) - 4)}{tok[-4:]}" if len(tok) >= 4 else ""
+        return {"configured": bool(tok and cid), "chat_id": cid, "token_masked": masked}
+
     @app.post("/api/telegram/settings", dependencies=[Depends(_require_pin)])
     async def update_telegram_settings(req: TelegramSettingsRequest) -> dict[str, object]:
-        cfg.telegram_bot_token = req.telegram_bot_token.strip()
+        new_tok = req.telegram_bot_token.strip()
+        if new_tok and not new_tok.startswith("*"):
+            cfg.telegram_bot_token = new_tok
         cfg.telegram_chat_id = req.telegram_chat_id.strip()
         _persist_env(
             resolved_env_path,
