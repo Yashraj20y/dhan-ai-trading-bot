@@ -177,8 +177,13 @@ def register_quantbots_routes(
             unlock_failures[client_ip] = (fails, now + 300.0 if fails >= 5 else 0.0)
             raise HTTPException(status_code=401, detail="Invalid terminal password.")
 
-        tg_token = (getattr(cfg, "telegram_bot_token", "") or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
-        tg_chat = (getattr(cfg, "telegram_chat_id", "") or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+        verify_tok = (getattr(cfg, "telegram_verify_bot_token", "") or os.getenv("TELEGRAM_VERIFY_BOT_TOKEN", "")).strip()
+        verify_chat = (getattr(cfg, "telegram_verify_chat_id", "") or os.getenv("TELEGRAM_VERIFY_CHAT_ID", "")).strip()
+        if verify_tok:
+            tg_token, tg_chat = verify_tok, verify_chat
+        else:
+            tg_token = (getattr(cfg, "telegram_bot_token", "") or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+            tg_chat = (getattr(cfg, "telegram_chat_id", "") or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
         if tg_token and tg_chat:
             if not otp:
                 code = f"{secrets.randbelow(900000) + 100000}"
@@ -286,8 +291,7 @@ def register_quantbots_routes(
             "ohlcv": ohlcv,
         }
 
-    @app.get("/api/qb/scan", dependencies=[Depends(require_pin)])
-    async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
+    async def _scan_one_pair(pair: str, tf: str = "1m") -> dict[str, Any]:
         meta, bars = await fetch_qb_candles(feed, pair, tf)
         if len(bars) < 35:
             raise HTTPException(status_code=503, detail=f"Insufficient bars for {pair}")
@@ -313,6 +317,7 @@ def register_quantbots_routes(
         side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
         cur_px = bars[-1].close
         act_key = (pair, tf_n)
+        closed_alert = ""
         held = active_signals.get(act_key)
         if held is not None:
             h_side = held["side"]
@@ -337,6 +342,12 @@ def register_quantbots_routes(
                 active_signals.pop(act_key, None)
                 _save_active_signals()
                 held = None
+                side = "WAIT"
+                sig = sig.model_copy(update={
+                    "action": "WAIT",
+                    "reason": f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup",
+                })
+                closed_alert = f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup"
             elif tp2_hit and not held.get("tp2_done"):
                 held["tp2_done"] = True
                 held["tp1_done"] = True
@@ -380,6 +391,12 @@ def register_quantbots_routes(
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     held = None
+                    side = "WAIT"
+                    sig = sig.model_copy(update={
+                        "action": "WAIT",
+                        "reason": f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup",
+                    })
+                    closed_alert = f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup"
                 elif strong_reversal:
                     _push_alert(f"REVERSAL: {pair} -> {side} ({tf_n})", f"Confirmed reversal ({sig.confidence}%)", "amber")
                     if notifier is not None and getattr(notifier, "is_configured", False):
@@ -481,13 +498,14 @@ def register_quantbots_routes(
         ob_low = held_now["ob_low"] if held_now else round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
         ob_high = held_now["ob_high"] if held_now else round(ob_low + atr * 0.6, prec)
         prev_action, _ = last_scan_state.get((pair, tf_n), ("", 0))
-        trend_alert = ""
-        if prev_action == "SELL" and sig.action == "WAIT":
-            trend_alert = f"Short trend ending — {pair} turning Sideways / potential Uptrend starting"
-        elif prev_action == "BUY" and sig.action == "WAIT":
-            trend_alert = f"Long trend ending — {pair} turning Sideways / potential Downtrend starting"
-        elif prev_action in ("BUY", "SELL") and sig.action in ("BUY", "SELL") and sig.action != prev_action:
-            trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
+        trend_alert = closed_alert
+        if not trend_alert:
+            if prev_action == "SELL" and sig.action == "WAIT":
+                trend_alert = f"Short trend ending — {pair} turning Sideways / potential Uptrend starting"
+            elif prev_action == "BUY" and sig.action == "WAIT":
+                trend_alert = f"Long trend ending — {pair} turning Sideways / potential Downtrend starting"
+            elif prev_action in ("BUY", "SELL") and sig.action in ("BUY", "SELL") and sig.action != prev_action:
+                trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
         last_scan_state[(pair, tf_n)] = (sig.action, eval_bars[-1].ts)
 
         if notifier is not None and getattr(notifier, "is_configured", False):
@@ -500,7 +518,7 @@ def register_quantbots_routes(
                     f"{sig.reason}"
                 )
                 asyncio.create_task(notifier.send_message(tg_msg))
-            elif trend_alert:
+            elif trend_alert and not closed_alert:
                 tg_warn = (
                     f"⚠️ <b>{pair} ({tf_n}) Trend Shift</b>\n"
                     f"{trend_alert}\n"
@@ -544,6 +562,27 @@ def register_quantbots_routes(
                 if PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
                 else sig.reason
             ),
+        }
+
+    @app.get("/api/qb/scan", dependencies=[Depends(require_pin)])
+    async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
+        return await _scan_one_pair(pair, tf)
+
+    @app.get("/api/qb/scan-all", dependencies=[Depends(require_pin)])
+    async def qb_scan_all(tf: str = Query(default="1m")) -> dict[str, Any]:
+        async def _safe_scan(p: str) -> tuple[str, dict[str, Any] | None]:
+            try:
+                return p, await _scan_one_pair(p, tf)
+            except Exception:
+                return p, None
+
+        results = await asyncio.gather(*(_safe_scan(p) for p in PAIR_MAP.keys()))
+        scans = {p: res for p, res in results if res is not None}
+        return {
+            "tf": _tf_norm(tf),
+            "scanned_count": len(scans),
+            "scans": scans,
+            "recent_alerts": alert_feed[:12],
         }
 
     @app.get("/api/derivs", dependencies=[Depends(require_pin)])

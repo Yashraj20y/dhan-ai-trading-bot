@@ -2229,7 +2229,12 @@
         let entry = null, sl = null, tp1 = null, tp2 = null, tp3 = null, tp = null;
         if (side !== 'WAIT') {
           if (keepLocked) {
-            entry = prevScan.entry; sl = prevScan.sl; tp1 = prevScan.tp1; tp2 = prevScan.tp2; tp3 = prevScan.tp3; tp = prevScan.tp;
+            entry = prevScan.entry;
+            sl = (scanData && scanData.sl != null) ? Number(scanData.sl) : prevScan.sl;
+            tp1 = (scanData && scanData.tp1 != null) ? Number(scanData.tp1) : prevScan.tp1;
+            tp2 = (scanData && scanData.tp2 != null) ? Number(scanData.tp2) : prevScan.tp2;
+            tp3 = (scanData && scanData.tp3 != null) ? Number(scanData.tp3) : prevScan.tp3;
+            tp = tp1;
           } else {
             entry = scanData && scanData.entry != null ? Number(scanData.entry) : m.price;
             const riskDist = entry * 0.011;
@@ -2247,14 +2252,14 @@
         state.scanResult = {
           pair: state.pair, tf: state.tf, side, action: scanData ? scanData.action : (bull ? 'BUY' : 'SELL'),
           entry, sl, tp, tp1, tp2, tp3, obLow, obHigh,
-          rsi: keepLocked && prevScan.rsi ? prevScan.rsi : (scanData ? String(scanData.rsi) : rsi.toFixed(1)),
-          adx: keepLocked && prevScan.adx ? prevScan.adx : (scanData ? String(scanData.adx) : '20.0'),
-          rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
-          confidence: keepLocked && prevScan.confidence != null ? prevScan.confidence : (scanData && scanData.confidence != null ? Number(scanData.confidence) : 0),
-          aiFactors: keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : (scanData && Array.isArray(scanData.ai_factors) ? scanData.ai_factors : []),
+          rsi: (scanData && scanData.rsi != null) ? String(scanData.rsi) : (keepLocked && prevScan.rsi ? prevScan.rsi : rsi.toFixed(1)),
+          adx: (scanData && scanData.adx != null) ? String(scanData.adx) : (keepLocked && prevScan.adx ? prevScan.adx : '20.0'),
+          rr: side === 'WAIT' ? '--' : ((scanData && scanData.rr) ? String(scanData.rr) : (keepLocked ? prevScan.rr : '2.6R')),
+          confidence: (scanData && scanData.confidence != null) ? Number(scanData.confidence) : (keepLocked && prevScan.confidence != null ? prevScan.confidence : 0),
+          aiFactors: (scanData && Array.isArray(scanData.ai_factors)) ? scanData.ai_factors : (keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : []),
           markers: scanData && Array.isArray(scanData.markers) ? scanData.markers : (prevScan && Array.isArray(prevScan.markers) ? prevScan.markers : []),
           recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
-          reason: keepLocked && prevScan.reason ? prevScan.reason : (scanData ? String(scanData.reason || '') : ''),
+          reason: (scanData && scanData.reason) ? String(scanData.reason) : (keepLocked && prevScan.reason ? prevScan.reason : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
           structure: keepLocked && prevScan.structure ? prevScan.structure : (scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
         };
@@ -3497,9 +3502,49 @@
         });
         if (timer) clearInterval(timer);
         timer = setInterval(stepSim, 3000);
+        let _allPairsTick = 0;
         setInterval(() => {
           if (state.live && state.autoScanActive && !isScanning) {
             finalizeChartScan(true);
+            _allPairsTick += 1;
+            if (_allPairsTick % 3 === 1) {
+              fetch(`/api/qb/scan-all?tf=${encodeURIComponent(state.tf)}`)
+                .then(r => r.ok ? r.json() : null)
+                .then(d => {
+                  if (!d || !d.scans) return;
+                  Object.entries(d.scans).forEach(([p, sd]) => {
+                    if (p === state.pair || !sd) return;
+                    const side = sd.side || 'WAIT';
+                    state.scansByPair[p] = {
+                      pair: p, tf: sd.tf || state.tf, side, action: sd.action || 'WAIT',
+                      entry: sd.entry != null ? Number(sd.entry) : null,
+                      sl: sd.sl != null ? Number(sd.sl) : null,
+                      tp: sd.tp1 != null ? Number(sd.tp1) : null,
+                      tp1: sd.tp1 != null ? Number(sd.tp1) : null,
+                      tp2: sd.tp2 != null ? Number(sd.tp2) : null,
+                      tp3: sd.tp3 != null ? Number(sd.tp3) : null,
+                      obLow: sd.obLow != null ? Number(sd.obLow) : null,
+                      obHigh: sd.obHigh != null ? Number(sd.obHigh) : null,
+                      rsi: sd.rsi != null ? String(sd.rsi) : '--',
+                      adx: sd.adx != null ? String(sd.adx) : '--',
+                      rr: sd.rr || '--',
+                      confidence: sd.confidence != null ? Number(sd.confidence) : 0,
+                      aiFactors: Array.isArray(sd.ai_factors) ? sd.ai_factors : [],
+                      markers: Array.isArray(sd.markers) ? sd.markers : [],
+                      recentAlerts: Array.isArray(sd.recent_alerts) ? sd.recent_alerts : [],
+                      reason: String(sd.reason || ''),
+                      trendAlert: String(sd.trend_alert || ''),
+                      structure: String(sd.structure || '')
+                    };
+                  });
+                  if (state.scanResult && Array.isArray(d.recent_alerts)) {
+                    state.scanResult.recentAlerts = d.recent_alerts;
+                    renderAnalysisCard();
+                  }
+                  renderHeaderAndWatchlist();
+                })
+                .catch(() => {});
+            }
           }
         }, 4000);
         // Run Pro Max cinematic boot splash with rising candlestick & particle canvas

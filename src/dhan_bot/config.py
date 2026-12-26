@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     allowed_google_emails: str = ""
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
+    telegram_verify_bot_token: str = ""
+    telegram_verify_chat_id: str = ""
     enable_background_scanner: bool = True
     on_demand_scan_only: bool = False
     background_scan_sec: int = Field(default=20, ge=10)

@@ -3573,6 +3573,115 @@ def test_quantbots_dashboard_and_api_endpoints(tmp_path: Path) -> None:
         assert chat.status_code == 200 and "BTC/USDT" in chat.json()["reply"]
 
 
+def test_qb_scan_all_and_tp3_resets_to_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Scan-all scans all watchlist pairs, fires notifier=tg alerts, and resets TP3 hits cleanly to WAIT."""
+    import json
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 50000.0,
+                    "sl": 49500.0,
+                    "tp1": 50300.0,
+                    "tp2": 50600.0,
+                    "tp3": 50900.0,
+                    "ob_low": 49800.0,
+                    "ob_high": 49950.0,
+                    "reason": "Seeded BUY",
+                    "wait_streak": 0,
+                    "last_bar_ts": 1700000000,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="alerts-tok:999",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    bars = _candles([50000.0 + i * 10.0 for i in range(89)] + [51200.0])
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        res = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["side"] == "WAIT"
+        assert body["action"] == "WAIT"
+        assert body["entry"] is None
+        assert "TP3 Hit" in body["trend_alert"]
+        assert any("TARGET 3 HIT: BTC/USDT" in m for m in sent_msgs)
+
+        all_res = tc.get("/api/qb/scan-all?tf=1m")
+        assert all_res.status_code == 200
+        all_body = all_res.json()
+        assert all_body["scanned_count"] == 9
+        assert "BTC/USDT" in all_body["scans"]
+        assert "ETH/USDT" in all_body["scans"]
+
+
+def test_telegram_verify_bot_isolated_from_alerts_bot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Login OTP uses TELEGRAM_VERIFY_* without exposing it in trade alerts settings."""
+    import httpx
+
+    sent_calls: list[tuple[str, dict[str, object]]] = []
+
+    class _FakeResp:
+        status_code = 200
+        text = '{"ok":true}'
+
+        def json(self) -> dict[str, object]:
+            return {"ok": True}
+
+    async def _fake_post(self: httpx.AsyncClient, url: str, **kwargs: object) -> _FakeResp:
+        sent_calls.append((url, dict(kwargs.get("json") or {})))
+        return _FakeResp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        dashboard_pin="yash10",
+        telegram_verify_bot_token="verify-tok:123",
+        telegram_verify_chat_id="555000111",
+        telegram_bot_token="",
+        telegram_chat_id="",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(_candles([50000.0 + i for i in range(90)])))
+    with TestClient(app) as tc:
+        unlock = tc.post("/api/dashboard/unlock", json={"password": "yash10"})
+        assert unlock.status_code == 200
+        assert unlock.json()["otp_required"] is True
+        assert any("verify-tok:123/sendMessage" in u and p.get("chat_id") == "555000111" for u, p in sent_calls)
+
+        tg_cfg = tc.get("/api/telegram/settings", headers={"X-Dashboard-Pin": "yash10"})
+        assert tg_cfg.status_code == 200
+        assert tg_cfg.json()["configured"] is False
+        assert tg_cfg.json()["chat_id"] == ""
+
+
 
 
 
