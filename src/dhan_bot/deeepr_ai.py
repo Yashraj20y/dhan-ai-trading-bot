@@ -343,6 +343,12 @@ def apply_custom_strategy_signal(
     if not rule_text.strip() or len(candles) < 35:
         return base_sig
 
+    try:
+        from .private_strategy import apply_private_strategy  # type: ignore[import-not-found]
+        return apply_private_strategy(rule_text, base_sig, candles, htf_bias)
+    except ImportError:
+        pass
+
     low = rule_text.lower()
     ema_nums = re.findall(r"ema\s*\(?\s*(\d+)\s*,\s*(\d+)", low)
     ema_fast_p = int(ema_nums[0][0]) if ema_nums else 9

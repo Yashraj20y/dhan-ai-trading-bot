@@ -1268,6 +1268,7 @@ def create_app(
         feed=feed,
         store=store,
         memory=memory,
+        notifier=notifier,
         require_pin=_require_pin,
         sign_session=_sign_session,
         effective_pin=_effective_pin,

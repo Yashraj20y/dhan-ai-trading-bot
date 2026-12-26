@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -88,16 +90,38 @@ def register_quantbots_routes(
     feed: PublicNSEFeed,
     store: Any,
     memory: Any = None,
+    notifier: Any = None,
     require_pin: Any,
     sign_session: Any,
     effective_pin: Any,
 ) -> None:
     """Attach QuantBots mobile dashboard API endpoints onto the FastAPI app."""
+    agents_file = Path(getattr(cfg, "data_dir", "data")) / "qb_agents.json"
+
+    def _load_agents() -> list[dict[str, Any]]:
+        try:
+            if agents_file.exists():
+                raw = json.loads(agents_file.read_text(encoding="utf-8"))
+                if isinstance(raw, list) and raw:
+                    return raw
+        except Exception:
+            pass
+        return [dict(a) for a in DEFAULT_AGENTS]
+
+    def _save_agents() -> None:
+        try:
+            agents_file.parent.mkdir(parents=True, exist_ok=True)
+            agents_file.write_text(json.dumps(app.state.qb_agents, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     if not hasattr(app.state, "qb_agents"):
-        app.state.qb_agents = [dict(a) for a in DEFAULT_AGENTS]
+        app.state.qb_agents = _load_agents()
     news_cache: dict[str, Any] = {"ts": 0.0, "items": []}
     unlock_failures: dict[str, tuple[int, float]] = {}
     pending_otp: dict[str, tuple[str, float]] = {}
+    last_scan_state: dict[tuple[str, str], tuple[str, int]] = {}
+    active_signals: dict[tuple[str, str], dict[str, Any]] = {}
 
     @app.post("/api/dashboard/unlock")
     async def dashboard_unlock(request: Request) -> JSONResponse:
@@ -230,24 +254,101 @@ def register_quantbots_routes(
         prec = price_precision(sym, seg, closes[-1])
         bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
         side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
+        cur_px = closes[-1]
+        act_key = (pair, tf_n)
+        held = active_signals.get(act_key)
+        if side == "WAIT" and held is not None:
+            h_side = held["side"]
+            h_entry = held["entry"]
+            h_sl = held["sl"]
+            h_tp1 = held["tp1"]
+            sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
+            tp_hit = (h_side == "LONG" and cur_px >= h_tp1) or (h_side == "SHORT" and cur_px <= h_tp1)
+            if not sl_hit and not tp_hit and held.get("wait_streak", 0) < 3:
+                held["wait_streak"] = held.get("wait_streak", 0) + (1 if eval_bars[-1].ts != held.get("last_bar_ts") else 0)
+                held["last_bar_ts"] = eval_bars[-1].ts
+                side = h_side
+                sig = sig.model_copy(update={
+                    "action": "BUY" if h_side == "LONG" else "SELL",
+                    "entry_price": h_entry,
+                    "stop_loss": h_sl,
+                    "target_1": h_tp1,
+                    "target_2": held["tp2"],
+                    "target_3": held["tp3"],
+                    "reason": f"{held['reason']} [Holding Active]",
+                })
+                bull = (h_side == "LONG")
+            else:
+                active_signals.pop(act_key, None)
+
         if side == "WAIT":
             entry = sl = tp1 = tp2 = tp3 = None
             rr = "--"
         else:
-            entry = sig.entry_price or round(closes[-1], prec)
-            sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
-            tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
-            tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
-            tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+            if held is not None and held["side"] == side:
+                entry = held["entry"]
+                sl = held["sl"]
+                tp1 = held["tp1"]
+                tp2 = held["tp2"]
+                tp3 = held["tp3"]
+                held["wait_streak"] = 0
+                held["last_bar_ts"] = eval_bars[-1].ts
+            else:
+                entry = sig.entry_price or round(closes[-1], prec)
+                sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
+                tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
+                tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
+                tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+                active_signals[act_key] = {
+                    "side": side,
+                    "entry": entry,
+                    "sl": sl,
+                    "tp1": tp1,
+                    "tp2": tp2,
+                    "tp3": tp3,
+                    "reason": sig.reason,
+                    "wait_streak": 0,
+                    "last_bar_ts": eval_bars[-1].ts,
+                }
             risk = max(abs(entry - sl), entry * 0.001)
             rr = f"{abs(tp1 - entry) / risk:.1f}R"
         ob_low = round(min(b.low for b in bars[-10:-2]) if bull else max(b.high for b in bars[-10:-2]) - atr * 0.6, prec)
         ob_high = round(ob_low + atr * 0.6, prec)
+        prev_action, _ = last_scan_state.get((pair, tf_n), ("", 0))
+        trend_alert = ""
+        if prev_action == "SELL" and sig.action == "WAIT":
+            trend_alert = f"Short trend ending — {pair} turning Sideways / potential Uptrend starting"
+        elif prev_action == "BUY" and sig.action == "WAIT":
+            trend_alert = f"Long trend ending — {pair} turning Sideways / potential Downtrend starting"
+        elif prev_action in ("BUY", "SELL") and sig.action in ("BUY", "SELL") and sig.action != prev_action:
+            trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
+        last_scan_state[(pair, tf_n)] = (sig.action, eval_bars[-1].ts)
+
+        if notifier is not None and getattr(notifier, "is_configured", False):
+            if sig.action in ("BUY", "SELL") and sig.action != prev_action:
+                tg_msg = (
+                    f"{'🟢' if sig.action == 'BUY' else '🔴'} <b>{sig.action} {pair} ({tf_n})</b>\n"
+                    f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
+                    f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
+                    f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
+                    f"{sig.reason}"
+                )
+                asyncio.create_task(notifier.send_message(tg_msg))
+            elif trend_alert:
+                tg_warn = (
+                    f"⚠️ <b>{pair} ({tf_n}) Trend Shift</b>\n"
+                    f"{trend_alert}\n"
+                    f"ADX: {adx:.1f} | RSI: {rsi:.1f}\n"
+                    f"{sig.reason}"
+                )
+                asyncio.create_task(notifier.send_message(tg_warn))
+
         return {
             "pair": pair,
             "tf": tf_n,
             "action": sig.action,
             "side": side,
+            "trend_alert": trend_alert,
             "entry": entry,
             "sl": sl,
             "tp": tp1,
@@ -472,6 +573,7 @@ def register_quantbots_routes(
                     ag["active"] = bool(body["active"])
                 else:
                     ag["active"] = not bool(ag["active"])
+                _save_agents()
                 return {"agent": ag, "agents": app.state.qb_agents}
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found.")
 
@@ -493,6 +595,7 @@ def register_quantbots_routes(
             "pnl": 0.0,
         }
         app.state.qb_agents.insert(0, agent)
+        _save_agents()
         app.state.custom_strategy_rule = cond
         return {"deployed": True, "agent": agent, "agents": app.state.qb_agents}
 

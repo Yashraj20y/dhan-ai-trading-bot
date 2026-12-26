@@ -7,3 +7,8 @@ data/
 .pytest_cache/
 dist/
 build/
+*.pyd
+*.so
+*.log
+src/dhan_bot/private_strategy.py
+src/dhan_bot/local_secrets.py

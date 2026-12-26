@@ -2187,6 +2187,7 @@
           adx: scanData ? String(scanData.adx) : '20.0',
           rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
           reason: scanData ? String(scanData.reason || '') : '',
+          trendAlert: scanData ? String(scanData.trend_alert || '') : '',
           structure: scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)')
         };
         state.scansByPair[state.pair] = state.scanResult;
@@ -2214,6 +2215,7 @@
               </div>
               <span class="text-xs font-mono text-qb-lime font-bold">R:R ${state.scanResult.rr}</span>
             </div>
+            ${state.scanResult.trendAlert ? `<div class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/40 text-[11px] font-mono text-amber-300">⚠️ ${state.scanResult.trendAlert}</div>` : ''}
             <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center font-mono text-xs">
               <div class="p-2 rounded-xl bg-qb-input border border-qb-border">
                 <div class="text-[10px] text-qb-muted">Entry</div>
@@ -2263,8 +2265,11 @@
 
         drawChart();
         renderTradePanel();
-        playUiSound(side === 'LONG' ? 920 : 420, 0.14);
-        toast(`Scan complete: ${side} setup found on ${state.pair}`, side === 'LONG' ? 'lime' : 'red');
+        const sideChanged = !prevScan || prevScan.side !== side;
+        if (!silent || sideChanged) {
+          playUiSound(side === 'LONG' ? 920 : 420, 0.14);
+          toast(`Scan complete: ${side} setup on ${state.pair}`, side === 'LONG' ? 'lime' : (side === 'SHORT' ? 'red' : 'info'));
+        }
       }
 
       // Render Trade Panel
@@ -2490,6 +2495,7 @@
                 if (d.agent && typeof d.agent.active === 'boolean') {
                   ag.running = d.agent.active;
                   renderAgents();
+                  savePersistedScanState();
                 }
               }
             } catch (e) {}
@@ -3271,7 +3277,8 @@
             autoScanActive: state.autoScanActive,
             scansByPair: state.scansByPair,
             scanTrades: state.scanTrades,
-            drawings: state.drawings
+            drawings: state.drawings,
+            agentStates: Object.fromEntries(state.agents.map(a => [a.id, a.running]))
           }));
         } catch (e) {}
       }
@@ -3289,6 +3296,11 @@
           if (p.scansByPair && typeof p.scansByPair === 'object') state.scansByPair = p.scansByPair;
           if (Array.isArray(p.scanTrades)) state.scanTrades = p.scanTrades;
           if (Array.isArray(p.drawings)) state.drawings = p.drawings;
+          if (p.agentStates && typeof p.agentStates === 'object') {
+            state.agents.forEach(a => {
+              if (typeof p.agentStates[a.id] === 'boolean') a.running = p.agentStates[a.id];
+            });
+          }
           state.scanResult = state.scansByPair[state.pair] || null;
           if (p.autoScanActive) {
             state.autoScanActive = true;
