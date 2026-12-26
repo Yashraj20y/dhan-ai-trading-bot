@@ -1183,7 +1183,10 @@
             <h2 class="text-sm font-bold text-white flex items-center gap-2"><i data-lucide="brain" class="w-4 h-4 text-qb-lime"></i> Bot Trade Memory &amp; Guards</h2>
             <p class="text-[11px] text-qb-muted">Self-correction rules learned from past trades. Confirmed setups automatically bypass chase blocks.</p>
           </div>
-          <button id="refreshMemoryBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime hover:text-qb-lime">Refresh</button>
+          <div class="flex items-center gap-2">
+            <button id="refreshMemoryBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime hover:text-qb-lime">Refresh</button>
+            <button id="resetMemoryBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-qb-card border border-qb-border text-qb-red hover:border-qb-red">Reset Memory</button>
+          </div>
         </div>
         <div id="memoryStatsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
         <div class="space-y-2">
@@ -2186,6 +2189,8 @@
           rsi: keepLocked && prevScan.rsi ? prevScan.rsi : (scanData ? String(scanData.rsi) : rsi.toFixed(1)),
           adx: keepLocked && prevScan.adx ? prevScan.adx : (scanData ? String(scanData.adx) : '20.0'),
           rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
+          confidence: keepLocked && prevScan.confidence != null ? prevScan.confidence : (scanData && scanData.confidence != null ? Number(scanData.confidence) : 0),
+          aiFactors: keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : (scanData && Array.isArray(scanData.ai_factors) ? scanData.ai_factors : []),
           reason: keepLocked && prevScan.reason ? prevScan.reason : (scanData ? String(scanData.reason || '') : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
           structure: keepLocked && prevScan.structure ? prevScan.structure : (scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
@@ -2244,9 +2249,11 @@
             </div>
             <div class="space-y-1.5 text-xs">
               <div class="flex justify-between"><span class="text-qb-muted">Structure</span><span class="text-white font-semibold">${state.scanResult.structure}</span></div>
+              <div class="flex justify-between"><span class="text-qb-muted">Confidence</span><span class="font-mono text-qb-lime font-bold">${state.scanResult.confidence || 0}%</span></div>
               <div class="flex justify-between"><span class="text-qb-muted">RSI (14) / ADX</span><span class="font-mono text-zinc-200">${state.scanResult.rsi} / ${state.scanResult.adx}</span></div>
               <div class="flex justify-between"><span class="text-qb-muted">Order Block</span><span class="font-mono text-zinc-200">${fmtP(state.pair, obLow)} – ${fmtP(state.pair, obHigh)}</span></div>
               <div class="flex justify-between gap-2"><span class="text-qb-muted shrink-0">Strategy</span><span class="font-mono text-qb-lime text-right truncate">${state.scanResult.reason || (state.customStrategyRule ? 'Custom Strategy Active' : 'Quant AI')}</span></div>
+              ${Array.isArray(state.scanResult.aiFactors) && state.scanResult.aiFactors.length ? `<div class="flex flex-wrap gap-1 pt-1">${state.scanResult.aiFactors.map(f => `<span class="px-2 py-0.5 rounded-md bg-qb-input border border-qb-border text-[10px] font-mono text-zinc-300">${f}</span>`).join('')}</div>` : ''}
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button id="applyScanToTicket" class="lime-btn-anim py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Load into Trade</button>
@@ -2552,29 +2559,41 @@
         }).join('');
       }
 
-      function renderScannerView() {
+      async function renderScannerView() {
         const body = document.getElementById('scannerBody');
         if (!body) return;
-        body.innerHTML = PAIRS.map(sym => {
+        const rows = await Promise.all(PAIRS.map(async sym => {
           const m = state.markets[sym];
-          const chg = ((m.price - m.open) / m.open) * 100;
-          const closes = m.candles.map(c => c.c);
-          const rsi = calcRSI(closes, 14);
-          const bull = calcEMA(closes, 12).at(-1) >= calcEMA(closes, 26).at(-1);
-          const sig = bull && rsi < 72 ? 'LONG' : (!bull && rsi > 28 ? 'SHORT' : 'WAIT');
+          const chg = m.open ? ((m.price - m.open) / m.open) * 100 : 0;
+          let sd = state.scansByPair[sym] || null;
+          try {
+            const r = await fetch(`/api/qb/scan?pair=${encodeURIComponent(sym)}&tf=${encodeURIComponent(state.tf)}`);
+            if (r.ok) {
+              const d = await r.json();
+              sd = {
+                side: d.side, rsi: d.rsi, adx: d.adx, confidence: d.confidence,
+                structure: d.structure, entry: d.entry, sl: d.sl, tp1: d.tp1, tp2: d.tp2, tp3: d.tp3
+              };
+            }
+          } catch (e) {}
+          const sig = sd ? sd.side : 'WAIT';
           const sigCls = sig === 'LONG' ? 'bg-qb-lime text-qb-bg' : (sig === 'SHORT' ? 'bg-qb-red text-qb-bg' : 'bg-zinc-700 text-zinc-200');
+          const rsiTxt = sd ? `${sd.rsi} / ${sd.adx}` : '--';
+          const structTxt = sd ? `${sd.structure} (${sd.confidence || 0}%)` : '--';
           return `<tr class="hover:bg-white/[0.03] transition-colors">
             <td class="px-4 py-3 font-bold text-white">${sym}</td>
             <td class="px-4 py-3 text-right text-zinc-200">${fmtP(sym, m.price)}</td>
             <td class="px-4 py-3 text-right font-semibold ${chg >= 0 ? 'text-qb-lime' : 'text-qb-red'}">${chg >= 0 ? '+' : ''}${chg.toFixed(2)}%</td>
-            <td class="px-4 py-3 text-right text-zinc-200">${rsi.toFixed(1)}</td>
-            <td class="px-4 py-3 text-zinc-300">${bull ? 'Bullish BOS' : 'Bearish CHoCH'}</td>
+            <td class="px-4 py-3 text-right text-zinc-200">${rsiTxt}</td>
+            <td class="px-4 py-3 text-zinc-300">${structTxt}</td>
             <td class="px-4 py-3"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${sigCls}">${sig}</span></td>
             <td class="px-4 py-3 text-right"><button data-load-pair="${sym}" class="scan-load-btn px-2.5 py-1 rounded-lg bg-qb-card border border-qb-border hover:border-qb-lime text-zinc-200 hover:text-qb-lime text-[11px]">Chart</button></td>
           </tr>`;
-        }).join('');
+        }));
+        body.innerHTML = rows.join('');
         body.querySelectorAll('.scan-load-btn').forEach(b => b.addEventListener('click', () => {
           state.pair = b.dataset.loadPair;
+          state.scanResult = state.scansByPair[state.pair] || null;
           document.getElementById('pairSelect').value = state.pair;
           switchTopMode('chart');
           renderAll();
@@ -2721,6 +2740,14 @@
       }
       const rmb = document.getElementById('refreshMemoryBtn');
       if (rmb) rmb.addEventListener('click', renderMemoryView);
+      const rsm = document.getElementById('resetMemoryBtn');
+      if (rsm) rsm.addEventListener('click', async () => {
+        const rr = await fetch('/api/memory/reset', { method: 'POST' });
+        if (rr.ok) {
+          await renderMemoryView();
+          toast('Trade memory reset', 'info');
+        }
+      });
 
       function switchDock(dock) {
         state.dock = dock;
