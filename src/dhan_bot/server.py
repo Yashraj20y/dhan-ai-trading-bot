@@ -1833,6 +1833,10 @@ def create_app(
                 removed += 1
             for tf_k, sig_list in list(app.state.latest_signals_by_tf.items()):
                 app.state.latest_signals_by_tf[tf_k] = [s for s in sig_list if s.symbol != sym_u]
+            qb_act = getattr(app.state, "qb_active_signals", None)
+            if isinstance(qb_act, dict):
+                for ak in [k for k in qb_act if k[0].replace("/", "").upper() == sym_u or k[0].upper() == sym_u]:
+                    qb_act.pop(ak, None)
             _save_locks(locked_signals)
             _save_latest_signals()
             return {"cleared": removed, "symbol": sym_u}
@@ -1845,6 +1849,9 @@ def create_app(
         sl_cooldown.clear()
         reversal_warnings.clear()
         app.state.latest_signals_by_tf.clear()
+        qb_act = getattr(app.state, "qb_active_signals", None)
+        if isinstance(qb_act, dict):
+            qb_act.clear()
         _save_locks(locked_signals)
         _save_latest_signals()
         return {"cleared": count, "symbol": None}

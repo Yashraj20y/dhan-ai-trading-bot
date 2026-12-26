@@ -122,6 +122,7 @@ def register_quantbots_routes(
     pending_otp: dict[str, tuple[str, float]] = {}
     last_scan_state: dict[tuple[str, str], tuple[str, int]] = {}
     active_signals: dict[tuple[str, str], dict[str, Any]] = {}
+    app.state.qb_active_signals = active_signals
 
     @app.post("/api/dashboard/unlock")
     async def dashboard_unlock(request: Request) -> JSONResponse:
@@ -257,33 +258,38 @@ def register_quantbots_routes(
         cur_px = bars[-1].close
         act_key = (pair, tf_n)
         held = active_signals.get(act_key)
-        if side == "WAIT" and held is not None:
+        if held is not None:
             h_side = held["side"]
             h_entry = held["entry"]
             h_sl = held["sl"]
             h_tp1 = held["tp1"]
             sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
-            tp_hit = (h_side == "LONG" and cur_px >= h_tp1) or (h_side == "SHORT" and cur_px <= h_tp1)
-            regime_flipped = (h_side == "LONG" and (sig.qptp_dir == -1 or "Downtrend" in sig.market_regime)) or (
-                h_side == "SHORT" and (sig.qptp_dir == 1 or "Uptrend" in sig.market_regime)
+            strong_reversal = (
+                side in ("LONG", "SHORT")
+                and side != h_side
+                and sig.confidence >= 76
+                and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
             )
-            if not sl_hit and not tp_hit and not regime_flipped and held.get("wait_streak", 0) < 3:
-                held["wait_streak"] = held.get("wait_streak", 0) + (1 if eval_bars[-1].ts != held.get("last_bar_ts") else 0)
-                held["last_bar_ts"] = eval_bars[-1].ts
+            if sl_hit:
+                active_signals.pop(act_key, None)
+                held = None
+            elif strong_reversal:
+                active_signals.pop(act_key, None)
+                held = None
+            else:
+                # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
                 side = h_side
                 sig = sig.model_copy(update={
                     "action": "BUY" if h_side == "LONG" else "SELL",
-                    "confidence": max(sig.confidence, held.get("confidence", 75)),
+                    "confidence": held.get("confidence", max(sig.confidence, 75)),
                     "entry_price": h_entry,
                     "stop_loss": h_sl,
                     "target_1": h_tp1,
                     "target_2": held["tp2"],
                     "target_3": held["tp3"],
-                    "reason": f"{held['reason']} [Holding Active]",
+                    "reason": f"{held['reason']} [Locked Until Reversal/SL]",
                 })
                 bull = (h_side == "LONG")
-            else:
-                active_signals.pop(act_key, None)
 
         if side in ("LONG", "SHORT") and sig.confidence < 70:
             side = "WAIT"
