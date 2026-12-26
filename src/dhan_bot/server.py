@@ -752,7 +752,16 @@ def create_app(
                         raise
                     except Exception as exc:
                         logger.warning("Open-position alert monitor error: %s", exc)
-                await asyncio.sleep(5)
+                qb_tick = getattr(app.state, "qb_watch_tick", None)
+                qb_active = bool(getattr(app.state, "qb_watch_state", {}).get("active"))
+                if qb_tick is not None and qb_active:
+                    try:
+                        await qb_tick()
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:
+                        logger.warning("QuantBots 24/7 watch error: %s", exc)
+                await asyncio.sleep(4 if qb_active else 5)
                 continue
             active_tf = getattr(app.state, "active_timeframe", cfg.scan_timeframe)
             other_tfs = [tf for tf in ("1m", "5m", "15m") if tf != active_tf]
@@ -770,6 +779,14 @@ def create_app(
                     raise
                 except Exception as exc:
                     logger.warning("Background scan (%s) error: %s", bg_tf, exc)
+            qb_tick = getattr(app.state, "qb_watch_tick", None)
+            if qb_tick is not None and bool(getattr(app.state, "qb_watch_state", {}).get("active")):
+                try:
+                    await qb_tick()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.warning("QuantBots 24/7 watch error: %s", exc)
             await asyncio.sleep(max(2, min(cfg.background_scan_sec, 3)))
 
     @asynccontextmanager

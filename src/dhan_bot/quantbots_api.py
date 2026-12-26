@@ -147,6 +147,44 @@ def register_quantbots_routes(
     pending_otp: dict[str, tuple[str, float]] = {}
     last_scan_state: dict[tuple[str, str], tuple[str, int]] = {}
     active_signals: dict[tuple[str, str], dict[str, Any]] = _load_active_signals()
+    watch_file = Path(getattr(cfg, "data_dir", "data")) / "qb_auto_watch.json"
+
+    def _load_watch() -> dict[str, Any]:
+        try:
+            if watch_file.exists():
+                raw = json.loads(watch_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {
+                        "active": bool(raw.get("active", False)),
+                        "pair": str(raw.get("pair") or "BTC/USDT"),
+                        "tf": _tf_norm(str(raw.get("tf") or "1m")),
+                    }
+        except Exception:
+            pass
+        return {"active": False, "pair": "BTC/USDT", "tf": _tf_norm(getattr(cfg, "scan_timeframe", "1m"))}
+
+    def _save_watch() -> None:
+        try:
+            watch_file.parent.mkdir(parents=True, exist_ok=True)
+            watch_file.write_text(json.dumps(app.state.qb_watch_state, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    app.state.qb_watch_state = _load_watch()
+    _tg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _fire_telegram(text: str) -> None:
+        if notifier is not None and getattr(notifier, "is_configured", False):
+            async def _deliver() -> None:
+                try:
+                    await notifier.send_message(text)
+                except Exception:
+                    pass
+
+            task = asyncio.create_task(_deliver())
+            _tg_tasks.add(task)
+            task.add_done_callback(_tg_tasks.discard)
+
     alert_feed: list[dict[str, str]] = []
     app.state.qb_active_signals = active_signals
 
@@ -334,11 +372,10 @@ def register_quantbots_routes(
             if tp3_hit and not held.get("tp3_done"):
                 held["tp3_done"] = True
                 _push_alert(f"TP3 HIT: {pair} ({tf_n})", f"Price {cur_px} — Full Target Reached!", "lime")
-                if notifier is not None and getattr(notifier, "is_configured", False):
-                    asyncio.create_task(notifier.send_message(
-                        f"🎯🎯🎯 <b>TARGET 3 HIT: {pair} ({tf_n})</b>\n"
-                        f"Price: <code>{cur_px}</code> | Full Target Reached!"
-                    ))
+                _fire_telegram(
+                    f"🎯🎯🎯 <b>TARGET 3 HIT: {pair} ({tf_n})</b>\n"
+                    f"Price: <code>{cur_px}</code> | Full Target Reached!"
+                )
                 active_signals.pop(act_key, None)
                 _save_active_signals()
                 held = None
@@ -355,22 +392,20 @@ def register_quantbots_routes(
                 h_sl = h_tp1
                 _save_active_signals()
                 _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
-                if notifier is not None and getattr(notifier, "is_configured", False):
-                    asyncio.create_task(notifier.send_message(
-                        f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
-                        f"Adjust the Trail — SL moved to TP1 (<code>{h_tp1}</code>)!"
-                    ))
+                _fire_telegram(
+                    f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
+                    f"Adjust the Trail — SL moved to TP1 (<code>{h_tp1}</code>)!"
+                )
             elif tp1_hit and not held.get("tp1_done"):
                 held["tp1_done"] = True
                 held["sl"] = h_entry
                 h_sl = h_entry
                 _save_active_signals()
                 _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Breakeven ({h_entry})", "lime")
-                if notifier is not None and getattr(notifier, "is_configured", False):
-                    asyncio.create_task(notifier.send_message(
-                        f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
-                        f"Adjust the Trail — SL moved to <b>Breakeven ({h_entry})</b>!"
-                    ))
+                _fire_telegram(
+                    f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
+                    f"Adjust the Trail — SL moved to <b>Breakeven ({h_entry})</b>!"
+                )
 
             if held is not None:
                 # Never flip BUY<->SELL on a pullback while SL has not been hit (unless extreme 88%+ reversal)
@@ -383,11 +418,10 @@ def register_quantbots_routes(
                 if sl_hit:
                     be_tag = "TRAILING SL HIT (PROFIT/BE LOCKED)" if held.get("tp1_done") else "STOP-LOSS HIT"
                     _push_alert(f"{be_tag}: {pair} ({tf_n})", f"Exit {cur_px} (SL {h_sl})", "lime" if held.get("tp1_done") else "red")
-                    if notifier is not None and getattr(notifier, "is_configured", False):
-                        asyncio.create_task(notifier.send_message(
-                            f"{'✅' if held.get('tp1_done') else '🛑'} <b>{be_tag}: {pair} ({tf_n})</b>\n"
-                            f"Exit: <code>{cur_px}</code> (SL <code>{h_sl}</code>)"
-                        ))
+                    _fire_telegram(
+                        f"{'✅' if held.get('tp1_done') else '🛑'} <b>{be_tag}: {pair} ({tf_n})</b>\n"
+                        f"Exit: <code>{cur_px}</code> (SL <code>{h_sl}</code>)"
+                    )
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     held = None
@@ -399,11 +433,10 @@ def register_quantbots_routes(
                     closed_alert = f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup"
                 elif strong_reversal:
                     _push_alert(f"REVERSAL: {pair} -> {side} ({tf_n})", f"Confirmed reversal ({sig.confidence}%)", "amber")
-                    if notifier is not None and getattr(notifier, "is_configured", False):
-                        asyncio.create_task(notifier.send_message(
-                            f"🔄 <b>REVERSAL ALERT: {pair} → {side} ({tf_n})</b>\n"
-                            f"Confidence: {sig.confidence}% | Price: <code>{cur_px}</code>"
-                        ))
+                    _fire_telegram(
+                        f"🔄 <b>REVERSAL ALERT: {pair} → {side} ({tf_n})</b>\n"
+                        f"Confidence: {sig.confidence}% | Price: <code>{cur_px}</code>"
+                    )
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     held = None
@@ -417,20 +450,18 @@ def register_quantbots_routes(
                         h_sl = h_entry
                         _save_active_signals()
                         _push_alert(f"SIDEWAYS PROFIT LOCK: {pair} ({tf_n})", f"SL moved to Breakeven ({h_entry})", "amber")
-                        if notifier is not None and getattr(notifier, "is_configured", False):
-                            asyncio.create_task(notifier.send_message(
-                                f"⚠️ <b>SIDEWAYS / ANOMALY PROFIT LOCK: {pair} ({tf_n})</b>\n"
-                                f"ADX {sig.adx:.1f} / {sig.market_regime} — SL moved to Breakeven (<code>{h_entry}</code>)."
-                            ))
+                        _fire_telegram(
+                            f"⚠️ <b>SIDEWAYS / ANOMALY PROFIT LOCK: {pair} ({tf_n})</b>\n"
+                            f"ADX {sig.adx:.1f} / {sig.market_regime} — SL moved to Breakeven (<code>{h_entry}</code>)."
+                        )
                     if sig.volume_ratio >= 2.2 and not held.get("vol_alerted"):
                         held["vol_alerted"] = True
                         _save_active_signals()
                         _push_alert(f"MOMENTUM SURGE: {pair} ({tf_n})", f"Volume {sig.volume_ratio:.1f}x avg", "lime")
-                        if notifier is not None and getattr(notifier, "is_configured", False):
-                            asyncio.create_task(notifier.send_message(
-                                f"🚀 <b>MOMENTUM / VOLUME SURGE: {pair} ({tf_n})</b>\n"
-                                f"Volume: {sig.volume_ratio:.1f}x avg | Price: <code>{cur_px}</code>"
-                            ))
+                        _fire_telegram(
+                            f"🚀 <b>MOMENTUM / VOLUME SURGE: {pair} ({tf_n})</b>\n"
+                            f"Volume: {sig.volume_ratio:.1f}x avg | Price: <code>{cur_px}</code>"
+                        )
                     # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
                     side = h_side
                     trail_note = "TP2 Trail @ TP1" if held.get("tp2_done") else ("TP1 Hit -> SL @ Breakeven" if held.get("tp1_done") else "Locked Until Reversal/SL")
@@ -508,24 +539,23 @@ def register_quantbots_routes(
                 trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
         last_scan_state[(pair, tf_n)] = (sig.action, eval_bars[-1].ts)
 
-        if notifier is not None and getattr(notifier, "is_configured", False):
-            if sig.action in ("BUY", "SELL") and sig.action != prev_action:
-                tg_msg = (
-                    f"{'🟢' if sig.action == 'BUY' else '🔴'} <b>{sig.action} {pair} ({tf_n})</b>\n"
-                    f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
-                    f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
-                    f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
-                    f"{sig.reason}"
-                )
-                asyncio.create_task(notifier.send_message(tg_msg))
-            elif trend_alert and not closed_alert:
-                tg_warn = (
-                    f"⚠️ <b>{pair} ({tf_n}) Trend Shift</b>\n"
-                    f"{trend_alert}\n"
-                    f"ADX: {adx:.1f} | RSI: {rsi:.1f}\n"
-                    f"{sig.reason}"
-                )
-                asyncio.create_task(notifier.send_message(tg_warn))
+        if sig.action in ("BUY", "SELL") and sig.action != prev_action:
+            tg_msg = (
+                f"{'🟢' if sig.action == 'BUY' else '🔴'} <b>{sig.action} {pair} ({tf_n})</b>\n"
+                f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
+                f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
+                f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
+                f"{sig.reason}"
+            )
+            _fire_telegram(tg_msg)
+        elif trend_alert and not closed_alert:
+            tg_warn = (
+                f"⚠️ <b>{pair} ({tf_n}) Trend Shift</b>\n"
+                f"{trend_alert}\n"
+                f"ADX: {adx:.1f} | RSI: {rsi:.1f}\n"
+                f"{sig.reason}"
+            )
+            _fire_telegram(tg_warn)
 
         return {
             "pair": pair,
@@ -584,6 +614,34 @@ def register_quantbots_routes(
             "scans": scans,
             "recent_alerts": alert_feed[:12],
         }
+
+    @app.get("/api/qb/watch", dependencies=[Depends(require_pin)])
+    async def qb_get_watch() -> dict[str, Any]:
+        return dict(app.state.qb_watch_state)
+
+    @app.post("/api/qb/watch", dependencies=[Depends(require_pin)])
+    async def qb_set_watch(request: Request) -> dict[str, Any]:
+        body = await request.json()
+        cur = app.state.qb_watch_state
+        if "active" in body and body["active"] is not None:
+            cur["active"] = bool(body["active"])
+        if body.get("pair"):
+            cur["pair"] = str(body["pair"]).strip()
+        if body.get("tf"):
+            cur["tf"] = _tf_norm(str(body["tf"]))
+        _save_watch()
+        return dict(cur)
+
+    async def _qb_watch_tick() -> None:
+        ws = app.state.qb_watch_state
+        if not ws.get("active"):
+            return
+        try:
+            await _scan_one_pair(str(ws.get("pair") or "BTC/USDT"), str(ws.get("tf") or "1m"))
+        except Exception:
+            pass
+
+    app.state.qb_watch_tick = _qb_watch_tick
 
     @app.get("/api/derivs", dependencies=[Depends(require_pin)])
     async def qb_derivs(pair: str = Query(default="BTC/USDT")) -> dict[str, Any]:

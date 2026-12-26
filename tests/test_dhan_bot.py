@@ -3682,6 +3682,85 @@ def test_telegram_verify_bot_isolated_from_alerts_bot(tmp_path: Path, monkeypatc
         assert tg_cfg.json()["chat_id"] == ""
 
 
+def test_qb_24_7_watch_scans_selected_pair_without_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Backend qb_watch_tick scans only the armed pair continuously even when dashboard is closed."""
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    requested_symbols: list[str] = []
+
+    class _TrackingFeed(_FakeFeed):
+        async def fetch_candles(self, yahoo_symbol: str, timeframe: str = "5m") -> list[Candle]:
+            requested_symbols.append(yahoo_symbol)
+            return self.candles
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    import json
+
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 50000.0,
+                    "sl": 49500.0,
+                    "tp1": 50300.0,
+                    "tp2": 50600.0,
+                    "tp3": 50900.0,
+                    "ob_low": 49800.0,
+                    "ob_high": 49950.0,
+                    "reason": "Seeded BUY",
+                    "wait_streak": 0,
+                    "last_bar_ts": 1700000000,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="alerts-tok:999",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    bars = _candles([50000.0 + i * 10.0 for i in range(89)] + [50350.0])
+    app = create_app(cfg, public_feed=_TrackingFeed(bars))
+    with TestClient(app) as tc:
+        w = tc.post("/api/qb/watch", json={"active": True, "pair": "BTC/USDT", "tf": "1m"})
+        assert w.status_code == 200 and w.json()["active"] is True
+        g = tc.get("/api/qb/watch")
+        assert g.status_code == 200 and g.json() == {"active": True, "pair": "BTC/USDT", "tf": "1m"}
+
+        # Run backend tick directly (simulating browser closed / phone screen off)
+        import asyncio
+        anyio_run = asyncio.new_event_loop()
+        try:
+            anyio_run.run_until_complete(app.state.qb_watch_tick())
+            anyio_run.run_until_complete(asyncio.sleep(0.05))
+        finally:
+            anyio_run.close()
+
+        assert requested_symbols == ["BTC-USD"]
+        assert any("TARGET 1 HIT: BTC/USDT" in m for m in sent_msgs)
+
+        # Persisted on disk across server/Termux restart
+        assert (data_dir / "qb_auto_watch.json").exists()
+        off = tc.post("/api/qb/watch", json={"active": False})
+        assert off.status_code == 200 and off.json()["active"] is False
+
+
 
 
 

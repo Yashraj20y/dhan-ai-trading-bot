@@ -2147,17 +2147,32 @@
         }
       }
 
+      function syncServerWatch() {
+        try {
+          fetch('/api/qb/watch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              active: Boolean(state.autoScanActive && state.live),
+              pair: state.pair,
+              tf: state.tf
+            })
+          }).catch(() => {});
+        } catch (e) {}
+      }
+
       // Quant Scan Engine (with animated laser sweep & progressive checklist)
       let isScanning = false;
       function runChartScan() {
         if (isScanning) return;
         state.live = true;
         state.autoScanActive = true;
+        syncServerWatch();
         const scLbl = document.getElementById('scanChartLabel');
         if (scLbl) scLbl.textContent = 'Scanning...';
         const simBtn = document.getElementById('toggleSimBtn');
         if (simBtn) {
-          simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-qb-lime animate-pulse"></span> Live';
+          simBtn.innerHTML = '<span id="simDot" class="w-1.5 h-1.5 rounded-full bg-qb-lime dot-pulse"></span><span id="simLabel">Live</span>';
           simBtn.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-limeDim border border-qb-lime/35 text-qb-lime flex items-center gap-1.5';
         }
         isScanning = true;
@@ -2306,7 +2321,7 @@
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${sideBadge}">${side}</span>
                 <span class="text-sm font-bold text-white font-mono">${sr.pair || state.pair} · ${sr.tf || state.tf}</span>
-                ${state.autoScanActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue...</span>' : ''}
+                ${state.autoScanActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue · 24/7 Watch</span>' : ''}
               </div>
               <span class="text-xs font-mono text-qb-lime font-bold">R:R ${sr.rr}</span>
             </div>
@@ -2940,6 +2955,7 @@
       function bindEvents() {
         document.getElementById('pairSelect').addEventListener('change', e => {
           state.pair = e.target.value; state.scanResult = state.scansByPair[state.pair] || null;
+          if (state.autoScanActive) syncServerWatch();
           renderAll();
         });
 
@@ -2962,8 +2978,17 @@
 
         document.getElementById('toggleSimBtn').addEventListener('click', () => {
           state.live = !state.live;
-          document.getElementById('simLabel').textContent = state.live ? 'Live' : 'Paused';
-          document.getElementById('simDot').classList.toggle('dot-pulse', state.live);
+          const simBtn = document.getElementById('toggleSimBtn');
+          if (simBtn) {
+            simBtn.innerHTML = state.live
+              ? '<span id="simDot" class="w-1.5 h-1.5 rounded-full bg-qb-lime dot-pulse"></span><span id="simLabel">Live</span>'
+              : '<span id="simDot" class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span><span id="simLabel">Paused</span>';
+            simBtn.className = state.live
+              ? 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-limeDim border border-qb-lime/35 text-qb-lime flex items-center gap-1.5'
+              : 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-card border border-qb-border text-qb-muted flex items-center gap-1.5';
+          }
+          syncServerWatch();
+          savePersistedScanState();
         });
 
         document.querySelectorAll('.top-mode-btn').forEach(b => b.addEventListener('click', () => switchTopMode(b.dataset.mode)));
@@ -2974,6 +2999,7 @@
           const scales = { '1m': 1, '5m': 1, '15m': 1.35, '1H': 1.9, '4H': 2.6, '1D': 3.4 };
           seedCandles(state.pair, 64, scales[state.tf] || 1);
           state.scanResult = state.scansByPair[state.pair] || null;
+          if (state.autoScanActive) syncServerWatch();
           document.querySelectorAll('.tf-btn').forEach(x => {
             x.className = x === b
               ? 'tf-btn px-3 py-1.5 rounded-xl text-xs font-bold font-mono border border-qb-lime text-qb-lime bg-qb-limeDim'
@@ -3063,11 +3089,12 @@
         const doReset = async (allPairs) => {
           state.live = false;
           state.autoScanActive = false;
+          syncServerWatch();
           const scLbl = document.getElementById('scanChartLabel');
           if (scLbl) scLbl.textContent = 'Scan chart';
           const simBtn = document.getElementById('toggleSimBtn');
           if (simBtn) {
-            simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span> Paused';
+            simBtn.innerHTML = '<span id="simDot" class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span><span id="simLabel">Paused</span>';
             simBtn.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-card border border-qb-border text-qb-muted flex items-center gap-1.5';
           }
           try {
@@ -3461,6 +3488,7 @@
             state.autoScanActive = true;
             const scLbl = document.getElementById('scanChartLabel');
             if (scLbl) scLbl.textContent = 'Scanning...';
+            syncServerWatch();
           }
         } catch (e) {}
       }
@@ -3671,6 +3699,7 @@
               }
               isUnlocked = true;
               try { localStorage.setItem(PW_KEY, 'true'); } catch (e) {}
+              if (state.autoScanActive) syncServerWatch();
               if (pwError) pwError.classList.add('hidden');
               if (pwWrap) pwWrap.classList.add('hidden');
             }
