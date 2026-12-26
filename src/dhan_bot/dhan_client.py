@@ -759,6 +759,8 @@ class PublicNSEFeed:
             return aligned
 
         if aligned and aligned[-1].ts < cur_bucket:
+            if yahoo_symbol == "GC=F" and (cur_bucket - aligned[-1].ts) > max(step * 4, 900):
+                return aligned
             gap_bars = (cur_bucket - aligned[-1].ts) > step * 2
             ref_open = (
                 round(spot_mid, prec)
@@ -776,6 +778,24 @@ class PublicNSEFeed:
             return aligned + [live_bar]
 
         return aligned
+
+    @staticmethod
+    def _has_active_ohlc(candles: list[Candle], min_moving: int = 12) -> bool:
+        """Return True when recent candles have meaningful OHLC ranges rather than flat/micro-tick dashes."""
+        if not candles:
+            return False
+        tail = candles[-30:]
+        moving = sum(1 for c in tail if (c.high - c.low) >= max(abs(c.close) * 0.00008, 1e-5))
+        return moving >= min(min_moving, max(3, len(tail) // 2))
+
+    @classmethod
+    def _is_market_closed(cls, yahoo_symbol: str, candles: list[Candle], step: int) -> bool:
+        """Return True when a non-24x7 asset (Gold, FX, NSE) has no recent session bars."""
+        if cls._coinbase_pair(yahoo_symbol) or cls._binance_pair(yahoo_symbol):
+            return False
+        if not candles:
+            return False
+        return (int(time.time()) - candles[-1].ts) > max(step * 4, 900)
 
     @staticmethod
     def _is_nse_open_ist() -> bool:
@@ -837,15 +857,23 @@ class PublicNSEFeed:
         now = time.time()
         cur_bucket = int(now) - (int(now) % step)
         cached = self._cache.get(ckey)
-        if cached and (now - cached[0]) < cache_ttl and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket):
-            return cached[1]
+        if cached:
+            age = now - cached[0]
+            closed_cached = self._is_market_closed(yahoo_symbol, cached[1], step)
+            eff_ttl = 30.0 if closed_cached else cache_ttl
+            if age < eff_ttl and (closed_cached or not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket):
+                return cached[1]
 
         async with self._sem:
             now_inner = time.time()
             cur_bucket_inner = int(now_inner) - (int(now_inner) % step)
             cached = self._cache.get(ckey)
-            if cached and (now_inner - cached[0]) < cache_ttl and (not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket_inner):
-                return cached[1]
+            if cached:
+                age_inner = now_inner - cached[0]
+                closed_inner = self._is_market_closed(yahoo_symbol, cached[1], step)
+                eff_ttl_inner = 30.0 if closed_inner else cache_ttl
+                if age_inner < eff_ttl_inner and (closed_inner or not is_24x7 or not cached[1] or cached[1][-1].ts >= cur_bucket_inner):
+                    return cached[1]
 
             if self._coinbase_pair(yahoo_symbol):
                 try:
@@ -889,7 +917,7 @@ class PublicNSEFeed:
                     if not candles or len(candles) < 53 or flat_cnt >= 4:
                         try:
                             paxg_bars = await self._fetch_binance_crypto("PAXG-USD", timeframe)
-                            if len(paxg_bars) >= 53:
+                            if len(paxg_bars) >= 53 and self._has_active_ohlc(paxg_bars, 8):
                                 candles = paxg_bars
                         except Exception:
                             pass
@@ -908,9 +936,14 @@ class PublicNSEFeed:
                     if (candles[i].ts - candles[i - 1].ts) > step * 10
                 ]
                 if gap_indices:
-                    post_gap = candles[gap_indices[-1] :]
-                    if len(post_gap) >= 25:
+                    last_gap = gap_indices[-1]
+                    post_gap = candles[last_gap:]
+                    pre_gap = candles[:last_gap]
+                    if len(post_gap) >= 25 and self._has_active_ohlc(post_gap, 6):
                         candles = post_gap
+                    elif len(pre_gap) >= 25 and len(post_gap) <= 4:
+                        # Drop isolated post-close 0-volume settlement stub so last real session candle is clean
+                        candles = pre_gap
                 has_big_gap = any(
                     (candles[i].ts - candles[i - 1].ts) > step * 10
                     for i in range(1, len(candles))
@@ -918,7 +951,7 @@ class PublicNSEFeed:
                 if len(candles) < 53 or candles[-1].ts < cur_bucket - step or has_big_gap:
                     try:
                         paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
-                        if paxg:
+                        if paxg and self._has_active_ohlc(paxg, 8):
                             if has_big_gap:
                                 # Keep continuous recent PAXG-USD bars aligned to latest GC=F close to eliminate multi-hour holes & flat lines
                                 seam_offset = round(candles[-1].close - paxg[-1].close, 3)

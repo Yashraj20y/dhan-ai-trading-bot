@@ -737,6 +737,7 @@
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
+          <span id="marketClosedBadge" class="hidden px-2.5 py-1 rounded-full text-[11px] font-bold bg-qb-redDim border border-qb-red/50 text-qb-red">Market Closed</span>
           <button id="soundToggleBtn" class="px-2 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-qb-muted hover:text-qb-lime flex items-center gap-1" title="Toggle UI Sounds">
             <i data-lucide="volume-x" id="soundIcon" class="w-3.5 h-3.5"></i>
           </button>
@@ -890,7 +891,7 @@
             <span class="text-zinc-400">C <strong id="ohlcC" class="text-white">--</strong></span>
           </div>
 
-          <div id="candleWrap" class="relative flex-1 min-h-[390px] sm:min-h-[460px] w-full">
+          <div id="candleWrap" class="relative h-[340px] sm:h-[460px] w-full">
             <div id="scanLaser"></div>
             <div id="execBurstWrap"></div>
             <canvas id="candleCanvas" class="w-full h-full block cursor-crosshair" style="touch-action: none;"></canvas>
@@ -1482,6 +1483,7 @@
 
       const state = {
         live: true,
+        autoScanActive: false,
         pair: 'BTC/USDT',
         tf: '1m',
         topMode: 'chart',
@@ -1645,6 +1647,7 @@
             m.candles = d.ohlcv;
             m.price = Number(d.price) || d.ohlcv[d.ohlcv.length - 1].c;
             m.open = Number(d.open) || d.ohlcv[0].o;
+            m.marketClosed = Boolean(d.market_closed);
           }
         } catch (e) {}
       }
@@ -1659,6 +1662,7 @@
               if (state.markets[sym] && info.price > 0) {
                 state.markets[sym].price = info.price;
                 if (info.open > 0) state.markets[sym].open = info.open;
+                if (typeof info.market_closed === 'boolean') state.markets[sym].marketClosed = info.market_closed;
               }
             });
           }
@@ -1749,7 +1753,9 @@
           ? 'px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border border-qb-lime/60 text-qb-lime bg-qb-limeDim'
           : 'px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold border border-qb-red/60 text-qb-red bg-qb-redDim';
 
-        document.getElementById('chartPairTag').textContent = `${state.pair} · ${state.tf}`;
+        document.getElementById('chartPairTag').textContent = `${state.pair} · ${state.tf}${m.marketClosed ? ' · Market Closed' : ''}`;
+        const closedBadge = document.getElementById('marketClosedBadge');
+        if (closedBadge) closedBadge.classList.toggle('hidden', !m.marketClosed);
         document.getElementById('ticketPairLabel').textContent = state.pair;
         document.getElementById('ticketPriceLabel').textContent = fmtP(state.pair, m.price);
         document.getElementById('posPairTitle').textContent = `Positions on ${state.pair}`;
@@ -1769,7 +1775,7 @@
                 <span class="${pc >= 0 ? 'text-qb-lime' : 'text-qb-red'} font-semibold">${fmtP(sym, mk.price)}</span>
               </div>
               <div class="flex items-center justify-between gap-2 mt-1 text-[11px]">
-                <span class="text-qb-muted">${NAMES[sym]}</span>
+                <span class="text-qb-muted">${NAMES[sym]}${mk.marketClosed ? ' · <span class="text-qb-red font-semibold">Closed</span>' : ''}</span>
                 <span class="font-mono font-semibold ${pc >= 0 ? 'text-qb-lime' : 'text-qb-red'}">${pc >= 0 ? '+' : ''}${pc.toFixed(2)}%</span>
               </div>
             </button>`;
@@ -2036,15 +2042,17 @@
         ctx.textAlign = 'center';
         ctx.fillText(fmtP(state.pair, m.price), W - padR + (padR - 2) / 2, curY + 3.5);
 
-        // Breathing sonar pulse ring at tip of latest live candle
+        // Breathing sonar pulse ring at tip of latest live candle (static when market is closed)
         const tipX = xC(candles.length - 1);
-        const pulsePhase = (Date.now() % 1800) / 1800;
         ctx.save();
-        ctx.beginPath();
-        ctx.arc(tipX, curY, 3 + pulsePhase * 12, 0, Math.PI * 2);
-        ctx.strokeStyle = isBull ? `rgba(198,244,50,${(1 - pulsePhase) * 0.65})` : `rgba(255,91,98,${(1 - pulsePhase) * 0.65})`;
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+        if (!m.marketClosed) {
+          const pulsePhase = (Date.now() % 1800) / 1800;
+          ctx.beginPath();
+          ctx.arc(tipX, curY, 3 + pulsePhase * 12, 0, Math.PI * 2);
+          ctx.strokeStyle = isBull ? `rgba(198,244,50,${(1 - pulsePhase) * 0.65})` : `rgba(255,91,98,${(1 - pulsePhase) * 0.65})`;
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(tipX, curY, 3, 0, Math.PI * 2);
         ctx.fillStyle = tagCol;
@@ -2073,6 +2081,7 @@
       function runChartScan() {
         if (isScanning) return;
         state.live = true;
+        state.autoScanActive = true;
         const simBtn = document.getElementById('toggleSimBtn');
         if (simBtn) {
           simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-qb-lime animate-pulse"></span> Live';
@@ -2109,7 +2118,7 @@
         }, 1400);
       }
 
-      async function finalizeChartScan() {
+      async function finalizeChartScan(silent = false) {
         const m = state.markets[state.pair];
         let scanData = null;
         try {
@@ -2421,11 +2430,25 @@
             </button>
           </div>`).join('');
         document.querySelectorAll('.agent-toggle').forEach(b => {
-          b.addEventListener('click', () => {
+          b.addEventListener('click', async () => {
             const ag = state.agents.find(x => x.id === b.dataset.agent);
             if (!ag) return;
             ag.running = !ag.running;
             renderAgents();
+            try {
+              const r = await fetch('/api/agents/toggle', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id: ag.id })
+              });
+              if (r.ok) {
+                const d = await r.json();
+                if (d.agent && typeof d.agent.active === 'boolean') {
+                  ag.running = d.agent.active;
+                  renderAgents();
+                }
+              }
+            } catch (e) {}
             toast(`${ag.name} ${ag.running ? 'started' : 'paused'}`, ag.running ? 'lime' : 'info');
           });
         });
@@ -2665,6 +2688,9 @@
 
         if (state.tick % 2 === 1) {
           await Promise.all([fetchLiveCandles(state.pair, state.tf), fetchLiveMarkets()]);
+          if (state.autoScanActive && !isScanning) {
+            await finalizeChartScan(true);
+          }
         }
         if (state.tick % 6 === 0) {
           await fetchLivePortfolio();
@@ -2793,6 +2819,7 @@
         document.getElementById('scanChartBtn').addEventListener('click', runChartScan);
         const doReset = async (allPairs) => {
           state.live = false;
+          state.autoScanActive = false;
           const simBtn = document.getElementById('toggleSimBtn');
           if (simBtn) {
             simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span> Paused';

@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
 from .deeepr_ai import apply_custom_strategy_signal
-from .dhan_client import Candle, PublicNSEFeed
+from .dhan_client import Candle, PublicNSEFeed, _TIMEFRAME_SECONDS
 from .scanner import (
     ScanSignal,
     analyze_symbol,
@@ -117,7 +117,9 @@ def register_quantbots_routes(
                     op = bars[0].open
                     px = bars[-1].close
                     chg = ((px - op) / op * 100.0) if op else 0.0
-                    return p, {"price": px, "open": op, "change_pct": round(chg, 2), "volBase": 0.0025}
+                    meta = resolve_qb_pair(p)
+                    m_closed = PublicNSEFeed._is_market_closed(meta[2], bars, 300)
+                    return p, {"price": px, "open": op, "change_pct": round(chg, 2), "volBase": 0.0025, "market_closed": m_closed}
             except Exception:
                 pass
             return p, {"price": 0.0, "open": 0.0, "change_pct": 0.0, "volBase": 0.0025}
@@ -143,12 +145,17 @@ def register_quantbots_routes(
             }
             for c in tail
         ]
+        tf_n = _tf_norm(tf)
+        step = _TIMEFRAME_SECONDS.get(tf_n, 300)
+        m_closed = PublicNSEFeed._is_market_closed(meta[2], tail, step)
         return {
             "pair": pair,
             "symbol": meta[0],
-            "tf": _tf_norm(tf),
+            "tf": tf_n,
             "price": tail[-1].close,
             "open": tail[0].open,
+            "market_closed": m_closed,
+            "market_status": "CLOSED" if m_closed else "OPEN",
             "ohlcv": ohlcv,
         }
 
@@ -162,7 +169,9 @@ def register_quantbots_routes(
         eval_bars = bars[:-1] if len(bars) >= 36 else bars
         sig: ScanSignal = analyze_symbol(sym, name, tf_n, eval_bars, source="nse_public", dhan_segment=seg)
         custom_rule = str(getattr(app.state, "custom_strategy_rule", "") or "").strip()
-        if custom_rule:
+        yash_agent = next((a for a in getattr(app.state, "qb_agents", []) if str(a.get("id")) == "yash-custom"), None)
+        yash_active = True if yash_agent is None else bool(yash_agent.get("active", True))
+        if custom_rule and yash_active:
             sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None)
         if memory is not None:
             sig, _ = memory.apply_rules(sig, htf_bias=None)
