@@ -320,7 +320,11 @@ def register_quantbots_routes(
                     "tp3": tp3,
                     "ob_low": ob_l,
                     "ob_high": ob_h,
-                    "reason": sig.reason,
+                    "reason": (
+                f"Market Closed ({pair}) — waiting for session open"
+                if PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
+                else sig.reason
+            ),
                     "wait_streak": 0,
                     "last_bar_ts": eval_bars[-1].ts,
                 }
@@ -386,7 +390,11 @@ def register_quantbots_routes(
                 else (f"Bearish CHoCH (Reversal)" if ((not bull) and "Uptrend" in sig.market_regime)
                 else f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})")
             ),
-            "reason": sig.reason,
+            "reason": (
+                f"Market Closed ({pair}) — waiting for session open"
+                if PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
+                else sig.reason
+            ),
         }
 
     @app.get("/api/derivs", dependencies=[Depends(require_pin)])

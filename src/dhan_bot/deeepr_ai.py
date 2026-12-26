@@ -385,20 +385,21 @@ def apply_custom_strategy_signal(
     prev_c = candles[-2] if len(candles) >= 2 else candles[-1]
     sup_px = min(c.low for c in candles[-30:])
     res_px = max(c.high for c in candles[-30:])
+    imp_mult = 0.35 if base_sig.timeframe == "1m" else 0.45
     fast_bull_impulse = (
         last_c.close > last_c.open
-        and (last_c.close - last_c.open) >= atr * 0.45
+        and (last_c.close - last_c.open) >= atr * imp_mult
         and last_c.close > prev_c.high
         and (last_c.low - sup_px) <= atr * 1.5
     )
     fast_bear_impulse = (
         last_c.close < last_c.open
-        and (last_c.open - last_c.close) >= atr * 0.45
+        and (last_c.open - last_c.close) >= atr * imp_mult
         and last_c.close < prev_c.low
         and (res_px - last_c.high) <= atr * 1.5
     )
-    move_ok = abs(last_c.close - last_c.open) >= atr * 0.15 or abs(last_c.close - prev_c.close) >= atr * 0.25
-    ema_gap_ok = abs(ema_f - ema_s) >= atr * 0.08
+    move_ok = abs(last_c.close - last_c.open) >= atr * (0.12 if base_sig.timeframe == "1m" else 0.15) or abs(last_c.close - prev_c.close) >= atr * 0.22
+    ema_gap_ok = abs(ema_f - ema_s) >= atr * (0.06 if base_sig.timeframe == "1m" else 0.08)
     bull_confirmed = (
         fast_bull_impulse
         or (
