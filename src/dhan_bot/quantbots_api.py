@@ -264,12 +264,16 @@ def register_quantbots_routes(
             h_tp1 = held["tp1"]
             sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             tp_hit = (h_side == "LONG" and cur_px >= h_tp1) or (h_side == "SHORT" and cur_px <= h_tp1)
-            if not sl_hit and not tp_hit and held.get("wait_streak", 0) < 3:
+            regime_flipped = (h_side == "LONG" and (sig.qptp_dir == -1 or "Downtrend" in sig.market_regime)) or (
+                h_side == "SHORT" and (sig.qptp_dir == 1 or "Uptrend" in sig.market_regime)
+            )
+            if not sl_hit and not tp_hit and not regime_flipped and held.get("wait_streak", 0) < 3:
                 held["wait_streak"] = held.get("wait_streak", 0) + (1 if eval_bars[-1].ts != held.get("last_bar_ts") else 0)
                 held["last_bar_ts"] = eval_bars[-1].ts
                 side = h_side
                 sig = sig.model_copy(update={
                     "action": "BUY" if h_side == "LONG" else "SELL",
+                    "confidence": max(sig.confidence, held.get("confidence", 75)),
                     "entry_price": h_entry,
                     "stop_loss": h_sl,
                     "target_1": h_tp1,
@@ -280,6 +284,11 @@ def register_quantbots_routes(
                 bull = (h_side == "LONG")
             else:
                 active_signals.pop(act_key, None)
+
+        if side in ("LONG", "SHORT") and sig.confidence < 70:
+            side = "WAIT"
+            active_signals.pop(act_key, None)
+            sig = sig.model_copy(update={"action": "WAIT"})
 
         if side == "WAIT":
             entry = sl = tp1 = tp2 = tp3 = None
@@ -303,6 +312,7 @@ def register_quantbots_routes(
                 ob_h = round(ob_l + atr * 0.6, prec)
                 active_signals[act_key] = {
                     "side": side,
+                    "confidence": sig.confidence,
                     "entry": entry,
                     "sl": sl,
                     "tp1": tp1,
@@ -371,7 +381,11 @@ def register_quantbots_routes(
             "ai_factors": list(sig.ai_factors)[:6],
             "custom_strategy": bool(custom_rule),
             "custom_strategy_rule": custom_rule,
-            "structure": f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})",
+            "structure": (
+                f"Bullish CHoCH (Reversal)" if (bull and "Downtrend" in sig.market_regime)
+                else (f"Bearish CHoCH (Reversal)" if ((not bull) and "Uptrend" in sig.market_regime)
+                else f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})")
+            ),
             "reason": sig.reason,
         }
 
