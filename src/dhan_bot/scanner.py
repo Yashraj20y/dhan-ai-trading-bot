@@ -608,10 +608,84 @@ def analyze_symbol(
     box_range = (max(c.high for c in box_win) - min(c.low for c in box_win)) if box_win else 0.0
     is_sideways_chop = adx < 15.5 and box_range < atr * 1.25 and volume_ratio < 1.35
 
-    # Institutional Liquidity-Sweep Reversal (stop-hunt wick rejection aligned with HTF)
+    candle_pattern = detect_candle_pattern(candles)
+
+    # Institutional Liquidity-Sweep & Fake-Breakout Trap Reversals (fast top/bottom detection across all pairs)
     sweep_win = candles[-14:-2] if len(candles) >= 16 else candles[:-2]
     sweep_hi = max(c.high for c in sweep_win) if sweep_win else cur_bar.high
     sweep_lo = min(c.low for c in sweep_win) if sweep_win else cur_bar.low
+    res_prev = max(c.high for c in candles[-30:-2]) if len(candles) >= 32 else sweep_hi
+    sup_prev = min(c.low for c in candles[-30:-2]) if len(candles) >= 32 else sweep_lo
+    cur_upper_wick = cur_bar.high - max(cur_bar.open, cur_bar.close)
+    cur_lower_wick = min(cur_bar.open, cur_bar.close) - cur_bar.low
+    prev_rng = max(prev_bar.high - prev_bar.low, price * 1e-6)
+    prev_body = abs(prev_bar.close - prev_bar.open)
+    prev_upper_wick = prev_bar.high - max(prev_bar.open, prev_bar.close)
+    prev_lower_wick = min(prev_bar.open, prev_bar.close) - prev_bar.low
+
+    fakeout_bear = (
+        not is_sideways_chop
+        and early_not_overextended
+        and adx >= 13.0
+        and max(cur_bar.high, prev_bar.high) > sweep_hi
+        and (
+            # 1-candle Shooting Star / Bull Trap: huge upper wick (>2.0x body & >=58% range) closing weak/red below swing high
+            (
+                cur_bar.high > sweep_hi
+                and cur_upper_wick >= max(bar_body * 2.0, bar_rng * 0.58)
+                and bar_rng >= atr * 0.85
+                and (cur_bar.close <= cur_bar.open or cur_bar.close <= cur_bar.high - bar_rng * 0.72)
+            )
+            # 2-candle Bull Trap: prior candle wicked/spiked high (or upper wick >= 48% range), current red candle breaks prev open/low
+            or (
+                (prev_bar.high > sweep_hi + atr * 0.10 or (prev_bar.high > sweep_hi and prev_upper_wick >= max(prev_body * 1.5, prev_rng * 0.48)))
+                and cur_bar.close < cur_bar.open
+                and cur_bar.close < prev_bar.open
+                and cur_bar.close < sweep_hi
+                and bar_body >= atr * 0.25
+                and bar_rng >= atr * 0.55
+            )
+            # High-Range Bearish Engulfing reversal right at major 30-bar resistance
+            or (
+                candle_pattern == "Bearish Engulfing"
+                and max(cur_bar.high, prev_bar.high) >= res_prev - atr * 0.15
+                and bar_rng >= atr * 0.85
+                and bar_body >= bar_rng * 0.52
+            )
+        )
+    )
+    fakeout_bull = (
+        not is_sideways_chop
+        and early_not_overextended
+        and adx >= 13.0
+        and min(cur_bar.low, prev_bar.low) < sweep_lo
+        and (
+            # 1-candle Hammer / Bear Trap: huge lower wick (>2.0x body & >=58% range) reclaiming above swing low
+            (
+                cur_bar.low < sweep_lo
+                and cur_lower_wick >= max(bar_body * 2.0, bar_rng * 0.58)
+                and bar_rng >= atr * 0.85
+                and (cur_bar.close >= cur_bar.open or cur_bar.close >= cur_bar.low + bar_rng * 0.72)
+            )
+            # 2-candle Bear Trap: prior candle flushed low (or lower wick >= 48% range), current green candle breaks prev open/high
+            or (
+                (prev_bar.low < sweep_lo - atr * 0.10 or (prev_bar.low < sweep_lo and prev_lower_wick >= max(prev_body * 1.5, prev_rng * 0.48)))
+                and cur_bar.close > cur_bar.open
+                and cur_bar.close > prev_bar.open
+                and cur_bar.close > sweep_lo
+                and bar_body >= atr * 0.25
+                and bar_rng >= atr * 0.55
+            )
+            # High-Range Bullish Engulfing reversal right at major 30-bar support
+            or (
+                candle_pattern == "Bullish Engulfing"
+                and min(cur_bar.low, prev_bar.low) <= sup_prev + atr * 0.15
+                and bar_rng >= atr * 0.85
+                and bar_body >= bar_rng * 0.52
+            )
+        )
+    )
+
     sweep_bull = (
         min(cur_bar.low, prev_bar.low) < sweep_lo
         and cur_bar.close > sweep_lo
@@ -656,14 +730,22 @@ def analyze_symbol(
         and not is_sideways_chop
     )
 
-    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
+    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (fakeout_bull or fakeout_bear or sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
-    elif adx < adx_min and not (early_bull or early_bear or structure_bull or structure_bear):
+    elif adx < adx_min and not (fakeout_bull or fakeout_bear or early_bull or early_bear or structure_bull or structure_bear):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Weak / Choppy Trend (ADX {adx:.1f} < {adx_min:.0f}, RSI {rsi:.1f})"
+    elif fakeout_bull and not fakeout_bear:
+        action = "BUY"
+        confidence = min(94, int(89 + min(volume_ratio * 2.0, 5)))
+        reason = f"Fake Breakout / Bear Trap BUY Reversal ({candle_pattern}, Sweep {sweep_lo:.{prec}f} -> {cur_bar.close:.{prec}f}, ADX {adx:.1f})"
+    elif fakeout_bear and not fakeout_bull:
+        action = "SELL"
+        confidence = min(94, int(89 + min(volume_ratio * 2.0, 5)))
+        reason = f"Fake Breakout / Bull Trap SELL Reversal ({candle_pattern}, Rejection {max(cur_bar.high, prev_bar.high):.{prec}f} -> {cur_bar.close:.{prec}f}, ADX {adx:.1f})"
     elif (
         bullish_cross
         and meaningful_cross
@@ -766,13 +848,14 @@ def analyze_symbol(
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
 
-    # Strictly enforce YASH indicator alignment: never emit BUY against YASH SELL or SELL against YASH BUY
+    # Strictly enforce YASH indicator alignment for normal trend setups, while letting verified Fake Breakout reversals act immediately
+    is_fakeout_signal = (fakeout_bull and action == "BUY") or (fakeout_bear and action == "SELL")
     yash_bias = qptp.direction if qptp.direction != 0 else qptp.last_marker_dir
-    if action == "BUY" and yash_bias == -1:
+    if action == "BUY" and yash_bias == -1 and not is_fakeout_signal:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Downtrend ({qptp.reason})"
-    elif action == "SELL" and yash_bias == 1:
+    elif action == "SELL" and yash_bias == 1 and not is_fakeout_signal:
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
@@ -841,7 +924,6 @@ def analyze_symbol(
     lookback = candles[-30:]
     support_level = round(min(c.low for c in lookback), prec)
     resistance_level = round(max(c.high for c in lookback), prec)
-    candle_pattern = detect_candle_pattern(candles)
     hist_stats = compute_historical_setup_stats(candles, lookback=1000, timeframe=timeframe)
     hist_win_rate = float(hist_stats["win_rate"])
     hist_trades = int(hist_stats["trades"])
@@ -933,7 +1015,14 @@ def analyze_symbol(
         chart_ema_fast=[round(v, prec) for v in ema_fast[-250:]],
         chart_ema_slow=[round(v, prec) for v in ema_slow[-250:]],
         chart_pulse=qptp.chart_pulse,
-        chart_markers=qptp.chart_markers,
+        chart_markers=(
+            list(qptp.chart_markers or [])
+            + (
+                [{"ts": cur_bar.ts, "price": round(cur_bar.low if action == "BUY" else cur_bar.high, prec), "text": f"FAKEOUT {action}", "side": action}]
+                if is_fakeout_signal
+                else []
+            )
+        )[-10:],
         qptp_dir=qptp.direction,
         qptp_major_reversal=qptp.major_reversal,
         reason=reason,

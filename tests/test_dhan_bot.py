@@ -3825,6 +3825,97 @@ def test_qb_signal_does_not_flip_or_sl_at_entry(tmp_path: Path) -> None:
         assert "BTC/USDT|1m" not in saved
 
 
+def test_fake_breakout_and_direct_reversal_take_sell_trade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake breakout top reverses active LONG directly into SELL + TAKE SELL SIDE TRADE alert."""
+    import json
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+    from dhan_bot.notifier import TelegramNotifier
+
+    # Construct steady rally followed by a sharp fake-breakout green Shooting Star above swing high
+    bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=49000.0 + i * 8.0,
+            high=49012.0 + i * 8.0,
+            low=48996.0 + i * 8.0,
+            close=49008.0 + i * 8.0,
+            volume=10.0,
+        )
+        for i in range(60)
+    ]
+    # Huge fake-out green spike above swing high with 82% upper rejection wick
+    fake_bar = Candle(
+        ts=bars[-1].ts + 60,
+        open=49480.0,
+        high=49565.0,
+        low=49478.0,
+        close=49492.0,
+        volume=35.0,
+    )
+    bars.append(fake_bar)
+    base_sig = analyze_symbol("BTC-USD", "Bitcoin", "1m", bars, source="nse_public", dhan_segment="CRYPTO")
+    assert base_sig.action == "SELL"
+    assert "Fake Breakout" in base_sig.reason
+    assert base_sig.confidence >= 89
+
+    yash_sig = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ", base_sig, bars)
+    assert yash_sig.action == "SELL"
+    assert "Fake Breakout" in yash_sig.reason
+
+    # Verify quantbots_api switches an active LONG straight to SHORT + sends TAKE SELL SIDE TRADE alert
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 49100.0,
+                    "sl": 49020.0,
+                    "tp1": 49200.0,
+                    "tp2": 49350.0,
+                    "tp3": 49650.0,
+                    "ob_low": 49050.0,
+                    "ob_high": 49090.0,
+                    "reason": "Seeded prior BUY",
+                    "wait_streak": 0,
+                    "opened_bar_ts": bars[-10].ts,
+                    "last_bar_ts": bars[-2].ts,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="alerts-tok:999",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    # Append one trailing live incomplete candle so bars[:-1] evaluates on fake_bar
+    app = create_app(cfg, public_feed=_FakeFeed(bars + [fake_bar]))
+    with TestClient(app) as tc:
+        res = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert res.status_code == 200
+        d = res.json()
+        assert d["side"] == "SHORT"
+        assert d["action"] == "SELL"
+        assert "Fake Breakout" in d["reason"]
+        assert any("TAKE SELL SIDE TRADE: BTC/USDT" in m for m in sent_msgs)
+
+
 
 
 

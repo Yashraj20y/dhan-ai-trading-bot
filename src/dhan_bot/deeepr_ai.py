@@ -520,6 +520,11 @@ def apply_custom_strategy_signal(
         and bear_confirmed
     ))
 
+    is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
+    if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and is_fakeout_rev:
+        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
+            return base_sig
+
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):

@@ -2109,7 +2109,8 @@
           ctx.fillStyle = isBuyMk ? '#c6f432' : '#ff5b62';
           ctx.font = 'bold 9px JetBrains Mono, monospace';
           ctx.textAlign = 'center';
-          ctx.fillText(isBuyMk ? '▲ YASH BUY' : '▼ YASH SELL', mx, my);
+          const mkLabel = mk.text ? ((isBuyMk ? '▲ ' : '▼ ') + mk.text) : (isBuyMk ? '▲ YASH BUY' : '▼ YASH SELL');
+          ctx.fillText(mkLabel, mx, my);
           ctx.restore();
         });
 

@@ -370,6 +370,7 @@ def register_quantbots_routes(
         cur_px = bars[-1].close
         act_key = (pair, tf_n)
         closed_alert = ""
+        rev_switched_from = ""
         held = active_signals.get(act_key)
         if held is not None:
             h_side = held["side"]
@@ -422,22 +423,33 @@ def register_quantbots_routes(
                 )
 
             if held is not None:
-                # Never flip BUY<->SELL near Entry on a pullback; require sustained opposing structure past Entry
+                # Never flip BUY<->SELL near Entry on noise; allow immediate switch on verified Fake Breakout/Pattern Reversal
                 tf_step = _TIMEFRAME_SECONDS.get(tf_n, 60)
                 opened_ts = int(held.get("opened_bar_ts") or held.get("last_bar_ts") or 0)
-                bars_held_ok = (eval_bars[-1].ts - opened_ts) >= tf_step * 2 if opened_ts > 0 else True
+                held_span = (eval_bars[-1].ts - opened_ts) if opened_ts > 0 else tf_step * 3
+                bars_held_ok = held_span >= tf_step * 3
+                pattern_held_ok = held_span >= tf_step
                 rev_buf = max(atr * 0.35, h_entry * 0.0006)
                 crossed_past_entry = (
                     (h_side == "LONG" and cur_px <= h_entry - rev_buf)
                     or (h_side == "SHORT" and cur_px >= h_entry + rev_buf)
                 )
+                is_pattern_rev = any(
+                    tag in sig.reason
+                    for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Liquidity Sweep", "Rejection", "Bounce", "Engulfing")
+                )
                 strong_reversal = (
-                    bars_held_ok
-                    and crossed_past_entry
-                    and side in ("LONG", "SHORT")
+                    side in ("LONG", "SHORT")
                     and side != h_side
-                    and sig.confidence >= 90
-                    and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
+                    and (
+                        (
+                            bars_held_ok
+                            and crossed_past_entry
+                            and sig.confidence >= 90
+                            and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
+                        )
+                        or (pattern_held_ok and is_pattern_rev and sig.confidence >= 88)
+                    )
                 )
                 if sl_hit:
                     be_tag = "TRAILING SL HIT (PROFIT/BE LOCKED)" if held.get("tp1_done") else "STOP-LOSS HIT"
@@ -456,10 +468,12 @@ def register_quantbots_routes(
                     })
                     closed_alert = f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup"
                 elif strong_reversal:
-                    _push_alert(f"REVERSAL: {pair} -> {side} ({tf_n})", f"Confirmed reversal ({sig.confidence}%)", "amber")
-                    _fire_telegram(
-                        f"🔄 <b>REVERSAL ALERT: {pair} → {side} ({tf_n})</b>\n"
-                        f"Confidence: {sig.confidence}% | Price: <code>{cur_px}</code>"
+                    rev_switched_from = h_side
+                    rev_take = "SELL" if side == "SHORT" else "BUY"
+                    _push_alert(
+                        f"REVERSAL: TAKE {rev_take} SIDE TRADE — {pair} ({tf_n})",
+                        f"Closed {h_side} & flipped {rev_take} ({sig.confidence}%): {sig.reason}",
+                        "amber",
                     )
                     active_signals.pop(act_key, None)
                     _save_active_signals()
@@ -566,14 +580,24 @@ def register_quantbots_routes(
                 trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
         last_scan_state[(pair, tf_n)] = (sig.action, eval_bars[-1].ts)
 
-        if sig.action in ("BUY", "SELL") and sig.action != prev_action:
-            tg_msg = (
-                f"{'🟢' if sig.action == 'BUY' else '🔴'} <b>{sig.action} {pair} ({tf_n})</b>\n"
-                f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
-                f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
-                f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
-                f"{sig.reason}"
-            )
+        if sig.action in ("BUY", "SELL") and (sig.action != prev_action or rev_switched_from):
+            if rev_switched_from:
+                tg_msg = (
+                    f"🔄{'🔴' if sig.action == 'SELL' else '🟢'} <b>REVERSAL DETECTED — TAKE {sig.action} SIDE TRADE: {pair} ({tf_n})</b>\n"
+                    f"Prior {rev_switched_from} reversed ({sig.confidence}%) — switch to <b>{sig.action}</b>!\n"
+                    f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
+                    f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
+                    f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
+                    f"{sig.reason}"
+                )
+            else:
+                tg_msg = (
+                    f"{'🟢' if sig.action == 'BUY' else '🔴'} <b>{sig.action} {pair} ({tf_n})</b>\n"
+                    f"Entry: <code>{entry}</code> | SL: <code>{sl}</code>\n"
+                    f"TP1: <code>{tp1}</code> | TP2: <code>{tp2}</code> | TP3: <code>{tp3}</code>\n"
+                    f"ADX: {adx:.1f} | RSI: {rsi:.1f} | R:R {rr}\n"
+                    f"{sig.reason}"
+                )
             _fire_telegram(tg_msg)
         elif trend_alert and not closed_alert:
             tg_warn = (
