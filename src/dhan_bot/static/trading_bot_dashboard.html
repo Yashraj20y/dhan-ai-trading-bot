@@ -750,6 +750,10 @@
             <span id="simDot" class="w-1.5 h-1.5 rounded-full bg-qb-lime dot-pulse"></span>
             <span id="simLabel">Live</span>
           </button>
+          <button id="logoutBtn" type="button" class="px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-red hover:text-qb-red flex items-center gap-1" title="Logout Terminal">
+            <i data-lucide="log-out" class="w-3 h-3"></i>
+            <span>Logout</span>
+          </button>
         </div>
       </div>
 
@@ -3042,6 +3046,14 @@
           scBtn.style.touchAction = 'manipulation';
           scBtn.addEventListener('click', runChartScan);
           scBtn.addEventListener('touchend', e => { e.preventDefault(); runChartScan(); }, { passive: false });
+        }
+        const loBtn = document.getElementById('logoutBtn');
+        if (loBtn) {
+          loBtn.addEventListener('click', async () => {
+            try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (e) {}
+            try { localStorage.removeItem('qb_unlocked_v1'); } catch (e) {}
+            window.location.reload();
+          });
         }
         const doReset = async (allPairs) => {
           state.live = false;

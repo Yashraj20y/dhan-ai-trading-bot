@@ -185,15 +185,35 @@ def register_quantbots_routes(
                 pending_otp[client_ip] = (hashlib.sha256(code.encode("utf-8")).hexdigest(), now + 300.0)
                 try:
                     async with httpx.AsyncClient(timeout=6.0) as client:
+                        msg_text = f"🔐 QuantBots Verification Code: {code}\nValid for 5 minutes."
                         tg_res = await client.post(
                             f"https://api.telegram.org/bot{tg_token}/sendMessage",
-                            json={
-                                "chat_id": tg_chat,
-                                "text": f"🔐 QuantBots Verification Code: {code}\nValid for 5 minutes.",
-                            },
+                            json={"chat_id": tg_chat, "text": msg_text},
                         )
                         if tg_res.status_code != 200:
-                            raise HTTPException(status_code=502, detail="Failed to send Telegram verification code.")
+                            upd = await client.get(f"https://api.telegram.org/bot{tg_token}/getUpdates")
+                            found_cid = None
+                            if upd.status_code == 200:
+                                for u in reversed(upd.json().get("result") or []):
+                                    c_obj = (u.get("message") or u.get("edited_message") or u.get("my_chat_member") or {}).get("chat")
+                                    if c_obj and c_obj.get("id"):
+                                        found_cid = str(c_obj["id"])
+                                        break
+                            if found_cid:
+                                tg_res2 = await client.post(
+                                    f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                                    json={"chat_id": found_cid, "text": msg_text},
+                                )
+                                if tg_res2.status_code == 200:
+                                    cfg.telegram_chat_id = found_cid
+                                    tg_res = tg_res2
+                        if tg_res.status_code != 200:
+                            me_res = await client.get(f"https://api.telegram.org/bot{tg_token}/getMe")
+                            uname = ((me_res.json().get("result") or {}).get("username") or "your_bot") if me_res.status_code == 200 else "your_bot"
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Open @{uname} on Telegram and press Start (/start) first, then try again.",
+                            )
                 except HTTPException:
                     raise
                 except Exception as exc:
