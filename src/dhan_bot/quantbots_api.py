@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import os
+import secrets
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -94,14 +96,58 @@ def register_quantbots_routes(
     if not hasattr(app.state, "qb_agents"):
         app.state.qb_agents = [dict(a) for a in DEFAULT_AGENTS]
     news_cache: dict[str, Any] = {"ts": 0.0, "items": []}
+    unlock_failures: dict[str, tuple[int, float]] = {}
+    pending_otp: dict[str, tuple[str, float]] = {}
 
     @app.post("/api/dashboard/unlock")
     async def dashboard_unlock(request: Request) -> JSONResponse:
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.time()
+        fails, blocked_until = unlock_failures.get(client_ip, (0, 0.0))
+        if blocked_until > now:
+            wait_s = int(blocked_until - now) + 1
+            raise HTTPException(status_code=429, detail=f"Too many failed attempts. Try again in {wait_s}s.")
         body = await request.json()
         password = str(body.get("password") or "").strip()
-        expected = (effective_pin() or os.getenv("QUANTBOTS_PASSWORD", "yash10")).strip()
-        if not hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+        otp = str(body.get("otp") or "").strip()
+        expected = (effective_pin() or os.getenv("QUANTBOTS_PASSWORD", "")).strip()
+        if not expected or not hmac.compare_digest(password.encode("utf-8"), expected.encode("utf-8")):
+            fails += 1
+            unlock_failures[client_ip] = (fails, now + 300.0 if fails >= 5 else 0.0)
             raise HTTPException(status_code=401, detail="Invalid terminal password.")
+
+        tg_token = (getattr(cfg, "telegram_bot_token", "") or os.getenv("TELEGRAM_BOT_TOKEN", "")).strip()
+        tg_chat = (getattr(cfg, "telegram_chat_id", "") or os.getenv("TELEGRAM_CHAT_ID", "")).strip()
+        if tg_token and tg_chat:
+            if not otp:
+                code = f"{secrets.randbelow(900000) + 100000}"
+                pending_otp[client_ip] = (hashlib.sha256(code.encode("utf-8")).hexdigest(), now + 300.0)
+                try:
+                    async with httpx.AsyncClient(timeout=6.0) as client:
+                        tg_res = await client.post(
+                            f"https://api.telegram.org/bot{tg_token}/sendMessage",
+                            json={
+                                "chat_id": tg_chat,
+                                "text": f"🔐 QuantBots Verification Code: {code}\nValid for 5 minutes.",
+                            },
+                        )
+                        if tg_res.status_code != 200:
+                            raise HTTPException(status_code=502, detail="Failed to send Telegram verification code.")
+                except HTTPException:
+                    raise
+                except Exception as exc:
+                    raise HTTPException(status_code=502, detail=f"Telegram OTP error: {exc}") from exc
+                return JSONResponse({"unlocked": False, "otp_required": True, "message": "Verification code sent to Telegram."})
+
+            stored = pending_otp.get(client_ip)
+            otp_hash = hashlib.sha256(otp.encode("utf-8")).hexdigest()
+            if not stored or stored[1] <= now or not hmac.compare_digest(otp_hash, stored[0]):
+                fails += 1
+                unlock_failures[client_ip] = (fails, now + 300.0 if fails >= 5 else 0.0)
+                raise HTTPException(status_code=401, detail="Invalid or expired Telegram verification code.")
+            pending_otp.pop(client_ip, None)
+
+        unlock_failures.pop(client_ip, None)
         resp = JSONResponse({"unlocked": True, "paper_mode": cfg.trading_mode != "live"})
         resp.set_cookie("dhan_session", sign_session("quantbots-user"), httponly=True, samesite="lax", max_age=86400 * 7)
         return resp

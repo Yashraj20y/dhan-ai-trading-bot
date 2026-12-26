@@ -701,6 +701,10 @@
         <div class="relative">
           <input id="pwInput" type="password" autocomplete="off" placeholder="Enter password" class="w-full bg-white/[0.04] border border-white/15 focus:border-qb-lime rounded-full px-4 py-2.5 text-center text-sm font-mono text-white placeholder-zinc-500 focus:outline-none transition-all" />
         </div>
+        <div id="otpGateWrap" class="hidden space-y-1.5">
+          <input id="otpInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="Enter 6-digit Telegram code" class="w-full bg-white/[0.04] border border-qb-lime/50 focus:border-qb-lime rounded-full px-4 py-2.5 text-center text-sm font-mono tracking-[0.25em] text-white placeholder-zinc-500 focus:outline-none transition-all" />
+          <div class="text-center text-[10px] font-mono text-qb-lime">Verification code sent to your Telegram</div>
+        </div>
         <div id="pwError" class="hidden text-center text-[11px] font-mono text-qb-red">Incorrect password. Try again.</div>
       </div>
       <button id="launchTerminalBtn" type="button" style="position:relative;z-index:20;pointer-events:auto;" class="lime-btn-anim mt-2 px-7 py-3 opacity-100 rounded-full bg-qb-lime text-qb-bg font-bold text-xs sm:text-sm tracking-wide flex items-center gap-2 cursor-pointer">
@@ -2193,6 +2197,7 @@
           });
           if (state.scanTrades.length > 5) state.scanTrades.pop();
         }
+        savePersistedScanState();
 
         document.getElementById('analysisIdle').classList.add('hidden');
         const res = document.getElementById('analysisResult');
@@ -2930,8 +2935,11 @@
             await fetch(`/api/signals/reset${qs}`, { method: 'POST' });
           } catch (e) {}
           state.scanResult = null;
+          delete state.scansByPair[state.pair];
+          if (allPairs) state.scansByPair = {};
           state.customLines = state.customLines.filter(l => l.pair !== state.pair);
           state.drawings = allPairs ? [] : state.drawings.filter(d => d.pair !== state.pair);
+          savePersistedScanState();
           document.getElementById('analysisResult').classList.add('hidden');
           document.getElementById('analysisIdle').classList.remove('hidden');
           drawChart();
@@ -3254,7 +3262,52 @@
         });
       }
 
+      const PERSIST_KEY = 'qb_persisted_state_v1';
+      function savePersistedScanState() {
+        try {
+          localStorage.setItem(PERSIST_KEY, JSON.stringify({
+            pair: state.pair,
+            tf: state.tf,
+            autoScanActive: state.autoScanActive,
+            scansByPair: state.scansByPair,
+            scanTrades: state.scanTrades,
+            drawings: state.drawings
+          }));
+        } catch (e) {}
+      }
+      function loadPersistedScanState() {
+        try {
+          const raw = localStorage.getItem(PERSIST_KEY);
+          if (!raw) return;
+          const p = JSON.parse(raw);
+          if (p.pair && state.markets[p.pair]) {
+            state.pair = p.pair;
+            const ps = document.getElementById('pairSelect');
+            if (ps) ps.value = state.pair;
+          }
+          if (p.tf) state.tf = p.tf;
+          if (p.scansByPair && typeof p.scansByPair === 'object') state.scansByPair = p.scansByPair;
+          if (Array.isArray(p.scanTrades)) state.scanTrades = p.scanTrades;
+          if (Array.isArray(p.drawings)) state.drawings = p.drawings;
+          state.scanResult = state.scansByPair[state.pair] || null;
+          if (p.autoScanActive) {
+            state.autoScanActive = true;
+            const scLbl = document.getElementById('scanChartLabel');
+            if (scLbl) scLbl.textContent = 'Scanning...';
+          }
+        } catch (e) {}
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          fetchLiveCandles(state.pair, state.tf).then(() => {
+            if (state.autoScanActive && !isScanning) finalizeChartScan(true);
+            else if (state.topMode === 'chart') drawChart();
+          });
+        }
+      });
+
       function initAppSafe() {
+        loadPersistedScanState();
         try { if (window.lucide) lucide.createIcons(); } catch (e) {}
         try { PAIRS.forEach(sym => seedCandles(sym, 64, 1)); } catch (e) {}
         try { bindEvents(); } catch (e) { console.error(e); }
@@ -3371,14 +3424,32 @@
           };
           const PW_KEY = 'qb_unlocked_v1';
           let isUnlocked = false;
-          try { isUnlocked = localStorage.getItem(PW_KEY) === 'true'; } catch (e) {}
           const pwWrap = document.getElementById('pwGateWrap');
           const pwInput = document.getElementById('pwInput');
+          const otpWrap = document.getElementById('otpGateWrap');
+          const otpInput = document.getElementById('otpInput');
           const pwError = document.getElementById('pwError');
-          if (!isUnlocked && pwWrap) {
+          fetch('/api/auth/status').then(r => r.ok ? r.json() : null).then(d => {
+            if (d && d.authenticated) {
+              isUnlocked = true;
+              if (pwWrap) pwWrap.classList.add('hidden');
+            } else {
+              isUnlocked = false;
+              try { localStorage.removeItem(PW_KEY); } catch (e) {}
+              if (pwWrap) pwWrap.classList.remove('hidden');
+            }
+          }).catch(() => {
+            if (pwWrap) pwWrap.classList.remove('hidden');
+          });
+            if (!isUnlocked && pwWrap) {
             pwWrap.classList.remove('hidden');
             if (pwInput) {
               pwInput.addEventListener('keydown', e => {
+                if (e.key === 'Enter') { e.preventDefault(); triggerLaunch(); }
+              });
+            }
+            if (otpInput) {
+              otpInput.addEventListener('keydown', e => {
                 if (e.key === 'Enter') { e.preventDefault(); triggerLaunch(); }
               });
             }
@@ -3390,24 +3461,44 @@
             if (closed) return;
             if (!isUnlocked) {
               const entered = (pwInput ? pwInput.value.trim() : '');
+              const otpEntered = (otpInput ? otpInput.value.trim() : '');
               let ok = false;
+              let otpRequired = false;
+              let errText = 'Incorrect password. Please try again.';
               try {
                 const res = await fetch('/api/dashboard/unlock', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ password: entered }),
+                  body: JSON.stringify({ password: entered, otp: otpEntered }),
                 });
-                ok = res.ok;
+                const resData = await res.json().catch(() => ({}));
+                if (res.ok && resData.otp_required && !resData.unlocked) {
+                  otpRequired = true;
+                  if (otpWrap) otpWrap.classList.remove('hidden');
+                  if (pwError) pwError.classList.add('hidden');
+                  if (launchBtn) {
+                    const lbl = launchBtn.querySelector('span');
+                    if (lbl) lbl.textContent = 'Verify Code';
+                  }
+                  if (otpInput) otpInput.focus();
+                  return;
+                }
+                ok = res.ok && Boolean(resData.unlocked);
+                if (!ok) errText = resData.detail || errText;
               } catch (e) {}
               if (!ok) {
-                if (pwInput) {
-                  pwInput.classList.remove('pw-shake');
-                  void pwInput.offsetWidth;
-                  pwInput.classList.add('pw-shake');
-                  pwInput.value = '';
-                  pwInput.focus();
+                const targetInput = otpRequired || (otpWrap && !otpWrap.classList.contains('hidden')) ? otpInput : pwInput;
+                if (targetInput) {
+                  targetInput.classList.remove('pw-shake');
+                  void targetInput.offsetWidth;
+                  targetInput.classList.add('pw-shake');
+                  targetInput.value = '';
+                  targetInput.focus();
                 }
-                if (pwError) pwError.classList.remove('hidden');
+                if (pwError) {
+                  pwError.textContent = errText;
+                  pwError.classList.remove('hidden');
+                }
                 playUiSound(240, 0.14, 'sawtooth');
                 return;
               }
