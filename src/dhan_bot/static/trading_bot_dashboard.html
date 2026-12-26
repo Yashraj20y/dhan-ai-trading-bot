@@ -1229,6 +1229,15 @@
         <!-- DOCK 1: ANALYSIS (Ready to scan + SMC results) -->
         <div id="dock-analysis" class="dock-panel space-y-4">
           <div id="analysisIdle" class="text-center space-y-4 py-2">
+            <div id="scanProgressWrap" class="hidden max-w-[260px] mx-auto space-y-1.5">
+              <div class="flex items-center justify-between text-[11px] font-mono">
+                <span class="text-qb-lime font-semibold">Scanning market...</span>
+                <span id="scanProgressPct" class="text-white font-bold">0%</span>
+              </div>
+              <div class="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+                <div id="scanProgressFill" class="h-full bg-qb-lime transition-all duration-100" style="width:0%"></div>
+              </div>
+            </div>
             <!-- Spinning Radar Icon -->
             <div class="mx-auto w-24 h-24 relative flex items-center justify-center">
               <div class="ambient-orb absolute inset-2 rounded-full bg-qb-lime/15 blur-xl pointer-events-none"></div>
@@ -2074,24 +2083,24 @@
 
         // Draw YASH BUY / YASH SELL markers on candles (backend markers + live EMA9/21 YASH crossover markers)
         let markers = (state.scanResult && Array.isArray(state.scanResult.markers)) ? state.scanResult.markers.slice() : [];
-        if (!markers.length && candles.length >= 25) {
-          const closesAll = candles.map(c => c.c);
+        if (!markers.length && allCandles.length >= 25) {
+          const closesAll = allCandles.map(c => c.c);
           const e9 = calcEMA(closesAll, 9);
           const e21 = calcEMA(closesAll, 21);
-          for (let i = Math.max(2, candles.length - visible.length); i < candles.length - 1; i++) {
-            const crossUp = e9[i - 1] <= e21[i - 1] && e9[i] > e21[i] && candles[i].c > candles[i].o;
-            const crossDn = e9[i - 1] >= e21[i - 1] && e9[i] < e21[i] && candles[i].c < candles[i].o;
-            if (crossUp) markers.push({ ts: candles[i].ts, side: 'BUY', text: 'YASH BUY' });
-            else if (crossDn) markers.push({ ts: candles[i].ts, side: 'SELL', text: 'YASH SELL' });
+          for (let i = Math.max(2, allCandles.length - candles.length); i < allCandles.length - 1; i++) {
+            const crossUp = e9[i - 1] <= e21[i - 1] && e9[i] > e21[i] && allCandles[i].c > allCandles[i].o;
+            const crossDn = e9[i - 1] >= e21[i - 1] && e9[i] < e21[i] && allCandles[i].c < allCandles[i].o;
+            if (crossUp) markers.push({ ts: allCandles[i].ts, side: 'BUY', text: 'YASH BUY' });
+            else if (crossDn) markers.push({ ts: allCandles[i].ts, side: 'SELL', text: 'YASH SELL' });
           }
           markers = markers.slice(-6);
         }
         markers.forEach(mk => {
-          const idx = visible.findIndex(v => Math.abs((v.ts || 0) - (mk.ts || 0)) < 90);
+          const idx = candles.findIndex(v => Math.abs((v.ts || 0) - (mk.ts || 0)) < 90);
           if (idx < 0) return;
           const mx = xC(idx);
           const isBuyMk = String(mk.side || mk.text || '').toUpperCase().includes('BUY');
-          const my = isBuyMk ? Math.min(padT + priceH - 12, yP(visible[idx].l) + 14) : Math.max(padT + 14, yP(visible[idx].h) - 14);
+          const my = isBuyMk ? Math.min(padT + priceH - 12, yP(candles[idx].l) + 14) : Math.max(padT + 14, yP(candles[idx].h) - 14);
           ctx.save();
           ctx.fillStyle = isBuyMk ? '#c6f432' : '#ff5b62';
           ctx.font = 'bold 9px JetBrains Mono, monospace';
@@ -2167,15 +2176,35 @@
         const steps = document.querySelectorAll('#analysisIdle .space-y-2 > div');
         steps.forEach(el => el.classList.remove('scan-step-done'));
         steps.forEach((el, idx) => {
-          setTimeout(() => el.classList.add('scan-step-done'), 200 + idx * 210);
+          setTimeout(() => el.classList.add('scan-step-done'), 100 + idx * 110);
         });
 
-        setTimeout(() => {
+        const spWrap = document.getElementById('scanProgressWrap');
+        const spFill = document.getElementById('scanProgressFill');
+        const spPct = document.getElementById('scanProgressPct');
+        if (spWrap) spWrap.classList.remove('hidden');
+        let spVal = 0;
+        const spTimer = setInterval(() => {
+          spVal = Math.min(96, spVal + 14);
+          if (spFill) spFill.style.width = `${spVal}%`;
+          if (spPct) spPct.textContent = `${spVal}%`;
+        }, 85);
+
+        setTimeout(async () => {
+          clearInterval(spTimer);
+          if (spFill) spFill.style.width = '100%';
+          if (spPct) spPct.textContent = '100%';
           if (sweep) sweep.classList.remove('radar-sweep-fast');
           if (laser) laser.classList.remove('scanning');
-          finalizeChartScan();
-          isScanning = false;
-        }, 1400);
+          try {
+            await finalizeChartScan();
+          } catch (e) {
+            console.error(e);
+          } finally {
+            isScanning = false;
+            if (spWrap) spWrap.classList.add('hidden');
+          }
+        }, 680);
       }
 
       async function finalizeChartScan(silent = false) {
@@ -3008,7 +3037,12 @@
           }
         });
 
-        document.getElementById('scanChartBtn').addEventListener('click', runChartScan);
+        const scBtn = document.getElementById('scanChartBtn');
+        if (scBtn) {
+          scBtn.style.touchAction = 'manipulation';
+          scBtn.addEventListener('click', runChartScan);
+          scBtn.addEventListener('touchend', e => { e.preventDefault(); runChartScan(); }, { passive: false });
+        }
         const doReset = async (allPairs) => {
           state.live = false;
           state.autoScanActive = false;
