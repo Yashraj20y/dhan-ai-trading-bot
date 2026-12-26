@@ -2177,18 +2177,18 @@
           }
         }
         const obBase = entry || m.price;
-        const obLow = scanData ? Number(scanData.obLow) : (bull ? obBase * 0.992 : obBase * 1.003);
-        const obHigh = scanData ? Number(scanData.obHigh) : (bull ? obBase * 0.997 : obBase * 1.009);
+        const obLow = keepLocked && prevScan.obLow ? prevScan.obLow : (scanData ? Number(scanData.obLow) : (bull ? obBase * 0.992 : obBase * 1.003));
+        const obHigh = keepLocked && prevScan.obHigh ? prevScan.obHigh : (scanData ? Number(scanData.obHigh) : (bull ? obBase * 0.997 : obBase * 1.009));
 
         state.scanResult = {
           pair: state.pair, tf: state.tf, side, action: scanData ? scanData.action : (bull ? 'BUY' : 'SELL'),
           entry, sl, tp, tp1, tp2, tp3, obLow, obHigh,
-          rsi: scanData ? String(scanData.rsi) : rsi.toFixed(1),
-          adx: scanData ? String(scanData.adx) : '20.0',
+          rsi: keepLocked && prevScan.rsi ? prevScan.rsi : (scanData ? String(scanData.rsi) : rsi.toFixed(1)),
+          adx: keepLocked && prevScan.adx ? prevScan.adx : (scanData ? String(scanData.adx) : '20.0'),
           rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
-          reason: scanData ? String(scanData.reason || '') : '',
+          reason: keepLocked && prevScan.reason ? prevScan.reason : (scanData ? String(scanData.reason || '') : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
-          structure: scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)')
+          structure: keepLocked && prevScan.structure ? prevScan.structure : (scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
         };
         state.scansByPair[state.pair] = state.scanResult;
 

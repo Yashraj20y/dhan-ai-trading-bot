@@ -245,16 +245,16 @@ def register_quantbots_routes(
             sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None)
         if memory is not None:
             sig, _ = memory.apply_rules(sig, htf_bias=None)
-        closes = [c.close for c in bars]
+        closes = [c.close for c in eval_bars]
         ema12 = compute_ema(closes, 12)[-1]
         ema26 = compute_ema(closes, 26)[-1]
         rsi = compute_rsi(closes, 14)[-1]
-        adx = compute_adx(bars[-40:], 14)
-        atr = max(compute_atr(bars, 14), closes[-1] * 0.002)
+        adx = compute_adx(eval_bars[-40:], 14)
+        atr = max(compute_atr(eval_bars, 14), closes[-1] * 0.002)
         prec = price_precision(sym, seg, closes[-1])
         bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
         side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
-        cur_px = closes[-1]
+        cur_px = bars[-1].close
         act_key = (pair, tf_n)
         held = active_signals.get(act_key)
         if side == "WAIT" and held is not None:
@@ -299,6 +299,8 @@ def register_quantbots_routes(
                 tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
                 tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
                 tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+                ob_l = round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
+                ob_h = round(ob_l + atr * 0.6, prec)
                 active_signals[act_key] = {
                     "side": side,
                     "entry": entry,
@@ -306,14 +308,17 @@ def register_quantbots_routes(
                     "tp1": tp1,
                     "tp2": tp2,
                     "tp3": tp3,
+                    "ob_low": ob_l,
+                    "ob_high": ob_h,
                     "reason": sig.reason,
                     "wait_streak": 0,
                     "last_bar_ts": eval_bars[-1].ts,
                 }
             risk = max(abs(entry - sl), entry * 0.001)
             rr = f"{abs(tp1 - entry) / risk:.1f}R"
-        ob_low = round(min(b.low for b in bars[-10:-2]) if bull else max(b.high for b in bars[-10:-2]) - atr * 0.6, prec)
-        ob_high = round(ob_low + atr * 0.6, prec)
+        held_now = active_signals.get(act_key) if side != "WAIT" else None
+        ob_low = held_now["ob_low"] if held_now else round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
+        ob_high = held_now["ob_high"] if held_now else round(ob_low + atr * 0.6, prec)
         prev_action, _ = last_scan_state.get((pair, tf_n), ("", 0))
         trend_alert = ""
         if prev_action == "SELL" and sig.action == "WAIT":

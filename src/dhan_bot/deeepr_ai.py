@@ -499,7 +499,7 @@ def apply_custom_strategy_signal(
         and htf_allow_buy
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
         and ema_f > ema_s
-        and (price > ema_macro or (adx >= 24.0 and yash_eff_dir == 1))
+        and (price > ema_macro or (adx >= 14.0 and yash_eff_dir == 1))
         and price > (ema_f - ema_tol)
         and 40.0 <= rsi <= eff_rsi_buy_max
         and (not use_macd or mh > 0)
@@ -511,7 +511,7 @@ def apply_custom_strategy_signal(
         and htf_allow_sell
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
         and ema_f < ema_s
-        and (price < ema_macro or (adx >= 24.0 and yash_eff_dir == -1))
+        and (price < ema_macro or (adx >= 14.0 and yash_eff_dir == -1))
         and price < (ema_f + ema_tol)
         and rsi_sell_min <= rsi <= 60.0
         and (not use_macd or mh < 0)
