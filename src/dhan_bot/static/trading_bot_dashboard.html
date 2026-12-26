@@ -3502,49 +3502,9 @@
         });
         if (timer) clearInterval(timer);
         timer = setInterval(stepSim, 3000);
-        let _allPairsTick = 0;
         setInterval(() => {
           if (state.live && state.autoScanActive && !isScanning) {
             finalizeChartScan(true);
-            _allPairsTick += 1;
-            if (_allPairsTick % 3 === 1) {
-              fetch(`/api/qb/scan-all?tf=${encodeURIComponent(state.tf)}`)
-                .then(r => r.ok ? r.json() : null)
-                .then(d => {
-                  if (!d || !d.scans) return;
-                  Object.entries(d.scans).forEach(([p, sd]) => {
-                    if (p === state.pair || !sd) return;
-                    const side = sd.side || 'WAIT';
-                    state.scansByPair[p] = {
-                      pair: p, tf: sd.tf || state.tf, side, action: sd.action || 'WAIT',
-                      entry: sd.entry != null ? Number(sd.entry) : null,
-                      sl: sd.sl != null ? Number(sd.sl) : null,
-                      tp: sd.tp1 != null ? Number(sd.tp1) : null,
-                      tp1: sd.tp1 != null ? Number(sd.tp1) : null,
-                      tp2: sd.tp2 != null ? Number(sd.tp2) : null,
-                      tp3: sd.tp3 != null ? Number(sd.tp3) : null,
-                      obLow: sd.obLow != null ? Number(sd.obLow) : null,
-                      obHigh: sd.obHigh != null ? Number(sd.obHigh) : null,
-                      rsi: sd.rsi != null ? String(sd.rsi) : '--',
-                      adx: sd.adx != null ? String(sd.adx) : '--',
-                      rr: sd.rr || '--',
-                      confidence: sd.confidence != null ? Number(sd.confidence) : 0,
-                      aiFactors: Array.isArray(sd.ai_factors) ? sd.ai_factors : [],
-                      markers: Array.isArray(sd.markers) ? sd.markers : [],
-                      recentAlerts: Array.isArray(sd.recent_alerts) ? sd.recent_alerts : [],
-                      reason: String(sd.reason || ''),
-                      trendAlert: String(sd.trend_alert || ''),
-                      structure: String(sd.structure || '')
-                    };
-                  });
-                  if (state.scanResult && Array.isArray(d.recent_alerts)) {
-                    state.scanResult.recentAlerts = d.recent_alerts;
-                    renderAnalysisCard();
-                  }
-                  renderHeaderAndWatchlist();
-                })
-                .catch(() => {});
-            }
           }
         }, 4000);
         // Run Pro Max cinematic boot splash with rising candlestick & particle canvas
