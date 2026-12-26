@@ -407,14 +407,17 @@ def apply_custom_strategy_signal(
         )
 
     def _enrich(sig_obj: ScanSignal) -> ScanSignal:
-        if not intel or not intel.get("available"):
-            return sig_obj
-        extra = list((intel.get("confluence") or {}).get("summary_factors") or [])
-        merged = list(sig_obj.ai_factors or [])
-        for f in extra:
-            if f not in merged:
-                merged.append(f)
-        return sig_obj.model_copy(update={"ai_factors": merged[:12]})
+        updates: dict[str, Any] = {}
+        if sig_obj.action in ("BUY", "SELL") and "YASH Custom Strategy" not in (sig_obj.reason or ""):
+            updates["reason"] = f"YASH Custom Strategy {sig_obj.action} ({sig_obj.reason})"
+        if intel and intel.get("available"):
+            extra = list((intel.get("confluence") or {}).get("summary_factors") or [])
+            merged = list(sig_obj.ai_factors or [])
+            for f in extra:
+                if f not in merged:
+                    merged.append(f)
+            updates["ai_factors"] = merged[:14]
+        return sig_obj.model_copy(update=updates) if updates else sig_obj
 
     try:
         from .private_strategy import apply_private_strategy  # type: ignore[import-not-found]

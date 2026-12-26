@@ -2277,7 +2277,7 @@
           recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
           reason: (scanData && scanData.reason) ? String(scanData.reason) : (keepLocked && prevScan.reason ? prevScan.reason : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
-          structure: keepLocked && prevScan.structure ? prevScan.structure : (scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
+          structure: (scanData && scanData.structure) ? String(scanData.structure) : (keepLocked && prevScan.structure ? prevScan.structure : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
         };
         state.scansByPair[state.pair] = state.scanResult;
 

@@ -371,7 +371,7 @@ def register_quantbots_routes(
             merged = list(sig.ai_factors or []) + [
                 f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
             ]
-            sig = sig.model_copy(update={"ai_factors": merged[:12]})
+            sig = sig.model_copy(update={"ai_factors": merged[:14]})
         if memory is not None:
             sig, _ = memory.apply_rules(sig, htf_bias=None)
         closes = [c.close for c in eval_bars]
@@ -521,6 +521,10 @@ def register_quantbots_routes(
                     # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
                     side = h_side
                     trail_note = "TP2 Trail @ TP1" if held.get("tp2_done") else ("TP1 Hit -> SL @ Breakeven" if held.get("tp1_done") else "Locked Until Reversal/SL")
+                    held_reason = str(held.get("reason", ""))
+                    if custom_rule and yash_active and held_reason and "YASH Custom Strategy" not in held_reason:
+                        held_action = "BUY" if h_side == "LONG" else "SELL"
+                        held_reason = f"YASH Custom Strategy {held_action} ({held_reason})"
                     sig = sig.model_copy(update={
                         "action": "BUY" if h_side == "LONG" else "SELL",
                         "confidence": held.get("confidence", max(sig.confidence, 75)),
@@ -529,7 +533,7 @@ def register_quantbots_routes(
                         "target_1": h_tp1,
                         "target_2": h_tp2,
                         "target_3": h_tp3,
-                        "reason": f"{held['reason']} [{trail_note}]",
+                        "reason": f"{held_reason} [{trail_note}]",
                     })
                     bull = (h_side == "LONG")
 
@@ -644,7 +648,7 @@ def register_quantbots_routes(
             "confidence": sig.confidence,
             "regime": sig.market_regime,
             "volume_ratio": round(float(sig.volume_ratio), 2),
-            "ai_factors": list(sig.ai_factors)[:10],
+            "ai_factors": list(sig.ai_factors)[:14],
             "markers": list(sig.chart_markers or [])[-8:],
             "recent_alerts": alert_feed[:8],
             "custom_strategy": bool(custom_rule),

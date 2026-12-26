@@ -3861,6 +3861,7 @@ def test_fake_breakout_and_direct_reversal_take_sell_trade(tmp_path: Path, monke
     yash_sig = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ", base_sig, bars)
     assert yash_sig.action == "SELL"
     assert "Fake Breakout" in yash_sig.reason
+    assert yash_sig.reason.startswith("YASH Custom Strategy SELL")
 
     # Verify quantbots_api switches an active LONG straight to SHORT + sends TAKE SELL SIDE TRADE alert
     sent_msgs: list[str] = []
@@ -3914,6 +3915,15 @@ def test_fake_breakout_and_direct_reversal_take_sell_trade(tmp_path: Path, monke
         assert d["action"] == "SELL"
         assert "Fake Breakout" in d["reason"]
         assert any("TAKE SELL SIDE TRADE: BTC/USDT" in m for m in sent_msgs)
+
+        dep = tc.post("/api/builder/deploy", json={"name": "YASH Custom", "pair": "BTC/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14"})
+        assert dep.status_code == 200
+        res2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert res2.status_code == 200
+        d2 = res2.json()
+        assert d2["action"] == "SELL"
+        assert d2["reason"].startswith("YASH Custom Strategy SELL")
+        assert "Fake Breakout" in d2["reason"]
 
 
 def test_professional_market_intelligence_and_honest_availability() -> None:
@@ -4017,6 +4027,7 @@ def test_qb_intelligence_endpoint_and_custom_strategy_pro_confluence(tmp_path: P
         assert sc.status_code == 200
         scan_body = sc.json()
         assert "market_intel" in scan_body and scan_body["market_intel"]["available"] is True
+        assert len(scan_body["ai_factors"]) > 10
         assert any("Wyckoff" in f for f in scan_body["ai_factors"])
 
         intel_res = tc.get("/api/qb/intelligence?pair=BTC/USDT&tf=1m")
