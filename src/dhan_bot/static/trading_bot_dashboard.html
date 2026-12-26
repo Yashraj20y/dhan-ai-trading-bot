@@ -2072,6 +2072,34 @@
         ctx.textAlign = 'center';
         ctx.fillText(fmtP(state.pair, m.price), W - padR + (padR - 2) / 2, curY + 3.5);
 
+        // Draw YASH BUY / YASH SELL markers on candles (backend markers + live EMA9/21 YASH crossover markers)
+        let markers = (state.scanResult && Array.isArray(state.scanResult.markers)) ? state.scanResult.markers.slice() : [];
+        if (!markers.length && candles.length >= 25) {
+          const closesAll = candles.map(c => c.c);
+          const e9 = calcEMA(closesAll, 9);
+          const e21 = calcEMA(closesAll, 21);
+          for (let i = Math.max(2, candles.length - visible.length); i < candles.length - 1; i++) {
+            const crossUp = e9[i - 1] <= e21[i - 1] && e9[i] > e21[i] && candles[i].c > candles[i].o;
+            const crossDn = e9[i - 1] >= e21[i - 1] && e9[i] < e21[i] && candles[i].c < candles[i].o;
+            if (crossUp) markers.push({ ts: candles[i].ts, side: 'BUY', text: 'YASH BUY' });
+            else if (crossDn) markers.push({ ts: candles[i].ts, side: 'SELL', text: 'YASH SELL' });
+          }
+          markers = markers.slice(-6);
+        }
+        markers.forEach(mk => {
+          const idx = visible.findIndex(v => Math.abs((v.ts || 0) - (mk.ts || 0)) < 90);
+          if (idx < 0) return;
+          const mx = xC(idx);
+          const isBuyMk = String(mk.side || mk.text || '').toUpperCase().includes('BUY');
+          const my = isBuyMk ? Math.min(padT + priceH - 12, yP(visible[idx].l) + 14) : Math.max(padT + 14, yP(visible[idx].h) - 14);
+          ctx.save();
+          ctx.fillStyle = isBuyMk ? '#c6f432' : '#ff5b62';
+          ctx.font = 'bold 9px JetBrains Mono, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText(isBuyMk ? '▲ YASH BUY' : '▼ YASH SELL', mx, my);
+          ctx.restore();
+        });
+
         // Breathing sonar pulse ring at tip of latest live candle (static when market is closed)
         const tipX = xC(candles.length - 1);
         ctx.save();
@@ -2191,6 +2219,7 @@
           rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
           confidence: keepLocked && prevScan.confidence != null ? prevScan.confidence : (scanData && scanData.confidence != null ? Number(scanData.confidence) : 0),
           aiFactors: keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : (scanData && Array.isArray(scanData.ai_factors) ? scanData.ai_factors : []),
+          markers: scanData && Array.isArray(scanData.markers) ? scanData.markers : (prevScan && Array.isArray(prevScan.markers) ? prevScan.markers : []),
           recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
           reason: keepLocked && prevScan.reason ? prevScan.reason : (scanData ? String(scanData.reason || '') : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
@@ -3052,11 +3081,12 @@
             const r = await fetch('/api/telegram/settings', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ telegram_bot_token: token, telegram_chat_id: chatId }),
+              body: JSON.stringify({ telegram_bot_token: token, telegram_chat_id: chatId, send_test: true }),
             });
-            if (!r.ok) throw new Error('Failed to save Telegram settings');
+            const rd = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(rd.detail || 'Failed to save Telegram settings');
             try { localStorage.setItem('qb_tg_saved_v1', JSON.stringify({ token, chat_id: chatId })); } catch (e) {}
-            toast('Telegram alert settings saved', 'lime');
+            toast(rd.message || 'Telegram alert settings saved & test sent!', 'lime');
           } catch (err) {
             toast(err.message || 'Telegram save failed', 'red');
           }

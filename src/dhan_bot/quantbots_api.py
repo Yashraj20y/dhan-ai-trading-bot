@@ -429,9 +429,11 @@ def register_quantbots_routes(
             else:
                 entry = sig.entry_price or round(closes[-1], prec)
                 sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
-                tp1 = sig.target_1 or round(entry + atr * 1.1 if bull else entry - atr * 1.1, prec)
-                tp2 = sig.target_2 or round(entry + atr * 1.9 if bull else entry - atr * 1.9, prec)
-                tp3 = sig.target_3 or round(entry + atr * 2.8 if bull else entry - atr * 2.8, prec)
+                raw_risk = max(abs(entry - sl), entry * 0.001)
+                tp_m = (0.55, 0.95, 1.40) if tf_n == "1m" else (0.95, 1.75, 2.60)
+                tp1 = sig.target_1 or round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
+                tp2 = sig.target_2 or round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
+                tp3 = sig.target_3 or round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
                 ob_l = round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
                 ob_h = round(ob_l + atr * 0.6, prec)
                 active_signals[act_key] = {
@@ -508,6 +510,7 @@ def register_quantbots_routes(
             "regime": sig.market_regime,
             "volume_ratio": round(float(sig.volume_ratio), 2),
             "ai_factors": list(sig.ai_factors)[:6],
+            "markers": list(sig.chart_markers or [])[-8:],
             "recent_alerts": alert_feed[:8],
             "custom_strategy": bool(custom_rule),
             "custom_strategy_rule": custom_rule,

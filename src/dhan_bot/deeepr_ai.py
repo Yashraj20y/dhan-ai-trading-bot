@@ -556,21 +556,22 @@ def apply_custom_strategy_signal(
             risk = max(atr * sl_mult, price * 0.001)
             sl_px = round(max(entry - risk, sup_px - atr * 0.25) if (sup_px < entry and (entry - sup_px) <= risk * 1.1) else (entry - risk), prec)
             eff_risk = max(entry - sl_px, price * 0.001)
-            raw_tp3 = entry + eff_risk * min(tp_mult, 1.45)
-            if res_px > entry + eff_risk * 0.8 and (res_px - atr * 0.10) < raw_tp3:
-                tp3_px = round(max(entry + eff_risk * 1.15, res_px - atr * 0.10), prec)
-            else:
-                tp3_px = round(raw_tp3, prec)
-            tp_span = max(tp3_px - entry, eff_risk * 1.15)
+            tp1_px = round(entry + eff_risk * (0.55 if base_sig.timeframe == "1m" else 0.75), prec)
+            tp2_px = round(entry + eff_risk * (0.95 if base_sig.timeframe == "1m" else 1.35), prec)
+            tp3_px = round(entry + eff_risk * (1.40 if base_sig.timeframe == "1m" else min(tp_mult, 2.0)), prec)
+            if res_px > entry + eff_risk * 0.8 and (res_px - atr * 0.10) < tp3_px:
+                tp3_px = round(max(tp2_px + eff_risk * 0.25, res_px - atr * 0.10), prec)
+            markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.low, prec), "text": "YASH BUY", "side": "BUY"}]
             return base_sig.model_copy(
                 update={
                     "action": "BUY",
                     "confidence": ai_score,
                     "entry_price": entry,
                     "stop_loss": sl_px,
-                    "target_1": round(entry + max(tp_span * 0.38, eff_risk * 0.55), prec),
-                    "target_2": round(entry + tp_span * 0.68, prec),
+                    "target_1": tp1_px,
+                    "target_2": tp2_px,
                     "target_3": tp3_px,
+                    "chart_markers": markers[-8:],
                     "reason": f"YASH Custom Strategy BUY ({rule_text.strip()[:55]})",
                 }
             )
@@ -581,21 +582,22 @@ def apply_custom_strategy_signal(
             risk = max(atr * sl_mult, price * 0.001)
             sl_px = round(min(entry + risk, res_px + atr * 0.25) if (res_px > entry and (res_px - entry) <= risk * 1.1) else (entry + risk), prec)
             eff_risk = max(sl_px - entry, price * 0.001)
-            raw_tp3 = entry - eff_risk * min(tp_mult, 1.45)
-            if sup_px < entry - eff_risk * 0.8 and (sup_px + atr * 0.10) > raw_tp3:
-                tp3_px = round(min(entry - eff_risk * 1.15, sup_px + atr * 0.10), prec)
-            else:
-                tp3_px = round(raw_tp3, prec)
-            tp_span = max(entry - tp3_px, eff_risk * 1.15)
+            tp1_px = round(entry - eff_risk * (0.55 if base_sig.timeframe == "1m" else 0.75), prec)
+            tp2_px = round(entry - eff_risk * (0.95 if base_sig.timeframe == "1m" else 1.35), prec)
+            tp3_px = round(entry - eff_risk * (1.40 if base_sig.timeframe == "1m" else min(tp_mult, 2.0)), prec)
+            if sup_px < entry - eff_risk * 0.8 and (sup_px + atr * 0.10) > tp3_px:
+                tp3_px = round(min(tp2_px - eff_risk * 0.25, sup_px + atr * 0.10), prec)
+            markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.high, prec), "text": "YASH SELL", "side": "SELL"}]
             return base_sig.model_copy(
                 update={
                     "action": "SELL",
                     "confidence": ai_score,
                     "entry_price": entry,
                     "stop_loss": sl_px,
-                    "target_1": round(entry - max(tp_span * 0.38, eff_risk * 0.55), prec),
-                    "target_2": round(entry - tp_span * 0.68, prec),
+                    "target_1": tp1_px,
+                    "target_2": tp2_px,
                     "target_3": tp3_px,
+                    "chart_markers": markers[-8:],
                     "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:55]})",
                 }
             )
