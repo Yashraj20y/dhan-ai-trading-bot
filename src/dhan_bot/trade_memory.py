@@ -402,8 +402,9 @@ class TradeMemoryEngine:
                 r.avoided_count += 1
                 blocked_reasons.append(f"Memory Rule blocked counter-VWAP {sig.action}")
             elif r.cause == "EXTENDED_FROM_EMA" and sig.atr > 0:
-                ema_mult = 2.30 if strong_breakout else 1.85
-                if abs(sig.price - sig.ema_fast) > sig.atr * ema_mult:
+                if strong_breakout or (yash_aligned and sig.confidence >= 70) or sig.confidence >= 80:
+                    continue
+                if abs(sig.price - sig.ema_fast) > sig.atr * 1.85:
                     r.avoided_count += 1
                     blocked_reasons.append("Memory Rule blocked overextended EMA chase")
             elif r.cause == "TIGHT_SL_WICK" and r.atr_sl_boost > 0:

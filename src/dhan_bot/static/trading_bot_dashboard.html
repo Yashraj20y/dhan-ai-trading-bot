@@ -800,6 +800,9 @@
         <button data-mode="telegram" class="top-mode-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-qb-muted hover:text-white bg-qb-card border border-qb-border whitespace-nowrap transition-colors">
           <i data-lucide="send" class="w-3.5 h-3.5"></i> Telegram
         </button>
+        <button data-mode="memory" class="top-mode-btn flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-qb-muted hover:text-white bg-qb-card border border-qb-border whitespace-nowrap transition-colors">
+          <i data-lucide="brain" class="w-3.5 h-3.5"></i> Memory
+        </button>
       </div>
     </div>
   </header>
@@ -834,7 +837,7 @@
 
         <button id="scanChartBtn" class="lime-btn-anim flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-qb-lime text-qb-bg shadow-lg shadow-qb-lime/15">
           <i data-lucide="scan" class="w-3.5 h-3.5 stroke-[2.5]"></i>
-          Scan chart
+          <span id="scanChartLabel">Scan chart</span>
         </button>
         <button id="refreshChartBtn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime hover:text-qb-lime" title="Refresh Live Chart">
           <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
@@ -1167,6 +1170,26 @@
           </div>
           <button type="submit" class="sm:col-span-2 lime-btn-anim py-2.5 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs mt-1">Save Telegram Settings</button>
         </form>
+      </div>
+
+      <!-- ALT VIEW: Bot Trade Memory & Self-Correction Rules -->
+      <div id="view-memory" class="mode-view hidden bg-qb-panel border border-qb-border rounded-2xl p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-white flex items-center gap-2"><i data-lucide="brain" class="w-4 h-4 text-qb-lime"></i> Bot Trade Memory &amp; Guards</h2>
+            <p class="text-[11px] text-qb-muted">Self-correction rules learned from past trades. Confirmed setups automatically bypass chase blocks.</p>
+          </div>
+          <button id="refreshMemoryBtn" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime hover:text-qb-lime">Refresh</button>
+        </div>
+        <div id="memoryStatsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2.5"></div>
+        <div class="space-y-2">
+          <div class="text-xs font-bold text-white">Active Memory Rules</div>
+          <div id="memoryRulesList" class="space-y-2"></div>
+        </div>
+        <div class="space-y-2">
+          <div class="text-xs font-bold text-white">Recent Learned Lessons</div>
+          <div id="memoryLessonsList" class="space-y-2"></div>
+        </div>
       </div>
     </div>
 
@@ -2082,6 +2105,8 @@
         if (isScanning) return;
         state.live = true;
         state.autoScanActive = true;
+        const scLbl = document.getElementById('scanChartLabel');
+        if (scLbl) scLbl.textContent = 'Scanning...';
         const simBtn = document.getElementById('toggleSimBtn');
         if (simBtn) {
           simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-qb-lime animate-pulse"></span> Live';
@@ -2165,9 +2190,10 @@
         res.innerHTML = `
           <div class="panel-enter p-4 rounded-2xl bg-qb-card border ${borderCls} space-y-3">
             <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-2 flex-wrap">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${sideBadge}">${side}</span>
                 <span class="text-sm font-bold text-white font-mono">${state.pair} · ${state.tf}</span>
+                ${state.autoScanActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue...</span>' : ''}
               </div>
               <span class="text-xs font-mono text-qb-lime font-bold">R:R ${state.scanResult.rr}</span>
             </div>
@@ -2608,7 +2634,69 @@
         if (mode === 'explorer') renderExplorerView();
         if (mode === 'scanner') renderScannerView();
         if (mode === 'calendar') renderCalendarView();
+        if (mode === 'memory') renderMemoryView();
       }
+
+      async function renderMemoryView() {
+        const statsEl = document.getElementById('memoryStatsGrid');
+        const rulesEl = document.getElementById('memoryRulesList');
+        const lessonsEl = document.getElementById('memoryLessonsList');
+        if (!statsEl || !rulesEl || !lessonsEl) return;
+        try {
+          const r = await fetch('/api/memory');
+          if (!r.ok) return;
+          const d = await r.json();
+          const tuned = d.auto_tuned || {};
+          statsEl.innerHTML = [
+            ['Wins / SL Losses', `${d.total_wins ?? 0} / ${d.total_sl_losses ?? 0}`, 'text-white'],
+            ['Active Rules', `${d.active_rules_count ?? 0}`, 'text-qb-lime'],
+            ['Avoided Mistakes', `${d.avoided_mistakes_count ?? 0}`, 'text-sky-400'],
+            ['ADX Floor / SL Boost', `${Number(tuned.adx_floor || 0).toFixed(1)} / +${Number(tuned.sl_boost_atr || 0).toFixed(2)}x`, 'text-zinc-200'],
+          ].map(([k, v, cls]) => `
+            <div class="p-3 rounded-xl bg-qb-card border border-qb-border">
+              <div class="text-[10px] text-qb-muted">${k}</div>
+              <div class="text-sm font-mono font-bold ${cls} mt-0.5">${v}</div>
+            </div>`).join('');
+
+          const rules = Array.isArray(d.rules) ? d.rules : [];
+          rulesEl.innerHTML = rules.length ? rules.map(rule => `
+            <div class="flex items-center justify-between gap-3 p-3 rounded-xl bg-qb-card border border-qb-border text-xs">
+              <div class="min-w-0">
+                <div class="font-bold text-white flex items-center gap-2">
+                  <span>${rule.title || rule.cause || rule.id}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-qb-muted">Avoided: ${rule.avoided_count ?? 0}</span>
+                </div>
+                <div class="text-[11px] text-qb-muted truncate mt-0.5">${rule.description || rule.cause || ''}</div>
+              </div>
+              <button data-rule-id="${rule.id}" class="mem-rule-toggle shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold ${rule.enabled ? 'bg-qb-limeDim text-qb-lime border border-qb-lime/40' : 'bg-zinc-800 text-zinc-400 border border-qb-border'}">
+                ${rule.enabled ? 'ON' : 'OFF'}
+              </button>
+            </div>`).join('') : '<div class="text-xs text-qb-muted">No memory rules yet.</div>';
+
+          rulesEl.querySelectorAll('.mem-rule-toggle').forEach(btn => {
+            btn.addEventListener('click', async () => {
+              const rid = btn.dataset.ruleId;
+              const tr = await fetch(`/api/memory/rules/${encodeURIComponent(rid)}/toggle`, { method: 'POST' });
+              if (tr.ok) {
+                await renderMemoryView();
+                toast('Memory rule updated', 'lime');
+              }
+            });
+          });
+
+          const lessons = Array.isArray(d.recent_lessons) ? d.recent_lessons : [];
+          lessonsEl.innerHTML = lessons.length ? lessons.slice(0, 10).map(ls => `
+            <div class="p-3 rounded-xl bg-qb-card border border-qb-border text-xs space-y-1">
+              <div class="flex items-center justify-between">
+                <span class="font-mono font-bold text-white">${ls.symbol || ''} · ${ls.action || ''}</span>
+                <span class="text-[10px] font-mono text-qb-muted">${ls.cause || ''}</span>
+              </div>
+              <div class="text-[11px] text-zinc-300">${ls.lesson || ls.notes || ''}</div>
+            </div>`).join('') : '<div class="text-xs text-qb-muted">No recorded lessons yet.</div>';
+        } catch (e) {}
+      }
+      const rmb = document.getElementById('refreshMemoryBtn');
+      if (rmb) rmb.addEventListener('click', renderMemoryView);
 
       function switchDock(dock) {
         state.dock = dock;
@@ -2820,6 +2908,8 @@
         const doReset = async (allPairs) => {
           state.live = false;
           state.autoScanActive = false;
+          const scLbl = document.getElementById('scanChartLabel');
+          if (scLbl) scLbl.textContent = 'Scan chart';
           const simBtn = document.getElementById('toggleSimBtn');
           if (simBtn) {
             simBtn.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span> Paused';
