@@ -188,6 +188,20 @@ def register_quantbots_routes(
     alert_feed: list[dict[str, str]] = []
     app.state.qb_active_signals = active_signals
 
+    def _reset_qb_signals(sym_u: str | None = None) -> None:
+        if sym_u:
+            target = sym_u.strip().upper()
+            for ak in [k for k in active_signals if k[0].replace("/", "").upper() == target or k[0].upper() == target]:
+                active_signals.pop(ak, None)
+            for lk in [k for k in last_scan_state if k[0].replace("/", "").upper() == target or k[0].upper() == target]:
+                last_scan_state.pop(lk, None)
+        else:
+            active_signals.clear()
+            last_scan_state.clear()
+        _save_active_signals()
+
+    app.state.qb_reset_signals = _reset_qb_signals
+
     def _push_alert(title: str, detail: str, kind: str = "info") -> None:
         alert_feed.insert(0, {
             "time": datetime.now().strftime("%H:%M:%S"),

@@ -3474,7 +3474,14 @@
             const ps = document.getElementById('pairSelect');
             if (ps) ps.value = state.pair;
           }
-          if (p.tf) state.tf = p.tf;
+          if (p.tf) {
+            state.tf = p.tf;
+            document.querySelectorAll('.tf-btn').forEach(x => {
+              x.className = (x.dataset.tf === state.tf)
+                ? 'tf-btn px-3 py-1.5 rounded-xl text-xs font-bold font-mono border border-qb-lime text-qb-lime bg-qb-limeDim'
+                : 'tf-btn px-3 py-1.5 rounded-xl text-xs font-medium font-mono border border-qb-border bg-qb-card text-qb-muted hover:text-white';
+            });
+          }
           if (p.scansByPair && typeof p.scansByPair === 'object') state.scansByPair = p.scansByPair;
           if (Array.isArray(p.scanTrades)) state.scanTrades = p.scanTrades;
           if (Array.isArray(p.drawings)) state.drawings = p.drawings;
@@ -3495,6 +3502,7 @@
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
           fetchLiveCandles(state.pair, state.tf).then(() => {
+            if (state.autoScanActive) syncServerWatch();
             if (state.autoScanActive && !isScanning) finalizeChartScan(true);
             else if (state.topMode === 'chart') drawChart();
           });
@@ -3699,7 +3707,7 @@
               }
               isUnlocked = true;
               try { localStorage.setItem(PW_KEY, 'true'); } catch (e) {}
-              if (state.autoScanActive) syncServerWatch();
+              if (state.autoScanActive) { syncServerWatch(); finalizeChartScan(true); }
               if (pwError) pwError.classList.add('hidden');
               if (pwWrap) pwWrap.classList.add('hidden');
             }

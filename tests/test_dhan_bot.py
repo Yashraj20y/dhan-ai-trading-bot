@@ -3818,6 +3818,12 @@ def test_qb_signal_does_not_flip_or_sl_at_entry(tmp_path: Path) -> None:
         assert r2.json()["entry"] == 50000.0
         assert r2.json()["sl"] == 49500.0
 
+        # Step 3: Resetting signal must also persist cleared qb_active_signals.json to disk
+        rst = tc.post("/api/signals/reset?symbol=BTCUSDT")
+        assert rst.status_code == 200
+        saved = json.loads((data_dir / "qb_active_signals.json").read_text(encoding="utf-8"))
+        assert "BTC/USDT|1m" not in saved
+
 
 
 
