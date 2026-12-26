@@ -117,12 +117,48 @@ def register_quantbots_routes(
 
     if not hasattr(app.state, "qb_agents"):
         app.state.qb_agents = _load_agents()
+    signals_file = Path(getattr(cfg, "data_dir", "data")) / "qb_active_signals.json"
+
+    def _load_active_signals() -> dict[tuple[str, str], dict[str, Any]]:
+        try:
+            if signals_file.exists():
+                raw = json.loads(signals_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    out: dict[tuple[str, str], dict[str, Any]] = {}
+                    for k, v in raw.items():
+                        if "|" in k and isinstance(v, dict):
+                            p, t = k.split("|", 1)
+                            out[(p, t)] = v
+                    return out
+        except Exception:
+            pass
+        return {}
+
+    def _save_active_signals() -> None:
+        try:
+            signals_file.parent.mkdir(parents=True, exist_ok=True)
+            ser = {f"{k[0]}|{k[1]}": v for k, v in active_signals.items()}
+            signals_file.write_text(json.dumps(ser, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
     news_cache: dict[str, Any] = {"ts": 0.0, "items": []}
     unlock_failures: dict[str, tuple[int, float]] = {}
     pending_otp: dict[str, tuple[str, float]] = {}
     last_scan_state: dict[tuple[str, str], tuple[str, int]] = {}
-    active_signals: dict[tuple[str, str], dict[str, Any]] = {}
+    active_signals: dict[tuple[str, str], dict[str, Any]] = _load_active_signals()
+    alert_feed: list[dict[str, str]] = []
     app.state.qb_active_signals = active_signals
+
+    def _push_alert(title: str, detail: str, kind: str = "info") -> None:
+        alert_feed.insert(0, {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "title": title,
+            "detail": detail,
+            "kind": kind,
+        })
+        if len(alert_feed) > 25:
+            alert_feed.pop()
 
     @app.post("/api/dashboard/unlock")
     async def dashboard_unlock(request: Request) -> JSONResponse:
@@ -263,33 +299,86 @@ def register_quantbots_routes(
             h_entry = held["entry"]
             h_sl = held["sl"]
             h_tp1 = held["tp1"]
+            h_tp2 = held["tp2"]
+            h_tp3 = held["tp3"]
             sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
-            strong_reversal = (
-                side in ("LONG", "SHORT")
-                and side != h_side
-                and sig.confidence >= 76
-                and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
-            )
-            if sl_hit:
+            tp1_hit = (h_side == "LONG" and cur_px >= h_tp1) or (h_side == "SHORT" and cur_px <= h_tp1)
+            tp2_hit = (h_side == "LONG" and cur_px >= h_tp2) or (h_side == "SHORT" and cur_px <= h_tp2)
+            tp3_hit = (h_side == "LONG" and cur_px >= h_tp3) or (h_side == "SHORT" and cur_px <= h_tp3)
+
+            if tp3_hit and not held.get("tp3_done"):
+                held["tp3_done"] = True
+                _push_alert(f"TP3 HIT: {pair} ({tf_n})", f"Price {cur_px} — Full Target Reached!", "lime")
+                if notifier is not None and getattr(notifier, "is_configured", False):
+                    asyncio.create_task(notifier.send_message(
+                        f"🎯🎯🎯 <b>TARGET 3 HIT: {pair} ({tf_n})</b>\n"
+                        f"Price: <code>{cur_px}</code> | Full Target Reached!"
+                    ))
                 active_signals.pop(act_key, None)
+                _save_active_signals()
                 held = None
-            elif strong_reversal:
-                active_signals.pop(act_key, None)
-                held = None
-            else:
-                # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
-                side = h_side
-                sig = sig.model_copy(update={
-                    "action": "BUY" if h_side == "LONG" else "SELL",
-                    "confidence": held.get("confidence", max(sig.confidence, 75)),
-                    "entry_price": h_entry,
-                    "stop_loss": h_sl,
-                    "target_1": h_tp1,
-                    "target_2": held["tp2"],
-                    "target_3": held["tp3"],
-                    "reason": f"{held['reason']} [Locked Until Reversal/SL]",
-                })
-                bull = (h_side == "LONG")
+            elif tp2_hit and not held.get("tp2_done"):
+                held["tp2_done"] = True
+                held["tp1_done"] = True
+                held["sl"] = h_tp1
+                h_sl = h_tp1
+                _save_active_signals()
+                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
+                if notifier is not None and getattr(notifier, "is_configured", False):
+                    asyncio.create_task(notifier.send_message(
+                        f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
+                        f"Adjust the Trail — SL moved to TP1 (<code>{h_tp1}</code>)!"
+                    ))
+            elif tp1_hit and not held.get("tp1_done"):
+                held["tp1_done"] = True
+                held["sl"] = h_entry
+                h_sl = h_entry
+                _save_active_signals()
+                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Breakeven ({h_entry})", "lime")
+                if notifier is not None and getattr(notifier, "is_configured", False):
+                    asyncio.create_task(notifier.send_message(
+                        f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
+                        f"Adjust the Trail — SL moved to <b>Breakeven ({h_entry})</b>!"
+                    ))
+
+            if held is not None:
+                # Never flip BUY<->SELL on a pullback while SL has not been hit (unless extreme 88%+ reversal)
+                strong_reversal = (
+                    side in ("LONG", "SHORT")
+                    and side != h_side
+                    and sig.confidence >= 88
+                    and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
+                )
+                if sl_hit:
+                    be_tag = "TRAILING SL HIT (PROFIT/BE LOCKED)" if held.get("tp1_done") else "STOP-LOSS HIT"
+                    _push_alert(f"{be_tag}: {pair} ({tf_n})", f"Exit {cur_px} (SL {h_sl})", "lime" if held.get("tp1_done") else "red")
+                    if notifier is not None and getattr(notifier, "is_configured", False):
+                        asyncio.create_task(notifier.send_message(
+                            f"{'✅' if held.get('tp1_done') else '🛑'} <b>{be_tag}: {pair} ({tf_n})</b>\n"
+                            f"Exit: <code>{cur_px}</code> (SL <code>{h_sl}</code>)"
+                        ))
+                    active_signals.pop(act_key, None)
+                    _save_active_signals()
+                    held = None
+                elif strong_reversal:
+                    active_signals.pop(act_key, None)
+                    _save_active_signals()
+                    held = None
+                else:
+                    # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
+                    side = h_side
+                    trail_note = "TP2 Trail @ TP1" if held.get("tp2_done") else ("TP1 Hit -> SL @ Breakeven" if held.get("tp1_done") else "Locked Until Reversal/SL")
+                    sig = sig.model_copy(update={
+                        "action": "BUY" if h_side == "LONG" else "SELL",
+                        "confidence": held.get("confidence", max(sig.confidence, 75)),
+                        "entry_price": h_entry,
+                        "stop_loss": h_sl,
+                        "target_1": h_tp1,
+                        "target_2": h_tp2,
+                        "target_3": h_tp3,
+                        "reason": f"{held['reason']} [{trail_note}]",
+                    })
+                    bull = (h_side == "LONG")
 
         if side in ("LONG", "SHORT") and sig.confidence < 70:
             side = "WAIT"
@@ -334,6 +423,7 @@ def register_quantbots_routes(
                     "wait_streak": 0,
                     "last_bar_ts": eval_bars[-1].ts,
                 }
+                _save_active_signals()
             risk = max(abs(entry - sl), entry * 0.001)
             rr = f"{abs(tp1 - entry) / risk:.1f}R"
         held_now = active_signals.get(act_key) if side != "WAIT" else None
@@ -389,6 +479,7 @@ def register_quantbots_routes(
             "regime": sig.market_regime,
             "volume_ratio": round(float(sig.volume_ratio), 2),
             "ai_factors": list(sig.ai_factors)[:6],
+            "recent_alerts": alert_feed[:8],
             "custom_strategy": bool(custom_rule),
             "custom_strategy_rule": custom_rule,
             "structure": (

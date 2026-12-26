@@ -2191,6 +2191,7 @@
           rr: side === 'WAIT' ? '--' : (keepLocked ? prevScan.rr : (scanData ? String(scanData.rr) : '2.6R')),
           confidence: keepLocked && prevScan.confidence != null ? prevScan.confidence : (scanData && scanData.confidence != null ? Number(scanData.confidence) : 0),
           aiFactors: keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : (scanData && Array.isArray(scanData.ai_factors) ? scanData.ai_factors : []),
+          recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
           reason: keepLocked && prevScan.reason ? prevScan.reason : (scanData ? String(scanData.reason || '') : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
           structure: keepLocked && prevScan.structure ? prevScan.structure : (scanData ? String(scanData.structure) : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
@@ -2277,6 +2278,17 @@
               <div class="flex justify-between gap-2"><span class="text-qb-muted shrink-0">Strategy</span><span class="font-mono text-qb-lime text-right truncate">${sr.reason || (state.customStrategyRule ? 'Custom Strategy Active' : 'Quant AI')}</span></div>
               ${Array.isArray(sr.aiFactors) && sr.aiFactors.length ? `<div class="flex flex-wrap gap-1 pt-1">${sr.aiFactors.map(f => `<span class="px-2 py-0.5 rounded-md bg-qb-input border border-qb-border text-[10px] font-mono text-zinc-300">${f}</span>`).join('')}</div>` : ''}
             </div>
+            ${Array.isArray(sr.recentAlerts) && sr.recentAlerts.length ? `
+              <div class="pt-2 border-t border-qb-border space-y-1.5">
+                <div class="text-[10px] uppercase tracking-wider text-qb-muted font-bold">Live Trade &amp; TP/SL Alerts</div>
+                <div class="space-y-1 max-h-28 overflow-y-auto">
+                  ${sr.recentAlerts.slice(0, 5).map(a => `
+                    <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-qb-input border border-qb-border text-[11px] font-mono">
+                      <span class="${a.kind === 'lime' ? 'text-qb-lime' : (a.kind === 'red' ? 'text-qb-red' : 'text-amber-300')} font-bold truncate">${a.title}</span>
+                      <span class="text-zinc-400 truncate">${a.detail}</span>
+                    </div>`).join('')}
+                </div>
+              </div>` : ''}
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button id="applyScanToTicket" class="lime-btn-anim py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Load into Trade</button>
               <button id="rescanBtn" class="py-2 rounded-xl bg-qb-input border border-qb-border text-white font-medium text-xs hover:border-qb-lime">Re-scan</button>
