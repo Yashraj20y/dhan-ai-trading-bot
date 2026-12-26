@@ -3,6 +3,12 @@
 import re
 from typing import Any, Literal, Sequence
 
+from dhan_bot.market_intelligence import (
+    analyze_market_intelligence,
+    compute_bollinger_bands,
+    compute_sma,
+    compute_stochastic,
+)
 from dhan_bot.protections import compute_pro_metrics
 from dhan_bot.scanner import (
     Candle,
@@ -33,7 +39,11 @@ def is_scan_command(text: str) -> bool:
     return any(p in low for p in _SCAN_TRIGGER_PHRASES)
 
 
-def build_deeepr_verdict(sig: ScanSignal, memory: TradeMemoryEngine | None = None) -> dict[str, Any]:
+def build_deeepr_verdict(
+    sig: ScanSignal,
+    memory: TradeMemoryEngine | None = None,
+    intel: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Generate structured Deeepr AI conviction thesis, volatility check, and Risk:Reward breakdown."""
     prec = price_precision(sig.symbol, sig.dhan_segment, sig.price)
     atr_pct = round((sig.atr / sig.price) * 100.0, 3) if sig.price > 0 else 0.0
@@ -86,6 +96,7 @@ def build_deeepr_verdict(sig: ScanSignal, memory: TradeMemoryEngine | None = Non
         "recent_sl_notes": [l.diagnosis_hi for l in sym_lessons if l.outcome != "WIN"][:2],
         "thesis_hi": thesis_hi,
         "thesis_en": thesis_en,
+        "intelligence": intel or {},
     }
 
 
@@ -148,6 +159,22 @@ def answer_copilot_query(
     verdict = build_deeepr_verdict(sig, memory)
 
     q_low = q.lower()
+    intel = build_deeepr_verdict(sig, memory).get("intelligence") or {}
+    if not intel and len(sig.chart_candles) >= 35:
+        chart_bars = [
+            Candle(
+                ts=int(c["t"]),
+                open=float(c["o"]),
+                high=float(c["h"]),
+                low=float(c["l"]),
+                close=float(c["c"]),
+                volume=0.0,
+            )
+            for c in sig.chart_candles[-120:]
+        ]
+        if chart_bars:
+            intel = analyze_market_intelligence(sig.symbol, sig.timeframe, chart_bars, base_reason=sig.reason, dhan_segment=sig.dhan_segment)
+
     if any(k in q_low for k in ("sl", "loss", "mistake", "memory", "गलती", "मेमोरी", "स्टॉप", "क्यों")):
         losses = [l for l in memory.state.lessons if l.outcome != "WIN"][:3]
         rules = [r for r in memory.state.rules if r.enabled]
@@ -157,6 +184,32 @@ def answer_copilot_query(
             reply = f"अभी तक कोई SL लॉस दर्ज नहीं हुआ है — {sig.symbol} पर सभी {memory.state.total_wins} ट्रेड साफ रिकॉर्ड में हैं।"
         bullets = [f"Guard: {r.title} (बचाव: {r.avoided_count} बार)" for r in rules[:4]] or [verdict["thesis_hi"]]
         return {"trigger_scan": False, "symbol": sig.symbol, "reply": reply, "verdict": verdict, "bullets": bullets}
+
+    if intel.get("available") and any(
+        k in q_low for k in ("wyckoff", "elliott", "order block", "fvg", "ote", "poc", "vah", "val", "volume profile", "order flow", "cvd", "session", "correlat", "fake", "pattern", "pdh", "pdl", "liquidity", "oi", "funding", "option", "gex")
+    ):
+        ms = intel["market_structure"]
+        th = intel["theories"]
+        beh = intel["market_behaviour"]
+        vp = intel["volume_profile"]
+        of = intel["order_flow"]
+        lvl = intel["professional_levels"]
+        vp_txt = f"POC {vp['poc']} (VAL {vp['val']}–VAH {vp['vah']})" if vp.get("available") else vp.get("reason", "Unavailable")
+        cvd_i = of.get("cvd_and_delta") or {}
+        of_txt = f"CVD {cvd_i['cvd']} | BuyPress {cvd_i['buying_pressure_pct']}%" if cvd_i.get("available") else cvd_i.get("reason", "Unavailable")
+        reply = (
+            f"Pro Intelligence ({sig.symbol} {sig.timeframe}): Structure {ms['external_bias']} "
+            f"(BOS {ms['bos']}, MSS {ms['mss']}, Zone {ms['zones']['active_zone']}), "
+            f"Wyckoff {th['wyckoff_phase']}, Elliott {th['elliott_wave']}, "
+            f"Fakeout Risk {beh['fake_breakout_probability']}%, Session {intel['sessions']['active_session']}."
+        )
+        bullets = [
+            f"Liquidity & OTE: BSL {ms['liquidity']['bsl']} | SSL {ms['liquidity']['ssl']} | Bull OTE {ms['fibonacci']['in_bull_ote']} | Bear OTE {ms['fibonacci']['in_bear_ote']}",
+            f"Levels: PDH {lvl.get('pdh')} | PDL {lvl.get('pdl')} | Daily Open {lvl.get('daily_open')}",
+            f"Volume Profile: {vp_txt}",
+            f"Order Flow: {of_txt}",
+        ]
+        return {"trigger_scan": False, "symbol": sig.symbol, "reply": reply, "verdict": verdict, "bullets": bullets, "intelligence": intel}
 
     reply = (
         f"Deeepr AI विश्लेषण — {sig.symbol} ({sig.timeframe}): अभी सिग्नल {sig.action} "
@@ -338,14 +391,34 @@ def apply_custom_strategy_signal(
     base_sig: ScanSignal,
     candles: Sequence[Candle],
     htf_bias: str | None = None,
+    intel: dict[str, Any] | None = None,
 ) -> ScanSignal:
-    """Evaluate a user-defined plain-English strategy on live closed bars and override BUY/SELL/WAIT."""
+    """Evaluate a user-defined strategy + integrated Professional Market Intelligence on live closed bars."""
     if not rule_text.strip() or len(candles) < 35:
         return base_sig
 
+    if intel is None:
+        intel = analyze_market_intelligence(
+            base_sig.symbol,
+            base_sig.timeframe,
+            candles,
+            base_reason=base_sig.reason,
+            dhan_segment=base_sig.dhan_segment,
+        )
+
+    def _enrich(sig_obj: ScanSignal) -> ScanSignal:
+        if not intel or not intel.get("available"):
+            return sig_obj
+        extra = list((intel.get("confluence") or {}).get("summary_factors") or [])
+        merged = list(sig_obj.ai_factors or [])
+        for f in extra:
+            if f not in merged:
+                merged.append(f)
+        return sig_obj.model_copy(update={"ai_factors": merged[:12]})
+
     try:
         from .private_strategy import apply_private_strategy  # type: ignore[import-not-found]
-        return apply_private_strategy(rule_text, base_sig, candles, htf_bias)
+        return _enrich(apply_private_strategy(rule_text, base_sig, candles, htf_bias))
     except ImportError:
         pass
 
@@ -366,6 +439,12 @@ def apply_custom_strategy_signal(
     tp_mult = max(1.0, float(tp_m.group(1))) if tp_m else 2.5
     use_macd = "macd" in low
     use_vwap = "vwap" in low or "market" in low
+    use_sma = "sma" in low
+    use_bb = "bollinger" in low or "bb" in low
+    use_stoch = "stoch" in low
+    req_wyckoff = "wyckoff" in low
+    req_smc = any(k in low for k in ("order block", "fvg", "ote", "liquidity", "smart money", "smc"))
+    req_flow = any(k in low for k in ("order flow", "cvd"))
     allow_buy = "only sell" not in low and "sell only" not in low
     allow_sell = "only buy" not in low and "buy only" not in low
 
@@ -523,15 +602,26 @@ def apply_custom_strategy_signal(
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and is_fakeout_rev:
         if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
-            return base_sig
+            return _enrich(base_sig)
 
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):
         if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
-            return base_sig
+            return _enrich(base_sig)
         if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
-            return base_sig
+            return _enrich(base_sig)
+
+    intel_avail = bool(intel and intel.get("available"))
+    ms_i = (intel or {}).get("market_structure") or {}
+    th_i = (intel or {}).get("theories") or {}
+    pt_i = (intel or {}).get("patterns_and_traps") or {}
+    beh_i = (intel or {}).get("market_behaviour") or {}
+    of_i = (intel or {}).get("order_flow") or {}
+    vw_i = (intel or {}).get("vwap_analysis") or {}
+    sma_20 = compute_sma(closes, 20)[-1] if use_sma else price
+    bb_i = compute_bollinger_bands(closes, 20, 2.0) if use_bb else {}
+    stoch_i = compute_stochastic(candles, 14, 3) if use_stoch else {}
 
     def _dynamic_score(side_dir: int) -> int:
         score = 72
@@ -551,10 +641,85 @@ def apply_custom_strategy_signal(
             score += 3
         if (side_dir == 1 and (fast_bull_impulse or hammer_bull_reversal)) or (side_dir == -1 and (fast_bear_impulse or hammer_bear_reversal)):
             score += 5
-        return min(95, score)
+        if intel_avail:
+            traps_m = pt_i.get("traps_and_breakouts") or {}
+            divs_m = pt_i.get("divergences_and_false_signals") or {}
+            zones_m = ms_i.get("zones") or {}
+            fib_m = ms_i.get("fibonacci") or {}
+            if side_dir == 1:
+                if th_i.get("wyckoff_spring") or traps_m.get("bear_trap"):
+                    score += 6
+                if ms_i.get("mss") == "BULLISH_MSS" or ms_i.get("bos") == "BULLISH":
+                    score += 3
+                if fib_m.get("in_bull_ote") or (ms_i.get("order_blocks", {}).get("bullish") and zones_m.get("active_zone") == "DISCOUNT"):
+                    score += 3
+                if vw_i.get("available") and vw_i.get("reclaim"):
+                    score += 2
+                if traps_m.get("bull_trap") or beh_i.get("fake_breakout_probability", 0) >= 75:
+                    score -= 12
+                if divs_m.get("rsi_divergence") == "BEARISH_RSI_DIVERGENCE" and divs_m.get("bb_false_breakout"):
+                    score -= 10
+                cvd_m = of_i.get("cvd_and_delta") or {}
+                if cvd_m.get("available"):
+                    if cvd_m.get("buying_pressure_pct", 50.0) >= 58.0:
+                        score += 2
+                    elif cvd_m.get("delta_divergence") == "BEARISH_CVD_DIVERGENCE" and traps_m.get("whipsaw"):
+                        score -= 8
+            else:
+                if th_i.get("wyckoff_utad") or traps_m.get("bull_trap"):
+                    score += 6
+                if ms_i.get("mss") == "BEARISH_MSS" or ms_i.get("bos") == "BEARISH":
+                    score += 3
+                if fib_m.get("in_bear_ote") or (ms_i.get("order_blocks", {}).get("bearish") and zones_m.get("active_zone") == "PREMIUM"):
+                    score += 3
+                if vw_i.get("available") and vw_i.get("rejection"):
+                    score += 2
+                if traps_m.get("bear_trap") or beh_i.get("fake_breakout_probability", 0) >= 75:
+                    score -= 12
+                if divs_m.get("rsi_divergence") == "BULLISH_RSI_DIVERGENCE" and divs_m.get("bb_false_breakout"):
+                    score -= 10
+                cvd_m = of_i.get("cvd_and_delta") or {}
+                if cvd_m.get("available"):
+                    if cvd_m.get("selling_pressure_pct", 50.0) >= 58.0:
+                        score += 2
+                    elif cvd_m.get("delta_divergence") == "BULLISH_CVD_DIVERGENCE" and traps_m.get("whipsaw"):
+                        score -= 8
+        return max(40, min(97, score))
+
+    # Optional explicit indicator/concept gates ONLY when explicitly demanded in custom rule text
+    extra_bull_ok = (
+        (not use_sma or price >= sma_20)
+        and (not use_bb or (bb_i and price >= bb_i["middle"] and not (price > bb_i["upper"] and last_c.close < last_c.open)))
+        and (not use_stoch or (stoch_i and stoch_i["k"] >= stoch_i["d"] and stoch_i["k"] < 85.0))
+        and (not req_wyckoff or not intel_avail or th_i.get("wyckoff_phase") in ("ACCUMULATION", "ACCUMULATION_SPRING", "MARKUP", "REACCUMULATION_OR_RANGE"))
+        and (not req_smc or not intel_avail or ms_i.get("bos") == "BULLISH" or ms_i.get("mss") == "BULLISH_MSS" or bool(ms_i.get("order_blocks", {}).get("bullish")) or ms_i.get("fibonacci", {}).get("in_bull_ote"))
+        and (not req_flow or not intel_avail or not of_i.get("cvd_and_delta", {}).get("available") or of_i["cvd_and_delta"].get("buying_pressure_pct", 50.0) >= 48.0)
+    )
+    extra_bear_ok = (
+        (not use_sma or price <= sma_20)
+        and (not use_bb or (bb_i and price <= bb_i["middle"] and not (price < bb_i["lower"] and last_c.close > last_c.open)))
+        and (not use_stoch or (stoch_i and stoch_i["k"] <= stoch_i["d"] and stoch_i["k"] > 15.0))
+        and (not req_wyckoff or not intel_avail or th_i.get("wyckoff_phase") in ("DISTRIBUTION", "DISTRIBUTION_UTAD", "MARKDOWN", "REACCUMULATION_OR_RANGE"))
+        and (not req_smc or not intel_avail or ms_i.get("bos") == "BEARISH" or ms_i.get("mss") == "BEARISH_MSS" or bool(ms_i.get("order_blocks", {}).get("bearish")) or ms_i.get("fibonacci", {}).get("in_bear_ote"))
+        and (not req_flow or not intel_avail or not of_i.get("cvd_and_delta", {}).get("available") or of_i["cvd_and_delta"].get("selling_pressure_pct", 50.0) >= 48.0)
+    )
+    wyckoff_bull_rev = (
+        intel_avail
+        and allow_buy
+        and htf_allow_buy
+        and bool(th_i.get("wyckoff_spring"))
+        and (yash_eff_dir == 1 or (not major_downtrend_bounce and base_sig.volume_ratio >= 1.15))
+    )
+    wyckoff_bear_rev = (
+        intel_avail
+        and allow_sell
+        and htf_allow_sell
+        and bool(th_i.get("wyckoff_utad"))
+        and (yash_eff_dir == -1 or (not major_uptrend_pullback and base_sig.volume_ratio >= 1.15))
+    )
 
     micro_buf = 10 ** -prec
-    if bull_ok and yash_eff_dir != -1:
+    if (bull_ok or wyckoff_bull_rev) and extra_bull_ok and yash_eff_dir != -1:
         ai_score = _dynamic_score(1)
         if ai_score >= 74:
             entry = round(price - micro_buf, prec)
@@ -567,7 +732,8 @@ def apply_custom_strategy_signal(
             if res_px > entry + eff_risk * 0.8 and (res_px - atr * 0.10) < tp3_px:
                 tp3_px = round(max(tp2_px + eff_risk * 0.25, res_px - atr * 0.10), prec)
             markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.low, prec), "text": "YASH BUY", "side": "BUY"}]
-            return base_sig.model_copy(
+            pro_tag = f" | {(intel or {}).get('confluence', {}).get('boosts', ['Pro Confluence'])[0]}" if (intel_avail and (intel or {}).get("confluence", {}).get("boosts")) else ""
+            return _enrich(base_sig.model_copy(
                 update={
                     "action": "BUY",
                     "confidence": ai_score,
@@ -577,10 +743,10 @@ def apply_custom_strategy_signal(
                     "target_2": tp2_px,
                     "target_3": tp3_px,
                     "chart_markers": markers[-8:],
-                    "reason": f"YASH Custom Strategy BUY ({rule_text.strip()[:55]})",
+                    "reason": f"YASH Custom Strategy BUY ({rule_text.strip()[:48]}{pro_tag})",
                 }
-            )
-    if bear_ok and yash_eff_dir != 1:
+            ))
+    if (bear_ok or wyckoff_bear_rev) and extra_bear_ok and yash_eff_dir != 1:
         ai_score = _dynamic_score(-1)
         if ai_score >= 74:
             entry = round(price + micro_buf, prec)
@@ -593,7 +759,8 @@ def apply_custom_strategy_signal(
             if sup_px < entry - eff_risk * 0.8 and (sup_px + atr * 0.10) > tp3_px:
                 tp3_px = round(min(tp2_px - eff_risk * 0.25, sup_px + atr * 0.10), prec)
             markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.high, prec), "text": "YASH SELL", "side": "SELL"}]
-            return base_sig.model_copy(
+            pro_tag = f" | {(intel or {}).get('confluence', {}).get('boosts', ['Pro Confluence'])[0]}" if (intel_avail and (intel or {}).get("confluence", {}).get("boosts")) else ""
+            return _enrich(base_sig.model_copy(
                 update={
                     "action": "SELL",
                     "confidence": ai_score,
@@ -603,15 +770,15 @@ def apply_custom_strategy_signal(
                     "target_2": tp2_px,
                     "target_3": tp3_px,
                     "chart_markers": markers[-8:],
-                    "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:55]})",
+                    "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:48]}{pro_tag})",
                 }
-            )
+            ))
     if not is_sideways_chop:
         if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
-            return base_sig
+            return _enrich(base_sig)
         if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
-            return base_sig
-    return base_sig.model_copy(
+            return _enrich(base_sig)
+    return _enrich(base_sig.model_copy(
         update={
             "action": "WAIT",
             "confidence": 45,
@@ -622,4 +789,4 @@ def apply_custom_strategy_signal(
             "target_3": None,
             "reason": f"YASH Custom Strategy WAIT (ADX {adx:.1f}, RSI {rsi:.1f})",
         }
-    )
+    ))

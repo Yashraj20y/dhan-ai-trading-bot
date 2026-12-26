@@ -3916,6 +3916,121 @@ def test_fake_breakout_and_direct_reversal_take_sell_trade(tmp_path: Path, monke
         assert any("TAKE SELL SIDE TRADE: BTC/USDT" in m for m in sent_msgs)
 
 
+def test_professional_market_intelligence_and_honest_availability() -> None:
+    """Verify full Market Intelligence engine outputs and strict non-fabrication on missing feeds."""
+    from dhan_bot.market_intelligence import analyze_market_intelligence
+
+    # Case 1: Zero-volume FX candles with NO microstructure -> must mark volume/depth/CVD/OI/options unavailable
+    zero_vol_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 300,
+            open=1.0800 + (i % 6) * 0.0004,
+            high=1.0810 + (i % 6) * 0.0004,
+            low=1.0792 + (i % 6) * 0.0004,
+            close=1.0804 + (i % 6) * 0.0004,
+            volume=0.0,
+        )
+        for i in range(70)
+    ]
+    fx_intel = analyze_market_intelligence("EURUSD", "5m", zero_vol_bars, dhan_segment="FX", micro=None)
+    assert fx_intel["available"] is True
+    assert fx_intel["volume_profile"]["available"] is False
+    assert fx_intel["vwap_analysis"]["available"] is False
+    assert fx_intel["order_flow"]["cvd_and_delta"]["available"] is False
+    assert fx_intel["order_flow"]["footprint"]["available"] is False
+    assert fx_intel["derivatives"]["rvol"]["available"] is False
+    assert fx_intel["derivatives"]["options_pcr_gex_oi"]["available"] is False
+    assert fx_intel["derivatives"]["liquidation_heatmap"]["available"] is False
+
+    # Case 2: Crypto OHLCV + real Binance taker/depth/aggTrades/derivatives/peer -> full real intelligence + honest options N/A
+    crypto_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=49000.0 + i * 6.0,
+            high=49018.0 + i * 6.0,
+            low=48990.0 + i * 6.0,
+            close=49010.0 + i * 6.0,
+            volume=25.0 + (i % 5) * 4.0,
+        )
+        for i in range(75)
+    ]
+    taker_map = {
+        b.ts: {"total_vol": b.volume, "taker_buy_vol": b.volume * 0.64, "trade_count": 180}
+        for b in crypto_bars[-30:]
+    }
+    daily_bars = [
+        Candle(ts=1_700_000_000 - (35 - i) * 86400, open=48000.0 + i * 30.0, high=48500.0 + i * 30.0, low=47800.0 + i * 30.0, close=48300.0 + i * 30.0, volume=1000.0)
+        for i in range(35)
+    ]
+    peer_bars = [
+        Candle(ts=b.ts, open=b.open * 0.06, high=b.high * 0.06, low=b.low * 0.06, close=b.close * 0.06, volume=500.0)
+        for b in crypto_bars
+    ]
+    micro = {
+        "bbo": {"available": True, "bid": 49450.0, "ask": 49450.5, "spread": 0.5, "spread_pct": 0.001, "source": "binance_depth"},
+        "depth": {"available": True, "bid_depth_qty": 18.5, "ask_depth_qty": 9.2, "imbalance": 0.3357, "source": "binance_depth_20"},
+        "taker_bars": taker_map,
+        "agg_trades": {
+            "available": True,
+            "trades": [
+                {"price": 49450.0 + (i % 4), "qty": 0.5, "ts": crypto_bars[-1].ts - (20 - i), "is_sell_aggressor": (i % 4 == 0)}
+                for i in range(20)
+            ],
+            "source": "binance_aggTrades",
+        },
+        "derivatives": {"available": True, "funding_rate_pct": 0.01, "futures_basis_pct": 0.02, "open_interest": 85000.0, "oi_change_pct": 1.4, "long_pct": 56.0, "short_pct": 44.0},
+        "daily_bars": daily_bars,
+        "peer_symbol": "ETH-USD",
+        "peer_candles": peer_bars,
+    }
+    cr_intel = analyze_market_intelligence("BTC-USD", "1m", crypto_bars, dhan_segment="CRYPTO", micro=micro)
+    assert cr_intel["volume_profile"]["available"] is True and cr_intel["volume_profile"]["poc"] > 0
+    assert cr_intel["vwap_analysis"]["available"] is True
+    assert cr_intel["order_flow"]["cvd_and_delta"]["available"] is True and cr_intel["order_flow"]["cvd_and_delta"]["cvd"] > 0
+    assert cr_intel["order_flow"]["footprint"]["available"] is True
+    assert cr_intel["correlations"]["available"] is True and cr_intel["correlations"]["correlation"] > 0.5
+    assert isinstance(cr_intel["professional_levels"]["pdh"], float)
+    assert isinstance(cr_intel["professional_levels"]["pwh"], float)
+    assert isinstance(cr_intel["professional_levels"]["pmh"], float)
+    assert cr_intel["derivatives"]["options_pcr_gex_oi"]["available"] is False
+    assert cr_intel["derivatives"]["liquidation_heatmap"]["available"] is False
+
+
+def test_qb_intelligence_endpoint_and_custom_strategy_pro_confluence(tmp_path: Path) -> None:
+    """Verify /api/qb/intelligence, Copilot intel answers, and YASH Custom Strategy pro integration."""
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+
+    bars = _candles([50000.0 + i * 12.0 for i in range(85)])
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        dep = tc.post("/api/builder/deploy", json={"name": "YASH Pro", "pair": "BTC/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14, wyckoff ob fvg"})
+        assert dep.status_code == 200
+
+        sc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert sc.status_code == 200
+        scan_body = sc.json()
+        assert "market_intel" in scan_body and scan_body["market_intel"]["available"] is True
+        assert any("Wyckoff" in f for f in scan_body["ai_factors"])
+
+        intel_res = tc.get("/api/qb/intelligence?pair=BTC/USDT&tf=1m")
+        assert intel_res.status_code == 200 and intel_res.json()["theories"]["wyckoff_phase"]
+
+        chat = tc.post("/api/ai-chat", json={"question": "Show wyckoff elliott fvg poc order flow cvd and options gex", "pair": "BTC/USDT", "tf": "1m"})
+        assert chat.status_code == 200
+        assert "Wyckoff" in chat.json()["reply"]
+
+    base = analyze_symbol("BTC-USD", "Bitcoin", "1m", bars, source="nse_public", dhan_segment="CRYPTO")
+    pro_sig = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", base, bars)
+    assert any("Structure:" in f or "Theories:" in f for f in pro_sig.ai_factors)
+
+
 
 
 

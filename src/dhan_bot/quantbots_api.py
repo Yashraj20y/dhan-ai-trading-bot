@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 
 from .deeepr_ai import apply_custom_strategy_signal
 from .dhan_client import Candle, PublicNSEFeed, _TIMEFRAME_SECONDS
+from .market_intelligence import analyze_market_intelligence
 from .scanner import (
     ScanSignal,
     analyze_symbol,
@@ -343,19 +344,34 @@ def register_quantbots_routes(
             "ohlcv": ohlcv,
         }
 
+    async def _safe_micro(ysym: str, tf_n: str) -> dict[str, Any]:
+        if hasattr(feed, "fetch_market_microstructure"):
+            try:
+                return await asyncio.wait_for(feed.fetch_market_microstructure(ysym, timeframe=tf_n), timeout=3.5)
+            except Exception:
+                pass
+        return {}
+
     async def _scan_one_pair(pair: str, tf: str = "1m") -> dict[str, Any]:
         meta, bars = await fetch_qb_candles(feed, pair, tf)
         if len(bars) < 35:
             raise HTTPException(status_code=503, detail=f"Insufficient bars for {pair}")
-        sym, name, _, seg = meta
+        sym, name, ysym, seg = meta
         tf_n = _tf_norm(tf)
         eval_bars = bars[:-1] if len(bars) >= 36 else bars
         sig: ScanSignal = analyze_symbol(sym, name, tf_n, eval_bars, source="nse_public", dhan_segment=seg)
+        micro = await _safe_micro(ysym, tf_n)
+        intel = analyze_market_intelligence(sym, tf_n, eval_bars, base_reason=sig.reason, dhan_segment=seg, micro=micro)
         custom_rule = str(getattr(app.state, "custom_strategy_rule", "") or "").strip()
         yash_agent = next((a for a in getattr(app.state, "qb_agents", []) if str(a.get("id")) == "yash-custom"), None)
         yash_active = True if yash_agent is None else bool(yash_agent.get("active", True))
         if custom_rule and yash_active:
-            sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None)
+            sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None, intel=intel)
+        elif intel.get("available"):
+            merged = list(sig.ai_factors or []) + [
+                f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
+            ]
+            sig = sig.model_copy(update={"ai_factors": merged[:12]})
         if memory is not None:
             sig, _ = memory.apply_rules(sig, htf_bias=None)
         closes = [c.close for c in eval_bars]
@@ -628,15 +644,20 @@ def register_quantbots_routes(
             "confidence": sig.confidence,
             "regime": sig.market_regime,
             "volume_ratio": round(float(sig.volume_ratio), 2),
-            "ai_factors": list(sig.ai_factors)[:6],
+            "ai_factors": list(sig.ai_factors)[:10],
             "markers": list(sig.chart_markers or [])[-8:],
             "recent_alerts": alert_feed[:8],
             "custom_strategy": bool(custom_rule),
             "custom_strategy_rule": custom_rule,
+            "market_intel": intel,
             "structure": (
-                f"Bullish CHoCH (Reversal)" if (bull and "Downtrend" in sig.market_regime)
-                else (f"Bearish CHoCH (Reversal)" if ((not bull) and "Uptrend" in sig.market_regime)
-                else f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})")
+                f"{intel['market_structure']['external_bias']} · BOS:{intel['market_structure']['bos']} · {intel['market_structure']['zones']['active_zone']}"
+                if intel.get("available")
+                else (
+                    "Bullish CHoCH (Reversal)" if (bull and "Downtrend" in sig.market_regime)
+                    else ("Bearish CHoCH (Reversal)" if ((not bull) and "Uptrend" in sig.market_regime)
+                    else f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})")
+                )
             ),
             "reason": (
                 f"Market Closed ({pair}) — waiting for session open"
@@ -644,6 +665,18 @@ def register_quantbots_routes(
                 else sig.reason
             ),
         }
+
+    @app.get("/api/qb/intelligence", dependencies=[Depends(require_pin)])
+    async def qb_intelligence(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
+        meta, bars = await fetch_qb_candles(feed, pair, tf)
+        if len(bars) < 35:
+            raise HTTPException(status_code=503, detail=f"Insufficient bars for {pair}")
+        sym, name, ysym, seg = meta
+        tf_n = _tf_norm(tf)
+        eval_bars = bars[:-1] if len(bars) >= 36 else bars
+        sig = analyze_symbol(sym, name, tf_n, eval_bars, source="nse_public", dhan_segment=seg)
+        micro = await _safe_micro(ysym, tf_n)
+        return analyze_market_intelligence(sym, tf_n, eval_bars, base_reason=sig.reason, dhan_segment=seg, micro=micro)
 
     @app.get("/api/qb/scan", dependencies=[Depends(require_pin)])
     async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
@@ -945,10 +978,38 @@ def register_quantbots_routes(
         px = closes[-1]
         bull = ema12 >= ema26
         q_low = question.lower()
+        micro = await _safe_micro(meta[2], tf) if len(bars) >= 35 else {}
+        intel = analyze_market_intelligence(meta[0], tf, bars, dhan_segment=meta[3], micro=micro) if len(bars) >= 35 else {"available": False}
+
+        if intel.get("available") and any(
+            k in q_low for k in ("wyckoff", "elliott", "order block", "fvg", "ote", "poc", "vah", "val", "volume profile", "order flow", "cvd", "depth", "spread", "session", "correlat", "fake", "pattern", "pdh", "pdl", "liquidity", "oi", "funding", "option", "gex", "amd")
+        ):
+            ms = intel["market_structure"]
+            th = intel["theories"]
+            beh = intel["market_behaviour"]
+            vp = intel["volume_profile"]
+            of = intel["order_flow"]
+            deriv = intel["derivatives"]
+            lvl = intel["professional_levels"]
+            vp_s = f"POC {vp['poc']} (VAL {vp['val']}–VAH {vp['vah']})" if vp.get("available") else vp.get("reason", "Unavailable")
+            cvd_i = of.get("cvd_and_delta") or {}
+            flow_s = f"CVD {cvd_i['cvd']} (Buy {cvd_i['buying_pressure_pct']}%)" if cvd_i.get("available") else cvd_i.get("reason", "Unavailable")
+            opt_s = deriv.get("options_pcr_gex_oi", {}).get("reason", "Unavailable")
+            reply = (
+                f"<strong>{pair} ({tf}) Pro Intelligence:</strong> Structure <strong>{ms['external_bias']}</strong> "
+                f"(BOS {ms['bos']} | MSS {ms['mss']} | {ms['zones']['active_zone']}), "
+                f"Wyckoff <strong>{th['wyckoff_phase']}</strong>, Elliott <strong>{th['elliott_wave']}</strong>, "
+                f"Fakeout Risk <strong>{beh['fake_breakout_probability']}%</strong>, Session <strong>{intel['sessions']['active_session']}</strong>. "
+                f"<br>Liquidity BSL <code>{ms['liquidity']['bsl']}</code> / SSL <code>{ms['liquidity']['ssl']}</code> | "
+                f"PDH <code>{lvl.get('pdh')}</code> / PDL <code>{lvl.get('pdl')}</code>. "
+                f"<br>Volume Profile: {vp_s} | Order Flow: {flow_s} | Options/PCR/GEX: {opt_s}."
+            )
+            return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "market_intel": intel, "timestamp": datetime.now(timezone.utc).isoformat()}
+
         if "support" in q_low or "resistance" in q_low:
             reply = f"On {pair} ({tf}), immediate resistance sits near <strong>{hi:.2f}</strong> and swing support holds around <strong>{lo:.2f}</strong>."
         elif "setup" in q_low or "risk" in q_low:
             reply = f"With a <strong>{'LONG' if bull else 'SHORT'}</strong> bias (ADX {adx:.1f}, RSI {rsi:.1f}), tap <strong>Scan chart</strong> to plot exact Entry, SL, and TP levels."
         else:
             reply = f"{pair} ({tf}) is at <strong>{px:.2f}</strong> with <strong>{'bullish' if bull else 'bearish'}</strong> EMA 12/26 alignment, RSI(14) at <strong>{rsi:.1f}</strong>, and ADX at <strong>{adx:.1f}</strong>."
-        return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "timestamp": datetime.now(timezone.utc).isoformat()}
+        return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "market_intel": intel, "timestamp": datetime.now(timezone.utc).isoformat()}

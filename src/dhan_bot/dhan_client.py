@@ -244,6 +244,10 @@ class PublicNSEFeed:
         self._live_cache: dict[tuple[str, str], tuple[float, Candle]] = {}
         self._last_good_candles: dict[tuple[str, str], list[Candle]] = {}
         self._spot_cache: dict[str, tuple[float, float]] = {}
+        self._bbo_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._taker_cache: dict[tuple[str, str], dict[int, dict[str, float | int]]] = {}
+        self._micro_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._daily_cache: dict[str, tuple[float, list[Candle]]] = {}
         self._spot_bars: dict[tuple[str, str], Candle] = {}
 
     async def _fetch_swissquote_mid(self, yahoo_symbol: str) -> float | None:
@@ -274,7 +278,21 @@ class PublicNSEFeed:
             ask = float(chosen.get("ask") or 0.0)
             if bid > 0 and ask > 0:
                 mid = round((bid + ask) / 2.0, prec)
+                spread = round(ask - bid, prec + 1)
+                spread_pct = round((spread / mid) * 100.0, 5) if mid > 0 else 0.0
                 self._spot_cache[yahoo_symbol] = (time.time(), mid)
+                self._bbo_cache[yahoo_symbol] = (
+                    time.time(),
+                    {
+                        "available": True,
+                        "bid": bid,
+                        "ask": ask,
+                        "mid": mid,
+                        "spread": spread,
+                        "spread_pct": spread_pct,
+                        "source": "swissquote_bbo",
+                    },
+                )
                 return mid
         except Exception:
             pass
@@ -562,7 +580,7 @@ class PublicNSEFeed:
         rows = resp.json()
         if not isinstance(rows, list) or not rows:
             raise DhanAPIError(f"Empty Binance klines for {pair}")
-        return [
+        candles = [
             Candle(
                 ts=int(int(r[0]) / 1000),
                 open=float(r[1]),
@@ -573,6 +591,17 @@ class PublicNSEFeed:
             )
             for r in rows
         ]
+        # Store real Binance taker-buy base volume & trade counts (r[9], r[8]) without extra API calls
+        self._taker_cache[(yahoo_symbol, timeframe)] = {
+            int(int(r[0]) / 1000): {
+                "total_vol": float(r[5]),
+                "quote_vol": float(r[7]) if len(r) > 7 else 0.0,
+                "trade_count": int(r[8]) if len(r) > 8 else 0,
+                "taker_buy_vol": float(r[9]) if len(r) > 9 else 0.0,
+            }
+            for r in rows
+        }
+        return candles
 
     async def _fetch_kraken_ohlc(self, pair: str, timeframe: str) -> list[Candle]:
         """Fetch real 5-decimal intraday OHLC candles for major FX pairs (no flat Yahoo staircase bars)."""
@@ -1138,3 +1167,206 @@ class PublicNSEFeed:
         except Exception:
             pass
         return self._spot_bars.get(ckey)
+
+    async def fetch_daily_history(self, yahoo_symbol: str) -> list[Candle]:
+        """Fetch real daily bars (1d, ~45 days cached 300s) for authentic PDH/PWH/PMH/Open levels."""
+        now = time.time()
+        cached = self._daily_cache.get(yahoo_symbol)
+        if cached and (now - cached[0]) < 300.0:
+            return cached[1]
+        bars: list[Candle] = []
+        bpair = self._binance_pair(yahoo_symbol)
+        if bpair:
+            try:
+                url = f"https://data-api.binance.vision/api/v3/klines?symbol={bpair}&interval=1d&limit=45"
+                resp = await self._http.get(url, timeout=4.0)
+                if resp.status_code == 200 and isinstance(resp.json(), list):
+                    bars = [
+                        Candle(
+                            ts=int(int(r[0]) / 1000),
+                            open=float(r[1]),
+                            high=float(r[2]),
+                            low=float(r[3]),
+                            close=float(r[4]),
+                            volume=float(r[5]),
+                        )
+                        for r in resp.json()
+                    ]
+            except Exception:
+                bars = []
+        if not bars:
+            try:
+                bars = await self._fetch_yahoo_chart(yahoo_symbol, "1d", rng_override="3mo")
+            except Exception:
+                bars = []
+        if bars:
+            entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
+            if entry:
+                bbo = self._bbo_cache.get(yahoo_symbol)
+                if bbo and bbo[1].get("mid"):
+                    bars = self._apply_basis(bars, float(bbo[1]["mid"]), prec=entry[1])
+            self._daily_cache[yahoo_symbol] = (now, bars)
+        return bars
+
+    async def fetch_market_microstructure(self, yahoo_symbol: str, timeframe: str = "1m") -> dict[str, Any]:
+        """Fetch real available microstructure, L2 depth, taker flow, derivatives, daily bars, and benchmark bars."""
+        now = time.time()
+        ckey = (yahoo_symbol, timeframe)
+        cached = self._micro_cache.get(ckey)
+        if cached and (now - cached[0]) < 12.0:
+            return cached[1]
+
+        out: dict[str, Any] = {
+            "bbo": {"available": False, "reason": "No live BBO quote feed for this instrument"},
+            "depth": {"available": False, "reason": "Order book depth not supplied by connected feed"},
+            "taker_bars": self._taker_cache.get(ckey) or {},
+            "agg_trades": {"available": False, "reason": "Tick/AggTrade stream only available on spot exchange feed"},
+            "derivatives": {"available": False, "reason": "Futures OI/Funding only available for supported derivatives pairs"},
+            "options": {"available": False, "reason": "Options chain / PCR / GEX feed not connected"},
+            "liquidation": {"available": False, "reason": "Authenticated exchange liquidation stream not connected"},
+            "daily_bars": [],
+            "peer_symbol": "",
+            "peer_candles": [],
+        }
+
+        bbo_cached = self._bbo_cache.get(yahoo_symbol)
+        if bbo_cached and (now - bbo_cached[0]) < 60.0:
+            out["bbo"] = dict(bbo_cached[1])
+
+        bpair = self._binance_pair(yahoo_symbol)
+        peer_sym = (
+            "ETH-USD" if yahoo_symbol == "BTC-USD"
+            else ("BTC-USD" if bpair else ("EURUSD=X" if yahoo_symbol == "GC=F" else ("GC=F" if yahoo_symbol in _SWISSQUOTE_PAIR_MAP else "^NSEI")))
+        )
+        out["peer_symbol"] = peer_sym
+
+        async def _safe_daily() -> list[Candle]:
+            return await self.fetch_daily_history(yahoo_symbol)
+
+        async def _safe_peer() -> list[Candle]:
+            pc = self._cache.get((peer_sym, timeframe))
+            if pc and (now - pc[0]) < 120.0:
+                return pc[1]
+            if peer_sym != yahoo_symbol:
+                try:
+                    return await self.fetch_candles(peer_sym, timeframe=timeframe)
+                except Exception:
+                    return []
+            return []
+
+        async def _safe_binance_micro() -> None:
+            if not bpair:
+                return
+            try:
+                d_req = self._http.get(f"https://data-api.binance.vision/api/v3/depth?symbol={bpair}&limit=20", timeout=3.5)
+                t_req = self._http.get(f"https://data-api.binance.vision/api/v3/aggTrades?symbol={bpair}&limit=160", timeout=3.5)
+                p_req = self._http.get(f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={bpair}", timeout=3.5)
+                oi_req = self._http.get(f"https://fapi.binance.com/futures/data/openInterestHist?symbol={bpair}&period=5m&limit=12", timeout=3.5)
+                ls_req = self._http.get(f"https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol={bpair}&period=5m&limit=1", timeout=3.5)
+                k_req = None if out["taker_bars"] else self._http.get(f"https://data-api.binance.vision/api/v3/klines?symbol={bpair}&interval={timeframe}&limit=120", timeout=3.5)
+                tasks = [d_req, t_req, p_req, oi_req, ls_req] + ([k_req] if k_req is not None else [])
+                resps = await asyncio.gather(*tasks, return_exceptions=True)
+
+                d_res = resps[0]
+                if not isinstance(d_res, Exception) and d_res.status_code == 200:
+                    dj = d_res.json()
+                    bids = [(float(px), float(qty)) for px, qty in (dj.get("bids") or [])[:20] if float(qty) > 0]
+                    asks = [(float(px), float(qty)) for px, qty in (dj.get("asks") or [])[:20] if float(qty) > 0]
+                    if bids and asks:
+                        best_bid, best_ask = bids[0][0], asks[0][0]
+                        mid = (best_bid + best_ask) / 2.0
+                        spread = round(best_ask - best_bid, 6)
+                        bid_vol = sum(q for _, q in bids)
+                        ask_vol = sum(q for _, q in asks)
+                        tot_q = bid_vol + ask_vol
+                        imb = round((bid_vol - ask_vol) / tot_q, 4) if tot_q > 0 else 0.0
+                        top_bid_wall = max(bids, key=lambda x: x[1])
+                        top_ask_wall = max(asks, key=lambda x: x[1])
+                        out["bbo"] = {
+                            "available": True,
+                            "bid": best_bid,
+                            "ask": best_ask,
+                            "mid": mid,
+                            "spread": spread,
+                            "spread_pct": round((spread / mid) * 100.0, 5) if mid > 0 else 0.0,
+                            "source": "binance_depth",
+                        }
+                        out["depth"] = {
+                            "available": True,
+                            "bid_depth_qty": round(bid_vol, 4),
+                            "ask_depth_qty": round(ask_vol, 4),
+                            "imbalance": imb,
+                            "top_bid_wall": {"price": top_bid_wall[0], "qty": round(top_bid_wall[1], 4)},
+                            "top_ask_wall": {"price": top_ask_wall[0], "qty": round(top_ask_wall[1], 4)},
+                            "source": "binance_depth_20",
+                        }
+
+                t_res = resps[1]
+                if not isinstance(t_res, Exception) and t_res.status_code == 200 and isinstance(t_res.json(), list):
+                    trades = t_res.json()
+                    if trades:
+                        out["agg_trades"] = {
+                            "available": True,
+                            "trades": [
+                                {
+                                    "price": float(tr["p"]),
+                                    "qty": float(tr["q"]),
+                                    "ts": int(tr["T"] // 1000),
+                                    "is_sell_aggressor": bool(tr.get("m", False)),
+                                }
+                                for tr in trades
+                            ],
+                            "source": "binance_aggTrades",
+                        }
+
+                p_res, oi_res, ls_res = resps[2], resps[3], resps[4]
+                deriv_data: dict[str, Any] = {"available": False, "reason": "Binance Futures unavailable"}
+                if not isinstance(p_res, Exception) and p_res.status_code == 200:
+                    pj = p_res.json()
+                    mark = float(pj.get("markPrice") or 0.0)
+                    index_px = float(pj.get("indexPrice") or 0.0)
+                    funding_pct = round(float(pj.get("lastFundingRate") or 0.0) * 100.0, 5)
+                    basis_pct = round(((mark - index_px) / index_px) * 100.0, 5) if index_px > 0 and mark > 0 else 0.0
+                    deriv_data = {
+                        "available": True,
+                        "source": "binance_futures",
+                        "mark_price": mark,
+                        "index_price": index_px,
+                        "funding_rate_pct": funding_pct,
+                        "futures_basis_pct": basis_pct,
+                    }
+                    if not isinstance(oi_res, Exception) and oi_res.status_code == 200 and isinstance(oi_res.json(), list) and oi_res.json():
+                        oi_rows = oi_res.json()
+                        cur_oi = float(oi_rows[-1].get("sumOpenInterest") or 0.0)
+                        prev_oi = float(oi_rows[0].get("sumOpenInterest") or 0.0)
+                        oi_chg = round(((cur_oi - prev_oi) / prev_oi) * 100.0, 3) if prev_oi > 0 else 0.0
+                        deriv_data["open_interest"] = round(cur_oi, 2)
+                        deriv_data["open_interest_usd"] = round(float(oi_rows[-1].get("sumOpenInterestValue") or cur_oi * mark), 2)
+                        deriv_data["oi_change_pct"] = oi_chg
+                    if not isinstance(ls_res, Exception) and ls_res.status_code == 200 and isinstance(ls_res.json(), list) and ls_res.json():
+                        long_r = float(ls_res.json()[0].get("longAccount") or 0.5)
+                        deriv_data["long_pct"] = round(long_r * 100.0, 1)
+                        deriv_data["short_pct"] = round((1.0 - long_r) * 100.0, 1)
+                    out["derivatives"] = deriv_data
+
+                if k_req is not None and len(resps) > 5:
+                    k_res = resps[5]
+                    if not isinstance(k_res, Exception) and k_res.status_code == 200 and isinstance(k_res.json(), list):
+                        self._taker_cache[ckey] = {
+                            int(int(r[0]) / 1000): {
+                                "total_vol": float(r[5]),
+                                "quote_vol": float(r[7]) if len(r) > 7 else 0.0,
+                                "trade_count": int(r[8]) if len(r) > 8 else 0,
+                                "taker_buy_vol": float(r[9]) if len(r) > 9 else 0.0,
+                            }
+                            for r in k_res.json()
+                        }
+                        out["taker_bars"] = self._taker_cache[ckey]
+            except Exception:
+                pass
+
+        daily_res, peer_res, _ = await asyncio.gather(_safe_daily(), _safe_peer(), _safe_binance_micro(), return_exceptions=True)
+        out["daily_bars"] = daily_res if isinstance(daily_res, list) else []
+        out["peer_candles"] = peer_res if isinstance(peer_res, list) else []
+        self._micro_cache[ckey] = (now, out)
+        return out
