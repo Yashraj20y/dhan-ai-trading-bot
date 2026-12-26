@@ -361,10 +361,39 @@ def register_quantbots_routes(
                     _save_active_signals()
                     held = None
                 elif strong_reversal:
+                    _push_alert(f"REVERSAL: {pair} -> {side} ({tf_n})", f"Confirmed reversal ({sig.confidence}%)", "amber")
+                    if notifier is not None and getattr(notifier, "is_configured", False):
+                        asyncio.create_task(notifier.send_message(
+                            f"🔄 <b>REVERSAL ALERT: {pair} → {side} ({tf_n})</b>\n"
+                            f"Confidence: {sig.confidence}% | Price: <code>{cur_px}</code>"
+                        ))
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     held = None
                 else:
+                    # Sideways / Anomaly Profit Lock: move SL to Breakeven if in profit and market turns choppy
+                    in_profit = (h_side == "LONG" and cur_px > h_entry) or (h_side == "SHORT" and cur_px < h_entry)
+                    is_sideways_anom = (sig.adx > 0 and sig.adx < 16.0) or ("Sideways" in sig.market_regime) or ("Choppy" in sig.market_regime)
+                    if in_profit and is_sideways_anom and not held.get("anom_locked") and not held.get("tp1_done"):
+                        held["anom_locked"] = True
+                        held["sl"] = h_entry
+                        h_sl = h_entry
+                        _save_active_signals()
+                        _push_alert(f"SIDEWAYS PROFIT LOCK: {pair} ({tf_n})", f"SL moved to Breakeven ({h_entry})", "amber")
+                        if notifier is not None and getattr(notifier, "is_configured", False):
+                            asyncio.create_task(notifier.send_message(
+                                f"⚠️ <b>SIDEWAYS / ANOMALY PROFIT LOCK: {pair} ({tf_n})</b>\n"
+                                f"ADX {sig.adx:.1f} / {sig.market_regime} — SL moved to Breakeven (<code>{h_entry}</code>)."
+                            ))
+                    if sig.volume_ratio >= 2.2 and not held.get("vol_alerted"):
+                        held["vol_alerted"] = True
+                        _save_active_signals()
+                        _push_alert(f"MOMENTUM SURGE: {pair} ({tf_n})", f"Volume {sig.volume_ratio:.1f}x avg", "lime")
+                        if notifier is not None and getattr(notifier, "is_configured", False):
+                            asyncio.create_task(notifier.send_message(
+                                f"🚀 <b>MOMENTUM / VOLUME SURGE: {pair} ({tf_n})</b>\n"
+                                f"Volume: {sig.volume_ratio:.1f}x avg | Price: <code>{cur_px}</code>"
+                            ))
                     # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
                     side = h_side
                     trail_note = "TP2 Trail @ TP1" if held.get("tp2_done") else ("TP1 Hit -> SL @ Breakeven" if held.get("tp1_done") else "Locked Until Reversal/SL")
