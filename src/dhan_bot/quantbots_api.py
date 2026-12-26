@@ -408,11 +408,21 @@ def register_quantbots_routes(
                 )
 
             if held is not None:
-                # Never flip BUY<->SELL on a pullback while SL has not been hit (unless extreme 88%+ reversal)
+                # Never flip BUY<->SELL near Entry on a pullback; require sustained opposing structure past Entry
+                tf_step = _TIMEFRAME_SECONDS.get(tf_n, 60)
+                opened_ts = int(held.get("opened_bar_ts") or held.get("last_bar_ts") or 0)
+                bars_held_ok = (eval_bars[-1].ts - opened_ts) >= tf_step * 2 if opened_ts > 0 else True
+                rev_buf = max(atr * 0.35, h_entry * 0.0006)
+                crossed_past_entry = (
+                    (h_side == "LONG" and cur_px <= h_entry - rev_buf)
+                    or (h_side == "SHORT" and cur_px >= h_entry + rev_buf)
+                )
                 strong_reversal = (
-                    side in ("LONG", "SHORT")
+                    bars_held_ok
+                    and crossed_past_entry
+                    and side in ("LONG", "SHORT")
                     and side != h_side
-                    and sig.confidence >= 88
+                    and sig.confidence >= 90
                     and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
                 )
                 if sl_hit:
@@ -441,8 +451,10 @@ def register_quantbots_routes(
                     _save_active_signals()
                     held = None
                 else:
-                    # Sideways / Anomaly Profit Lock: move SL to Breakeven if in profit and market turns choppy
-                    in_profit = (h_side == "LONG" and cur_px > h_entry) or (h_side == "SHORT" and cur_px < h_entry)
+                    # Sideways / Anomaly Profit Lock: only lock Breakeven after meaningful progress (>=45% toward TP1), never at Entry
+                    tp1_dist = abs(h_tp1 - h_entry)
+                    profit_dist = (cur_px - h_entry) if h_side == "LONG" else (h_entry - cur_px)
+                    in_profit = tp1_dist > 0 and profit_dist >= max(tp1_dist * 0.45, h_entry * 0.0005)
                     is_sideways_anom = (sig.adx > 0 and sig.adx < 16.0) or ("Sideways" in sig.market_regime) or ("Choppy" in sig.market_regime)
                     if in_profit and is_sideways_anom and not held.get("anom_locked") and not held.get("tp1_done"):
                         held["anom_locked"] = True
@@ -520,6 +532,7 @@ def register_quantbots_routes(
                 else sig.reason
             ),
                     "wait_streak": 0,
+                    "opened_bar_ts": eval_bars[-1].ts,
                     "last_bar_ts": eval_bars[-1].ts,
                 }
                 _save_active_signals()

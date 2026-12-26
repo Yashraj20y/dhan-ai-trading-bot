@@ -3761,6 +3761,64 @@ def test_qb_24_7_watch_scans_selected_pair_without_browser(tmp_path: Path, monke
         assert off.status_code == 200 and off.json()["active"] is False
 
 
+def test_qb_signal_does_not_flip_or_sl_at_entry(tmp_path: Path) -> None:
+    """Signal must not prematurely clamp SL to Entry on noise or flip at/near Entry before SL."""
+    import json
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    bars = _candles([50000.0 + (i % 3) * 2.0 for i in range(88)] + [50005.0, 50000.0])
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 50000.0,
+                    "sl": 49500.0,
+                    "tp1": 50300.0,
+                    "tp2": 50600.0,
+                    "tp3": 50900.0,
+                    "ob_low": 49800.0,
+                    "ob_high": 49950.0,
+                    "reason": "Seeded BUY",
+                    "wait_streak": 0,
+                    "opened_bar_ts": bars[-2].ts,
+                    "last_bar_ts": bars[-2].ts,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+
+    class _MutableFeed(_FakeFeed):
+        pass
+
+    feed = _MutableFeed(bars[:-1])
+    app = create_app(cfg, public_feed=feed)
+    with TestClient(app) as tc:
+        # Step 1: Tiny flicker (+5 above Entry) in sideways chop must NOT clamp SL to Entry
+        r1 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert r1.status_code == 200
+        assert r1.json()["side"] == "LONG"
+        assert r1.json()["sl"] == 49500.0
+
+        # Step 2: Returning right onto Entry (50000.0) must remain LONG with SL intact
+        feed.candles = bars
+        r2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert r2.status_code == 200
+        assert r2.json()["side"] == "LONG"
+        assert r2.json()["entry"] == 50000.0
+        assert r2.json()["sl"] == 49500.0
+
+
 
 
 
