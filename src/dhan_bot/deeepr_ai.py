@@ -386,6 +386,41 @@ def compile_and_backtest_strategy(
     }
 
 
+def calibrate_custom_levels(
+    action: str,
+    entry: float,
+    candles: Sequence[Candle],
+    atr: float,
+    prec: int,
+    timeframe: str,
+    sl_mult: float = 1.5,
+    tp_mult: float = 2.5,
+) -> tuple[float, float, float, float]:
+    """Compute wick-safe structural SL and volatility-realistic TP1/TP2/TP3 targets."""
+    sw_win = candles[-8:] if len(candles) >= 8 else candles
+    sw_lo = min(c.low for c in sw_win)
+    sw_hi = max(c.high for c in sw_win)
+    if timeframe == "1m":
+        min_px_floor = entry * 0.0008
+        base_floor = max(atr * max(1.90, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.50
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.50, min_px_floor)), min_px_floor)
+        tp_unit = max(min(eff_risk, atr * 1.65), max(atr * 1.25, entry * 0.0007))
+        tp_ratios = (0.52, 0.88, 1.25)
+    else:
+        base_floor = max(atr * sl_mult, entry * 0.0008)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
+        eff_risk = max(min(max(struct_dist, base_floor * 0.90), max(atr * 2.80, entry * 0.0008)), entry * 0.0008)
+        tp_unit = eff_risk
+        tp_ratios = (0.75, 1.35, min(max(tp_mult, 1.6), 2.0))
+    sign = 1 if action == "BUY" else -1
+    sl_px = round(entry - sign * eff_risk, prec)
+    tp1_px = round(entry + sign * tp_unit * tp_ratios[0], prec)
+    tp2_px = round(entry + sign * tp_unit * tp_ratios[1], prec)
+    tp3_px = round(entry + sign * tp_unit * tp_ratios[2], prec)
+    return sl_px, tp1_px, tp2_px, tp3_px
+
+
 def apply_custom_strategy_signal(
     rule_text: str,
     base_sig: ScanSignal,
@@ -408,8 +443,16 @@ def apply_custom_strategy_signal(
 
     def _enrich(sig_obj: ScanSignal) -> ScanSignal:
         updates: dict[str, Any] = {}
-        if sig_obj.action in ("BUY", "SELL") and "YASH Custom Strategy" not in (sig_obj.reason or ""):
+        needs_pass_cal = "YASH Custom Strategy" not in (sig_obj.reason or "")
+        if sig_obj.action in ("BUY", "SELL") and needs_pass_cal:
             updates["reason"] = f"YASH Custom Strategy {sig_obj.action} ({sig_obj.reason})"
+        if sig_obj.action in ("BUY", "SELL") and sig_obj.entry_price is not None and base_sig.timeframe == "1m" and needs_pass_cal:
+            c_atr = max(compute_atr(candles, 14), sig_obj.price * 0.0003)
+            c_prec = price_precision(sig_obj.symbol, sig_obj.dhan_segment, sig_obj.entry_price)
+            c_sl, c_tp1, c_tp2, c_tp3 = calibrate_custom_levels(
+                sig_obj.action, sig_obj.entry_price, candles, c_atr, c_prec, base_sig.timeframe
+            )
+            updates.update({"stop_loss": c_sl, "target_1": c_tp1, "target_2": c_tp2, "target_3": c_tp3})
         if intel and intel.get("available"):
             extra = list((intel.get("confluence") or {}).get("summary_factors") or [])
             merged = list(sig_obj.ai_factors or [])
@@ -577,6 +620,42 @@ def apply_custom_strategy_signal(
         or (abs(ema_f - ema_s) < atr * 0.12 and adx < 18.0 and yash_eff_dir == 0)
     )
 
+    intel_avail = bool(intel and intel.get("available"))
+    ms_i = (intel or {}).get("market_structure") or {}
+    th_i = (intel or {}).get("theories") or {}
+    pt_i = (intel or {}).get("patterns_and_traps") or {}
+    beh_i = (intel or {}).get("market_behaviour") or {}
+    of_i = (intel or {}).get("order_flow") or {}
+    vw_i = (intel or {}).get("vwap_analysis") or {}
+    traps_m = pt_i.get("traps_and_breakouts") or {}
+    cvd_m = of_i.get("cvd_and_delta") or {}
+    zone_m = (ms_i.get("zones") or {}).get("active_zone")
+    fake_prob = float(beh_i.get("fake_breakout_probability", 0) or 0)
+
+    res_prev = max(c.high for c in candles[-30:-1]) if len(candles) >= 2 else res_px
+    sup_prev = min(c.low for c in candles[-30:-1]) if len(candles) >= 2 else sup_px
+    trend_buy_room_ok = (res_prev - price) >= atr * 0.45 or (
+        price > res_prev + atr * 0.05 and last_c.close > last_c.open and base_sig.volume_ratio >= 1.15 and price <= res_prev + atr * 1.15
+    )
+    trend_sell_room_ok = (price - sup_prev) >= atr * 0.45 or (
+        price < sup_prev - atr * 0.05 and last_c.close < last_c.open and base_sig.volume_ratio >= 1.15 and price >= sup_prev - atr * 1.15
+    )
+    not_chasing_bull = base_sig.timeframe != "1m" or ((price - ema_f) <= atr * 1.15 or base_sig.volume_ratio >= 1.6)
+    not_chasing_bear = base_sig.timeframe != "1m" or ((ema_f - price) <= atr * 1.15 or base_sig.volume_ratio >= 1.6)
+    max_trend_rsi_buy = eff_rsi_buy_max if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == 1 and base_sig.volume_ratio >= 1.25)) else min(eff_rsi_buy_max, 68.0)
+    min_trend_rsi_sell = rsi_sell_min if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == -1 and base_sig.volume_ratio >= 1.25)) else max(rsi_sell_min, 32.0)
+
+    intel_buy_ok = (not intel_avail) or (
+        not (cvd_m.get("available") and cvd_m.get("buying_pressure_pct", 50.0) < 42.0)
+        and not (fake_prob >= 65.0 and not fast_bull_impulse)
+        and not (zone_m == "PREMIUM" and th_i.get("wyckoff_phase") == "DISTRIBUTION" and (traps_m.get("bull_trap") or rsi > 65.0) and not fast_bull_impulse)
+    )
+    intel_sell_ok = (not intel_avail) or (
+        not (cvd_m.get("available") and cvd_m.get("selling_pressure_pct", 50.0) < 42.0)
+        and not (fake_prob >= 65.0 and not fast_bear_impulse)
+        and not (zone_m == "DISCOUNT" and th_i.get("wyckoff_phase") == "ACCUMULATION" and (traps_m.get("bear_trap") or rsi < 35.0) and not fast_bear_impulse)
+    )
+
     bull_ok = (not is_sideways_chop) and (hammer_bull_reversal or (
         allow_buy
         and htf_allow_buy
@@ -584,22 +663,28 @@ def apply_custom_strategy_signal(
         and ema_f > ema_s
         and (price > ema_macro or (adx >= 14.0 and yash_eff_dir == 1))
         and price > (ema_f - ema_tol)
-        and 40.0 <= rsi <= eff_rsi_buy_max
+        and 40.0 <= rsi <= max_trend_rsi_buy
         and (not use_macd or mh > 0)
         and (not use_vwap or price >= vwap)
         and bull_confirmed
+        and trend_buy_room_ok
+        and not_chasing_bull
+        and intel_buy_ok
     ))
     bear_ok = (not is_sideways_chop) and (hammer_bear_reversal or (
         allow_sell
         and htf_allow_sell
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
         and ema_f < ema_s
-        and (price < ema_macro or (adx >= 14.0 and yash_eff_dir == -1))
+        and (price < ema_macro or (yash_eff_dir == -1 and adx >= 14.0))
         and price < (ema_f + ema_tol)
-        and rsi_sell_min <= rsi <= 60.0
+        and min_trend_rsi_sell <= rsi <= 60.0
         and (not use_macd or mh < 0)
         and (not use_vwap or price <= vwap)
         and bear_confirmed
+        and trend_sell_room_ok
+        and not_chasing_bear
+        and intel_sell_ok
     ))
 
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
@@ -615,13 +700,6 @@ def apply_custom_strategy_signal(
         if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
             return _enrich(base_sig)
 
-    intel_avail = bool(intel and intel.get("available"))
-    ms_i = (intel or {}).get("market_structure") or {}
-    th_i = (intel or {}).get("theories") or {}
-    pt_i = (intel or {}).get("patterns_and_traps") or {}
-    beh_i = (intel or {}).get("market_behaviour") or {}
-    of_i = (intel or {}).get("order_flow") or {}
-    vw_i = (intel or {}).get("vwap_analysis") or {}
     sma_20 = compute_sma(closes, 20)[-1] if use_sma else price
     bb_i = compute_bollinger_bands(closes, 20, 2.0) if use_bb else {}
     stoch_i = compute_stochastic(candles, 14, 3) if use_stoch else {}
@@ -726,14 +804,9 @@ def apply_custom_strategy_signal(
         ai_score = _dynamic_score(1)
         if ai_score >= 74:
             entry = round(price - micro_buf, prec)
-            risk = max(atr * sl_mult, price * 0.001)
-            sl_px = round(max(entry - risk, sup_px - atr * 0.25) if (sup_px < entry and (entry - sup_px) <= risk * 1.1) else (entry - risk), prec)
-            eff_risk = max(entry - sl_px, price * 0.001)
-            tp1_px = round(entry + eff_risk * (0.55 if base_sig.timeframe == "1m" else 0.75), prec)
-            tp2_px = round(entry + eff_risk * (0.95 if base_sig.timeframe == "1m" else 1.35), prec)
-            tp3_px = round(entry + eff_risk * (1.40 if base_sig.timeframe == "1m" else min(tp_mult, 2.0)), prec)
-            if res_px > entry + eff_risk * 0.8 and (res_px - atr * 0.10) < tp3_px:
-                tp3_px = round(max(tp2_px + eff_risk * 0.25, res_px - atr * 0.10), prec)
+            sl_px, tp1_px, tp2_px, tp3_px = calibrate_custom_levels(
+                "BUY", entry, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
+            )
             markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.low, prec), "text": "YASH BUY", "side": "BUY"}]
             pro_tag = f" | {(intel or {}).get('confluence', {}).get('boosts', ['Pro Confluence'])[0]}" if (intel_avail and (intel or {}).get("confluence", {}).get("boosts")) else ""
             return _enrich(base_sig.model_copy(
@@ -753,14 +826,9 @@ def apply_custom_strategy_signal(
         ai_score = _dynamic_score(-1)
         if ai_score >= 74:
             entry = round(price + micro_buf, prec)
-            risk = max(atr * sl_mult, price * 0.001)
-            sl_px = round(min(entry + risk, res_px + atr * 0.25) if (res_px > entry and (res_px - entry) <= risk * 1.1) else (entry + risk), prec)
-            eff_risk = max(sl_px - entry, price * 0.001)
-            tp1_px = round(entry - eff_risk * (0.55 if base_sig.timeframe == "1m" else 0.75), prec)
-            tp2_px = round(entry - eff_risk * (0.95 if base_sig.timeframe == "1m" else 1.35), prec)
-            tp3_px = round(entry - eff_risk * (1.40 if base_sig.timeframe == "1m" else min(tp_mult, 2.0)), prec)
-            if sup_px < entry - eff_risk * 0.8 and (sup_px + atr * 0.10) > tp3_px:
-                tp3_px = round(min(tp2_px - eff_risk * 0.25, sup_px + atr * 0.10), prec)
+            sl_px, tp1_px, tp2_px, tp3_px = calibrate_custom_levels(
+                "SELL", entry, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
+            )
             markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.high, prec), "text": "YASH SELL", "side": "SELL"}]
             pro_tag = f" | {(intel or {}).get('confluence', {}).get('boosts', ['Pro Confluence'])[0]}" if (intel_avail and (intel or {}).get("confluence", {}).get("boosts")) else ""
             return _enrich(base_sig.model_copy(
@@ -776,10 +844,10 @@ def apply_custom_strategy_signal(
                     "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:48]}{pro_tag})",
                 }
             ))
-    if not is_sideways_chop:
-        if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
+    if not is_sideways_chop and "Sideways" not in (base_sig.reason or "") and base_sig.confidence >= 84:
+        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1) and trend_buy_room_ok and not_chasing_bull and intel_buy_ok and extra_bull_ok:
             return _enrich(base_sig)
-        if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
+        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1) and trend_sell_room_ok and not_chasing_bear and intel_sell_ok and extra_bear_ok:
             return _enrich(base_sig)
     return _enrich(base_sig.model_copy(
         update={

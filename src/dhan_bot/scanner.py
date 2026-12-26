@@ -626,6 +626,7 @@ def analyze_symbol(
     fakeout_bear = (
         not is_sideways_chop
         and early_not_overextended
+        and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.75)
         and adx >= 13.0
         and max(cur_bar.high, prev_bar.high) > sweep_hi
         and (
@@ -657,6 +658,7 @@ def analyze_symbol(
     fakeout_bull = (
         not is_sideways_chop
         and early_not_overextended
+        and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.75)
         and adx >= 13.0
         and min(cur_bar.low, prev_bar.low) < sweep_lo
         and (

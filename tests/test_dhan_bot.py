@@ -4042,6 +4042,62 @@ def test_qb_intelligence_endpoint_and_custom_strategy_pro_confluence(tmp_path: P
     assert any("Structure:" in f or "Theories:" in f for f in pro_sig.ai_factors)
 
 
+def test_custom_strategy_atr_scalp_targets_room_filter_and_memory_tp_preservation(tmp_path: Path) -> None:
+    """Verify 1m ATR-calibrated targets, resistance room filter, Memory SL preservation, and auto-scan guards."""
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal, calibrate_custom_levels
+    from dhan_bot.scanner import ScanSignal
+    from dhan_bot.trade_memory import TradeMemoryEngine
+
+    # 1. Calibrated 1m BTC levels must NOT inflate to 0.55% (270+ pt) when ATR is ~24 pts
+    calm_bars = [
+        Candle(ts=1_700_000_000 + i * 60, open=49380.0, high=49395.0, low=49370.0, close=49388.0, volume=20.0)
+        for i in range(45)
+    ]
+    sl_px, tp1_px, tp2_px, tp3_px = calibrate_custom_levels("SELL", 49387.0, calm_bars, atr=24.0, prec=2, timeframe="1m")
+    assert 35.0 <= (sl_px - 49387.0) <= 65.0
+    assert tp3_px < tp2_px < tp1_px < 49387.0 < sl_px
+    assert (49387.0 - tp1_px) <= 30.0
+    assert (49387.0 - tp3_px) <= 65.0
+
+    # 2. Resistance ceiling anti-chase guard must block BUY right under 30-bar resistance high
+    wall_bars = [
+        Candle(ts=1_700_000_000 + i * 60, open=1575.0 + (i % 5) * 0.4, high=1578.8 if i == 25 else 1577.2, low=1574.5, close=1576.2, volume=10.0)
+        for i in range(40)
+    ] + [
+        Candle(ts=1_700_000_000 + 40 * 60, open=1577.9, high=1578.7, low=1577.8, close=1578.65, volume=12.0)
+    ]
+    wall_wait = ScanSignal(
+        symbol="ETH-USD", display_name="Ethereum", timeframe="1m", source="nse_public",
+        price=1578.65, change_pct=0.1, action="WAIT", confidence=55,
+        ema_fast=1577.0, ema_slow=1576.2, rsi=64.0, atr=0.9, adx=24.0, vwap=1576.8,
+        qptp_dir=1, volume_ratio=1.0, market_regime="Uptrend", reason="WAIT", dhan_segment="CRYPTO",
+    )
+    walled = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", wall_wait, wall_bars)
+    assert walled.action == "WAIT"
+
+    # 3. TradeMemoryEngine SL wick boost widens SL without pushing TP1/TP2/TP3 farther away
+    mem = TradeMemoryEngine(tmp_path / "mem")
+    mem.state.adaptive_sl_boost = 0.35
+    sig_in = ScanSignal(
+        symbol="BTC-USD", display_name="Bitcoin", timeframe="1m", source="nse_public",
+        price=49380.0, change_pct=0.1, action="SELL", confidence=88,
+        entry_price=49380.0, stop_loss=49430.0, target_1=49360.0, target_2=49345.0, target_3=49330.0,
+        ema_fast=49390.0, ema_slow=49400.0, rsi=45.0, atr=24.0, adx=24.0, vwap=49385.0,
+        qptp_dir=-1, volume_ratio=1.2, market_regime="Downtrend", reason="YASH Custom Strategy SELL", dhan_segment="CRYPTO",
+    )
+    adjusted, _ = mem.apply_rules(sig_in)
+    assert adjusted.stop_loss > 49430.0
+    assert adjusted.target_1 == 49360.0 and adjusted.target_2 == 49345.0 and adjusted.target_3 == 49330.0
+
+    # 4. Dashboard continuous auto-scan guards present
+    from pathlib import Path as _P
+    dash = (_P(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
+    assert "autoScanInFlight" in dash
+    assert "lastScanAt" in dash
+    assert "'Auto-Scan ON'" in dash
+
+
+
 
 
 

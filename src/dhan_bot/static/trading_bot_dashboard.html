@@ -2164,6 +2164,7 @@
 
       // Quant Scan Engine (with animated laser sweep & progressive checklist)
       let isScanning = false;
+      let autoScanInFlight = false;
       function runChartScan() {
         if (isScanning) return;
         state.live = true;
@@ -2222,12 +2223,16 @@
             console.error(e);
           } finally {
             isScanning = false;
+            if (scLbl) scLbl.textContent = state.autoScanActive ? 'Auto-Scan ON' : 'Scan chart';
             if (spWrap) spWrap.classList.add('hidden');
           }
         }, 680);
       }
 
       async function finalizeChartScan(silent = false) {
+        if (silent && autoScanInFlight) return;
+        autoScanInFlight = true;
+        try {
         const m = state.markets[state.pair];
         let scanData = null;
         try {
@@ -2277,6 +2282,7 @@
           recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
           reason: (scanData && scanData.reason) ? String(scanData.reason) : (keepLocked && prevScan.reason ? prevScan.reason : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
+          lastScanAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           structure: (scanData && scanData.structure) ? String(scanData.structure) : (keepLocked && prevScan.structure ? prevScan.structure : (bull ? 'Bullish BOS (HH / HL)' : 'Bearish CHoCH (LH / LL)'))
         };
         state.scansByPair[state.pair] = state.scanResult;
@@ -2296,6 +2302,9 @@
         if (!silent || sideChanged) {
           playUiSound(side === 'LONG' ? 920 : 420, 0.14);
           toast(`Scan complete: ${side} setup on ${state.pair}`, side === 'LONG' ? 'lime' : (side === 'SHORT' ? 'red' : 'info'));
+        }
+        } finally {
+          autoScanInFlight = false;
         }
       }
 
@@ -2322,7 +2331,7 @@
               <div class="flex items-center gap-2 flex-wrap">
                 <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold ${sideBadge}">${side}</span>
                 <span class="text-sm font-bold text-white font-mono">${sr.pair || state.pair} · ${sr.tf || state.tf}</span>
-                ${state.autoScanActive ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue · 24/7 Watch</span>' : ''}
+                ${state.autoScanActive ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-qb-limeDim text-qb-lime border border-qb-lime/35 animate-pulse">Scanning Continue · ${sr.lastScanAt || '24/7 Watch'}</span>` : ''}
               </div>
               <span class="text-xs font-mono text-qb-lime font-bold">R:R ${sr.rr}</span>
             </div>
@@ -2958,6 +2967,9 @@
           state.pair = e.target.value; state.scanResult = state.scansByPair[state.pair] || null;
           if (state.autoScanActive) syncServerWatch();
           renderAll();
+          if (state.live && state.autoScanActive && !isScanning) {
+            fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
+          }
         });
 
         document.getElementById('commandForm').addEventListener('submit', e => {
@@ -3007,7 +3019,10 @@
               : 'tf-btn px-3 py-1.5 rounded-xl text-xs font-medium font-mono border border-qb-border bg-qb-card text-qb-muted hover:text-white';
           });
           drawChart(); renderHeaderAndWatchlist();
-        if (state.tick % 4 === 0) renderMarquee();
+          if (state.tick % 4 === 0) renderMarquee();
+          if (state.live && state.autoScanActive && !isScanning) {
+            fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
+          }
         }));
 
         document.getElementById('indicatorsBtn').addEventListener('click', () => {
@@ -3088,16 +3103,11 @@
           });
         }
         const doReset = async (allPairs) => {
-          state.live = false;
+          state.live = true;
           state.autoScanActive = false;
           syncServerWatch();
           const scLbl = document.getElementById('scanChartLabel');
           if (scLbl) scLbl.textContent = 'Scan chart';
-          const simBtn = document.getElementById('toggleSimBtn');
-          if (simBtn) {
-            simBtn.innerHTML = '<span id="simDot" class="w-1.5 h-1.5 rounded-full bg-zinc-400"></span><span id="simLabel">Paused</span>';
-            simBtn.className = 'px-2.5 py-1 rounded-full text-[11px] font-semibold bg-qb-card border border-qb-border text-qb-muted flex items-center gap-1.5';
-          }
           try {
             const qs = allPairs ? '' : `?symbol=${encodeURIComponent(state.pair.replace('/', ''))}`;
             await fetch(`/api/signals/reset${qs}`, { method: 'POST' });
@@ -3495,7 +3505,7 @@
           if (p.autoScanActive) {
             state.autoScanActive = true;
             const scLbl = document.getElementById('scanChartLabel');
-            if (scLbl) scLbl.textContent = 'Scanning...';
+            if (scLbl) scLbl.textContent = 'Auto-Scan ON';
             syncServerWatch();
           }
         } catch (e) {}
@@ -3539,8 +3549,11 @@
         });
         if (timer) clearInterval(timer);
         timer = setInterval(stepSim, 3000);
+        if (state.live && state.autoScanActive && !isScanning) {
+          fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
+        }
         setInterval(() => {
-          if (state.live && state.autoScanActive && !isScanning) {
+          if (state.live && state.autoScanActive && !isScanning && !autoScanInFlight) {
             finalizeChartScan(true);
           }
         }, 4000);

@@ -440,14 +440,10 @@ class TradeMemoryEngine:
             orig_risk = abs(sig.entry_price - sig.stop_loss)
             new_risk = round(orig_risk + sig.atr * sl_boost_atr, prec)
             sign = 1 if sig.action == "BUY" else -1
-            tp_mults = (0.55, 0.95, 1.40) if sig.timeframe == "1m" else (1.0, 1.85, 2.75)
             notes.append(f"Memory Guard: Widened SL +{sl_boost_atr:.2f}x ATR against wick stop-outs")
             sig = sig.model_copy(
                 update={
                     "stop_loss": round(sig.entry_price - sign * new_risk, prec),
-                    "target_1": round(sig.entry_price + sign * new_risk * tp_mults[0], prec),
-                    "target_2": round(sig.entry_price + sign * new_risk * tp_mults[1], prec),
-                    "target_3": round(sig.entry_price + sign * new_risk * tp_mults[2], prec),
                     "ai_factors": list(sig.ai_factors) + notes,
                 }
             )

@@ -18,7 +18,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from .deeepr_ai import apply_custom_strategy_signal
+from .deeepr_ai import apply_custom_strategy_signal, calibrate_custom_levels
 from .dhan_client import Candle, PublicNSEFeed, _TIMEFRAME_SECONDS
 from .market_intelligence import analyze_market_intelligence
 from .scanner import (
@@ -395,6 +395,18 @@ def register_quantbots_routes(
             h_tp1 = held["tp1"]
             h_tp2 = held["tp2"]
             h_tp3 = held["tp3"]
+            if (
+                custom_rule
+                and yash_active
+                and tf_n == "1m"
+                and not held.get("tp1_done")
+                and not held.get("anom_locked")
+                and abs(h_sl - h_entry) > max(atr * 2.8, h_entry * 0.0018)
+            ):
+                cal_act = "BUY" if h_side == "LONG" else "SELL"
+                h_sl, h_tp1, h_tp2, h_tp3 = calibrate_custom_levels(cal_act, h_entry, eval_bars, atr, prec, tf_n)
+                held["sl"], held["tp1"], held["tp2"], held["tp3"] = h_sl, h_tp1, h_tp2, h_tp3
+                _save_active_signals()
             sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             tp1_hit = (h_side == "LONG" and cur_px >= h_tp1) or (h_side == "SHORT" and cur_px <= h_tp1)
             tp2_hit = (h_side == "LONG" and cur_px >= h_tp2) or (h_side == "SHORT" and cur_px <= h_tp2)
@@ -464,7 +476,7 @@ def register_quantbots_routes(
                             and sig.confidence >= 90
                             and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
                         )
-                        or (pattern_held_ok and is_pattern_rev and sig.confidence >= 88)
+                        or (pattern_held_ok and is_pattern_rev and sig.confidence >= 88 and (sig.volume_ratio <= 0 or sig.volume_ratio >= 0.75))
                     )
                 )
                 if sl_hit:
