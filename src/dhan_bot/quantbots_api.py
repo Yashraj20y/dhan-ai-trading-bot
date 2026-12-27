@@ -481,6 +481,7 @@ def register_quantbots_routes(
                         or (
                             pattern_held_ok
                             and is_pattern_rev
+                            and "Indecision" not in sig.reason
                             and sig.confidence >= 89
                             and (sig.volume_ratio <= 0 or sig.volume_ratio >= 0.85)
                         )

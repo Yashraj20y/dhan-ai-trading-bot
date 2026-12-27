@@ -713,6 +713,19 @@ def analyze_symbol(
     prev_upper_wick = prev_bar.high - max(prev_bar.open, prev_bar.close)
     prev_lower_wick = min(prev_bar.open, prev_bar.close) - prev_bar.low
 
+    prec = price_precision(symbol, dhan_segment, price)
+    qptp = compute_quant_pulse(candles, prec=prec)
+    bear_trend_active = (
+        fast_now < slow_now
+        and price < slow_now
+        and (qptp.direction == -1 or (adx >= 18.0 and macd_hist < 0 and rsi < 45.0))
+    )
+    bull_trend_active = (
+        fast_now > slow_now
+        and price > slow_now
+        and (qptp.direction == 1 or (adx >= 18.0 and macd_hist > 0 and rsi > 55.0))
+    )
+
     fakeout_bear = (
         not is_sideways_chop
         and early_not_overextended
@@ -720,12 +733,27 @@ def analyze_symbol(
         and adx >= 13.0
         and max(cur_bar.high, prev_bar.high) > sweep_hi
         and (
-            # 1-candle Shooting Star / Bull Trap: huge upper wick (>2.0x body & >=58% range) closing weak/red below swing high
+            not bull_trend_active
+            or candle_pattern in ("Shooting Star / Rejection", "Bearish Engulfing")
+            or cur_bar.close < fast_now
+            or cur_bar.close < prev_bar.low
+        )
+        and (
+            # 1-candle Shooting Star / Bull Trap: fresh sweep above high rejecting back near/below swing high
             (
-                cur_bar.high > sweep_hi
+                cur_bar.high > max(sweep_hi, prev_bar.high)
+                and cur_bar.close <= sweep_hi + atr * 1.15
                 and cur_upper_wick >= max(bar_body * 2.0, bar_rng * 0.58)
                 and bar_rng >= atr * 0.85
-                and (cur_bar.close <= cur_bar.open or cur_bar.close <= cur_bar.high - bar_rng * 0.72)
+                and (
+                    cur_bar.close < cur_bar.open
+                    or (candle_pattern == "Shooting Star / Rejection" and cur_bar.close <= cur_bar.high - bar_rng * 0.72)
+                )
+                and (
+                    not bull_trend_active
+                    or candle_pattern == "Shooting Star / Rejection"
+                    or (cur_bar.close < cur_bar.open and cur_bar.close < sweep_hi and cur_bar.close < fast_now)
+                )
             )
             # 2-candle Bull Trap: prior candle wicked/spiked high (or upper wick >= 48% range), current red candle breaks prev open/low
             or (
@@ -752,12 +780,32 @@ def analyze_symbol(
         and adx >= 13.0
         and min(cur_bar.low, prev_bar.low) < sweep_lo
         and (
-            # 1-candle Hammer / Bear Trap: huge lower wick (>2.0x body & >=58% range) reclaiming above swing low
+            not bear_trend_active
+            or (cur_bar.close > cur_bar.open and (cur_bar.close > fast_now or cur_bar.close > prev_bar.high))
+            or (candle_pattern == "Bullish Engulfing" and volume_ratio >= 1.15)
+        )
+        and (
+            # 1-candle Hammer / Bear Trap: fresh sweep low reclaiming back into/above swing low
             (
-                cur_bar.low < sweep_lo
+                cur_bar.low < min(sweep_lo, prev_bar.low)
+                and cur_bar.close >= sweep_lo - atr * 0.20
                 and cur_lower_wick >= max(bar_body * 2.0, bar_rng * 0.58)
                 and bar_rng >= atr * 0.85
-                and (cur_bar.close >= cur_bar.open or cur_bar.close >= cur_bar.low + bar_rng * 0.72)
+                and (
+                    cur_bar.close > cur_bar.open
+                    or (candle_pattern == "Bullish Hammer / Pinbar" and cur_bar.close >= cur_bar.low + bar_rng * 0.72)
+                )
+                and (
+                    not bear_trend_active
+                    or (
+                        cur_bar.close > cur_bar.open
+                        and cur_bar.close > sweep_lo
+                        and (
+                            cur_bar.close > prev_bar.high
+                            or (candle_pattern == "Bullish Hammer / Pinbar" and cur_bar.close >= fast_now)
+                        )
+                    )
+                )
             )
             # 2-candle Bear Trap: prior candle flushed low (or lower wick >= 48% range), current green candle breaks prev open/high
             or (
@@ -797,8 +845,6 @@ def analyze_symbol(
         and early_not_overextended
     )
 
-    prec = price_precision(symbol, dhan_segment, price)
-    qptp = compute_quant_pulse(candles, prec=prec)
     qptp_bull = qptp.pinpoint_signal == "BUY" and htf_bias != "BEAR" and scalp_bull_ok and not_overextended and not is_sideways_chop
     qptp_bear = qptp.pinpoint_signal == "SELL" and htf_bias != "BULL" and scalp_bear_ok and not_overextended and not is_sideways_chop
 
@@ -983,7 +1029,7 @@ def analyze_symbol(
     is_commodity = dhan_segment == "COMMODITY"
     swing_bars = 10 if is_scalp else 14
     if is_crypto:
-        min_risk_pct = 0.0055 if is_scalp else 0.0075
+        min_risk_pct = 0.0040 if is_scalp else 0.0075
         max_atr_mult = 3.0 if is_scalp else 3.2
     elif is_fx:
         min_risk_pct = 0.0016 if is_scalp else 0.0018

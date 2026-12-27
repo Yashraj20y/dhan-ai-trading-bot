@@ -631,8 +631,8 @@ def apply_custom_strategy_signal(
     trend_sell_room_ok = (price - sup_prev) >= atr * 0.45 or (
         price < sup_prev - atr * 0.05 and last_c.close < last_c.open and base_sig.volume_ratio >= 1.15 and price >= sup_prev - atr * 1.15
     )
-    not_chasing_bull = base_sig.timeframe != "1m" or ((price - ema_f) <= atr * 1.15 or base_sig.volume_ratio >= 1.6)
-    not_chasing_bear = base_sig.timeframe != "1m" or ((ema_f - price) <= atr * 1.15 or base_sig.volume_ratio >= 1.6)
+    not_chasing_bull = base_sig.timeframe != "1m" or (price - ema_f) <= atr * 1.15
+    not_chasing_bear = base_sig.timeframe != "1m" or (ema_f - price) <= atr * 1.15
     max_trend_rsi_buy = eff_rsi_buy_max if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == 1 and base_sig.volume_ratio >= 1.25)) else min(eff_rsi_buy_max, 68.0)
     min_trend_rsi_sell = rsi_sell_min if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == -1 and base_sig.volume_ratio >= 1.25)) else max(rsi_sell_min, 32.0)
 
@@ -707,8 +707,35 @@ def apply_custom_strategy_signal(
             ))
 
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
+    indecision_fakeout = "Indecision" in base_sig.reason
+    fakeout_buy_ok = (
+        base_sig.action == "BUY"
+        and allow_buy
+        and not inv_hammer_top
+        and not (
+            major_downtrend_bounce
+            and yash_eff_dir != 1
+            and (
+                indecision_fakeout
+                or (last_c.close <= ema_f and last_c.close <= prev_c.high and not has_lower_rejection(last_c, atr))
+            )
+        )
+    )
+    fakeout_sell_ok = (
+        base_sig.action == "SELL"
+        and allow_sell
+        and not bull_hammer_bottom
+        and not (
+            major_uptrend_pullback
+            and yash_eff_dir != -1
+            and (
+                indecision_fakeout
+                or (last_c.close >= ema_f and last_c.close >= prev_c.low and not has_upper_rejection(last_c, atr))
+            )
+        )
+    )
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and is_fakeout_rev:
-        if (base_sig.action == "BUY" and allow_buy and not inv_hammer_top) or (base_sig.action == "SELL" and allow_sell and not bull_hammer_bottom):
+        if fakeout_buy_ok or fakeout_sell_ok:
             return _enrich(base_sig)
 
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (

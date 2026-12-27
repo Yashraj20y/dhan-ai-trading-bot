@@ -4254,6 +4254,87 @@ def test_tp1_cushion_prevents_be_wick_exit_and_locks_against_midrun_flip(tmp_pat
     assert "fetch('/api/qb/watch')" in dash
 
 
+def test_downtrend_pause_wick_does_not_trigger_bear_trap_buy_and_blocks_climax_chase(tmp_path: Path) -> None:
+    """Waterfall dump pause wicks must never flip active SHORTs to BUY, and climax spikes >1.15x ATR must not chase."""
+    import json
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+
+    # 1. Waterfall downtrend where bar 60 closes below sweep_lo with a lower wick (Consolidation / Indecision)
+    down = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=49360.0 - i * 1.5,
+            high=49365.0 - i * 1.5,
+            low=49352.0 - i * 1.5,
+            close=49355.0 - i * 1.5,
+            volume=10.0,
+        )
+        for i in range(58)
+    ]
+    ts0 = down[-1].ts
+    waterfall = down + [
+        Candle(ts=ts0 + 60, open=49276.5, high=49276.5, low=49194.4, close=49211.1, volume=33.0),
+        Candle(ts=ts0 + 120, open=49211.1, high=49217.1, low=49186.5, close=49208.9, volume=11.0),  # Red lower-wick pause far below sweep_lo
+    ]
+    sig = analyze_symbol("BTC-USD", "Bitcoin", "1m", waterfall, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action != "BUY"
+    yash = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", sig, waterfall)
+    assert yash.action != "BUY"
+
+    # Active profitable SHORT stays SHORT on /api/qb/scan even during the pause candle
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "SHORT",
+                    "confidence": 94,
+                    "entry": 49315.96,
+                    "sl": 49345.0,
+                    "tp1": 49280.0,
+                    "tp2": 49240.0,
+                    "tp3": 49195.0,
+                    "ob_low": 49300.0,
+                    "ob_high": 49335.0,
+                    "reason": "Fake Pullback SELL",
+                    "wait_streak": 0,
+                    "opened_bar_ts": ts0 - 120,
+                    "last_bar_ts": ts0 + 60,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(waterfall + [waterfall[-1]]))
+    with TestClient(app) as tc:
+        res = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert res.status_code == 200
+        d = res.json()
+        assert d["side"] == "SHORT" and d["action"] == "SELL"
+
+    # 2. High-volume 1m climax spike > 1.15x ATR above EMA9 must not chase BUY at the top
+    up = [
+        Candle(ts=1_700_000_000 + i * 60, open=49180.0 + i * 1.1, high=49190.0 + i * 1.1, low=49174.0 + i * 1.1, close=49186.0 + i * 1.1, volume=10.0)
+        for i in range(58)
+    ]
+    ts_u = up[-1].ts
+    climax_top = up + [
+        Candle(ts=ts_u + 60, open=49241.0, high=49290.0, low=49241.0, close=49288.0, volume=22.0),  # Stretched >1.5x ATR above EMA9 with 2.2x vol
+    ]
+    top_base = analyze_symbol("BTC-USD", "Bitcoin", "1m", climax_top, source="nse_public", dhan_segment="CRYPTO")
+    top_yash = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", top_base, climax_top)
+    assert top_yash.action != "BUY"
+
+
+
 
 
 
