@@ -4095,6 +4095,108 @@ def test_custom_strategy_atr_scalp_targets_room_filter_and_memory_tp_preservatio
     assert "autoScanInFlight" in dash
     assert "lastScanAt" in dash
     assert "'Auto-Scan ON'" in dash
+    assert "mk.ts || mk.time" in dash
+
+
+def test_inverted_hammer_veto_and_fake_pullback_reversal_fast_sell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inverted hammer must veto BUY and weak lower-high fake pullback breakdown must fire fast SELL reversal."""
+    import json
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+    from dhan_bot.notifier import TelegramNotifier
+
+    # Construct steady rise -> climax spike (bar 43) -> dip (bar 44) -> inverted hammer lower-high bounce (bar 46) -> breakdown (bar 48)
+    base_bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=49150.0 + i * 1.8,
+            high=49160.0 + i * 1.8,
+            low=49145.0 + i * 1.8,
+            close=49156.0 + i * 1.8,
+            volume=2.0,
+        )
+        for i in range(50)
+    ]
+    ts0 = base_bars[-1].ts
+    seq = base_bars + [
+        Candle(ts=ts0 + 60, open=49242.0, high=49293.5, low=49236.0, close=49293.5, volume=2.0),
+        Candle(ts=ts0 + 120, open=49293.5, high=49387.0, low=49288.0, close=49356.0, volume=11.0),  # Climax peak
+        Candle(ts=ts0 + 180, open=49356.0, high=49360.0, low=49333.0, close=49338.6, volume=2.0),
+        Candle(ts=ts0 + 240, open=49338.6, high=49338.6, low=49319.0, close=49319.2, volume=1.5),   # Pullback floor
+        Candle(ts=ts0 + 300, open=49319.2, high=49341.5, low=49319.2, close=49338.5, volume=1.5),   # Small bounce
+        Candle(ts=ts0 + 360, open=49338.5, high=49372.2, low=49338.5, close=49349.7, volume=4.8),   # Inverted hammer lower high
+    ]
+    # 1. On the inverted hammer at top, neither scanner nor YASH Custom Strategy may emit BUY
+    inv_sig = analyze_symbol("BTC-USD", "Bitcoin", "1m", seq, source="nse_public", dhan_segment="CRYPTO")
+    assert inv_sig.action != "BUY"
+    inv_yash = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", inv_sig, seq)
+    assert inv_yash.action != "BUY"
+
+    # 2. Red breakdown bar breaking pullback floor & below EMA9 must immediately emit SELL (Fake Pullback Reversal)
+    seq_drop = seq + [
+        Candle(ts=ts0 + 420, open=49349.7, high=49353.6, low=49325.4, close=49327.4, volume=1.6),
+        Candle(ts=ts0 + 480, open=49327.4, high=49333.3, low=49300.1, close=49306.3, volume=3.0),
+    ]
+    drop_sig = analyze_symbol("BTC-USD", "Bitcoin", "1m", seq_drop, source="nse_public", dhan_segment="CRYPTO")
+    assert drop_sig.action == "SELL"
+    assert "Fake Pullback" in drop_sig.reason
+    assert drop_sig.confidence >= 89
+    drop_yash = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", drop_sig, seq_drop)
+    assert drop_yash.action == "SELL"
+    assert "Fake Pullback" in drop_yash.reason
+
+    # 3. Verify quantbots_api flips active LONG directly into SELL + TAKE SELL SIDE TRADE alert on Fake Pullback
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 49242.0,
+                    "sl": 49188.0,
+                    "tp1": 49295.0,
+                    "tp2": 49340.0,
+                    "tp3": 49385.0,
+                    "ob_low": 49210.0,
+                    "ob_high": 49240.0,
+                    "reason": "Seeded prior BUY",
+                    "wait_streak": 0,
+                    "opened_bar_ts": seq_drop[-10].ts,
+                    "last_bar_ts": seq_drop[-2].ts,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="alerts-tok:999",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(seq_drop + [seq_drop[-1]]))
+    with TestClient(app) as tc:
+        dep = tc.post("/api/builder/deploy", json={"name": "YASH Custom", "pair": "BTC/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14"})
+        assert dep.status_code == 200
+        res = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["side"] == "SHORT"
+        assert body["action"] == "SELL"
+        assert "Fake Pullback" in body["reason"]
+        assert any("TAKE SELL SIDE TRADE: BTC/USDT" in m for m in sent_msgs)
+
 
 
 

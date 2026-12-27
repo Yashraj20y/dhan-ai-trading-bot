@@ -2100,7 +2100,8 @@
           markers = markers.slice(-6);
         }
         markers.forEach(mk => {
-          const idx = candles.findIndex(v => Math.abs((v.ts || 0) - (mk.ts || 0)) < 90);
+          const mkTs = Number(mk.ts || mk.time || 0);
+          const idx = candles.findIndex(v => Math.abs((v.ts || 0) - mkTs) < 90);
           if (idx < 0) return;
           const mx = xC(idx);
           const isBuyMk = String(mk.side || mk.text || '').toUpperCase().includes('BUY');

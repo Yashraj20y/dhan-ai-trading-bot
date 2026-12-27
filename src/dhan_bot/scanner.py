@@ -360,6 +360,74 @@ def detect_candle_pattern(candles: Sequence[Candle]) -> str:
     return "Consolidation / Indecision"
 
 
+def has_upper_rejection(c: Candle, atr: float) -> bool:
+    """True when candle shows an inverted hammer / shooting star upper rejection wick."""
+    rng = max(c.high - c.low, 1e-9)
+    if rng < atr * 0.70:
+        return False
+    body = abs(c.close - c.open)
+    uwick = c.high - max(c.open, c.close)
+    lwick = min(c.open, c.close) - c.low
+    return uwick >= max(body * 1.65, rng * 0.55) and lwick <= rng * 0.22 and c.close <= c.high - rng * 0.55
+
+
+def has_lower_rejection(c: Candle, atr: float) -> bool:
+    """True when candle shows a hammer lower rejection wick."""
+    rng = max(c.high - c.low, 1e-9)
+    if rng < atr * 0.70:
+        return False
+    body = abs(c.close - c.open)
+    lwick = min(c.open, c.close) - c.low
+    uwick = c.high - max(c.open, c.close)
+    return lwick >= max(body * 1.65, rng * 0.55) and uwick <= rng * 0.22 and c.close >= c.low + rng * 0.55
+
+
+def detect_fake_pullback_reversal(
+    candles: Sequence[Candle],
+    atr: float,
+    ema_f: float,
+    adx: float,
+) -> tuple[Literal["BUY", "SELL"], str] | None:
+    """Detect fast top/bottom reversals where a weak Lower-High / Higher-Low bounce fails (Fake Pullback)."""
+    if len(candles) < 12 or adx < 14.0 or atr <= 0:
+        return None
+    cur = candles[-1]
+    prev = candles[-2]
+    rng = max(cur.high - cur.low, 1e-9)
+    win = candles[-11:-1]
+
+    # Bearish Fake Pullback: climax high -> dip to pb_low -> Lower-High bounce w/ upper rejection/inverted hammer -> red breakdown
+    hi_idx = max(range(len(win)), key=lambda k: win[k].high)
+    if 1 <= hi_idx <= len(win) - 3:
+        spike_hi = win[hi_idx].high
+        after_hi = win[hi_idx + 1:]
+        pb_rel = min(range(len(after_hi) - 1), key=lambda k: after_hi[k].low) if len(after_hi) >= 2 else 0
+        pb_low = after_hi[pb_rel].low
+        bounce_bars = after_hi[pb_rel + 1:] if (pb_rel + 1 < len(after_hi)) else after_hi
+        bounce_hi = max(c.high for c in bounce_bars)
+        has_rej = any(has_upper_rejection(c, atr) for c in bounce_bars) or has_upper_rejection(win[hi_idx], atr)
+        solid_red = cur.close < cur.open and (cur.open - cur.close) >= atr * 0.30 and cur.close <= cur.low + rng * 0.35
+        broke_fail = cur.close < pb_low or (cur.close < prev.open and cur.close < ema_f and any(has_upper_rejection(c, atr) for c in bounce_bars[-2:]))
+        if (spike_hi - pb_low) >= atr * 0.85 and bounce_hi <= spike_hi - atr * 0.12 and has_rej and solid_red and broke_fail and cur.close < ema_f:
+            return ("SELL", f"Fake Pullback Reversal (LH {bounce_hi:.2f} < {spike_hi:.2f}, Broke {pb_low:.2f})")
+
+    # Bullish Fake Pullback: flush low -> bounce to pb_hi -> Higher-Low dip w/ lower rejection/hammer -> green breakout
+    lo_idx = min(range(len(win)), key=lambda k: win[k].low)
+    if 1 <= lo_idx <= len(win) - 3:
+        flush_lo = win[lo_idx].low
+        after_lo = win[lo_idx + 1:]
+        pb_rel = max(range(len(after_lo) - 1), key=lambda k: after_lo[k].high) if len(after_lo) >= 2 else 0
+        pb_hi = after_lo[pb_rel].high
+        bounce_bars = after_lo[pb_rel + 1:] if (pb_rel + 1 < len(after_lo)) else after_lo
+        bounce_lo = min(c.low for c in bounce_bars)
+        has_rej = any(has_lower_rejection(c, atr) for c in bounce_bars) or has_lower_rejection(win[lo_idx], atr)
+        solid_grn = cur.close > cur.open and (cur.close - cur.open) >= atr * 0.30 and cur.close >= cur.high - rng * 0.35
+        broke_up = cur.close > pb_hi or (cur.close > prev.open and cur.close > ema_f and any(has_lower_rejection(c, atr) for c in bounce_bars[-2:]))
+        if (pb_hi - flush_lo) >= atr * 0.85 and bounce_lo >= flush_lo + atr * 0.12 and has_rej and solid_grn and broke_up and cur.close > ema_f:
+            return ("BUY", f"Fake Pullback Reversal (HL {bounce_lo:.2f} > {flush_lo:.2f}, Broke {pb_hi:.2f})")
+    return None
+
+
 def get_htf_bias(candles: Sequence[Candle]) -> Literal["BULL", "BEAR", "NEUTRAL"]:
     """Determine higher-timeframe directional bias using EMA(9/21/50)."""
     if len(candles) < 52:
@@ -732,11 +800,12 @@ def analyze_symbol(
         and not is_sideways_chop
     )
 
-    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and not (fakeout_bull or fakeout_bear or sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
+    fake_pb = detect_fake_pullback_reversal(candles, atr, fast_now, adx)
+    if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and fake_pb is None and not (fakeout_bull or fakeout_bear or sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Sideways / Range-Bound Guard (ADX {adx:.1f}, {qptp.reason})"
-    elif adx < adx_min and not (fakeout_bull or fakeout_bear or early_bull or early_bear or structure_bull or structure_bear):
+    elif adx < adx_min and fake_pb is None and not (fakeout_bull or fakeout_bear or early_bull or early_bear or structure_bull or structure_bear):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
         reason = f"Weak / Choppy Trend (ADX {adx:.1f} < {adx_min:.0f}, RSI {rsi:.1f})"
@@ -748,6 +817,10 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(94, int(89 + min(volume_ratio * 2.0, 5)))
         reason = f"Fake Breakout / Bull Trap SELL Reversal ({candle_pattern}, Rejection {max(cur_bar.high, prev_bar.high):.{prec}f} -> {cur_bar.close:.{prec}f}, ADX {adx:.1f})"
+    elif fake_pb is not None and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.45):
+        action = fake_pb[0]
+        confidence = min(94, max(89, int(87 + min(max(adx - 14.0, 0.0), 8.0))))
+        reason = f"{fake_pb[1]} (ADX {adx:.1f})"
     elif (
         bullish_cross
         and meaningful_cross
@@ -850,8 +923,19 @@ def analyze_symbol(
         htf_note = f", HTF={htf_bias}" if htf_bias else ""
         reason = f"Wait for Full Confluence (ADX {adx:.1f}, RSI {rsi:.1f}{htf_note})"
 
-    # Strictly enforce YASH indicator alignment for normal trend setups, while letting verified Fake Breakout reversals act immediately
-    is_fakeout_signal = (fakeout_bull and action == "BUY") or (fakeout_bear and action == "SELL")
+    # Strictly enforce YASH indicator alignment for normal trend setups, while letting verified Fake Breakout / Fake Pullback reversals act immediately
+    is_fakeout_signal = (
+        ((fakeout_bull or (fake_pb is not None and fake_pb[0] == "BUY")) and action == "BUY")
+        or ((fakeout_bear or (fake_pb is not None and fake_pb[0] == "SELL")) and action == "SELL")
+    )
+    if action == "BUY" and has_upper_rejection(cur_bar, atr) and not fakeout_bull:
+        action = "WAIT"
+        confidence = 44
+        reason = "Wait: Inverted Hammer / Shooting Star Upper Rejection at High"
+    elif action == "SELL" and has_lower_rejection(cur_bar, atr) and not fakeout_bear:
+        action = "WAIT"
+        confidence = 44
+        reason = "Wait: Hammer Lower Rejection at Low"
     yash_bias = qptp.direction if qptp.direction != 0 else qptp.last_marker_dir
     if action == "BUY" and yash_bias == -1 and not is_fakeout_signal:
         action = "WAIT"
@@ -862,11 +946,11 @@ def analyze_symbol(
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
     elif action == "WAIT" and not is_sideways_chop and adx >= 12.0:
-        if qptp.direction == 1 and qptp.last_marker_dir == 1 and price > qptp.pulse_line and htf_bias != "BEAR" and abs(price - qptp.pulse_line) <= atr * 3.5:
+        if qptp.direction == 1 and qptp.last_marker_dir == 1 and price > qptp.pulse_line and htf_bias != "BEAR" and abs(price - qptp.pulse_line) <= atr * 3.5 and not has_upper_rejection(cur_bar, atr):
             action = "BUY"
             confidence = min(88, int(76 + qptp.confidence_boost))
             reason = f"YASH Active Uptrend BUY ({qptp.reason})"
-        elif qptp.direction == -1 and qptp.last_marker_dir == -1 and price < qptp.pulse_line and htf_bias != "BULL" and abs(price - qptp.pulse_line) <= atr * 3.5:
+        elif qptp.direction == -1 and qptp.last_marker_dir == -1 and price < qptp.pulse_line and htf_bias != "BULL" and abs(price - qptp.pulse_line) <= atr * 3.5 and not has_lower_rejection(cur_bar, atr):
             action = "SELL"
             confidence = min(88, int(76 + qptp.confidence_boost))
             reason = f"YASH Active Downtrend SELL ({qptp.reason})"

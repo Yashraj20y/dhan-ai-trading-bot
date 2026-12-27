@@ -464,7 +464,7 @@ def register_quantbots_routes(
                 )
                 is_pattern_rev = any(
                     tag in sig.reason
-                    for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Liquidity Sweep", "Rejection", "Bounce", "Engulfing")
+                    for tag in ("Fake Breakout", "Fake Pullback", "Bull Trap", "Bear Trap", "Liquidity Sweep", "Rejection", "Bounce", "Engulfing")
                 )
                 strong_reversal = (
                     side in ("LONG", "SHORT")

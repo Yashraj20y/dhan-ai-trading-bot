@@ -19,6 +19,9 @@ from dhan_bot.scanner import (
     compute_macd,
     compute_rsi,
     compute_vwap,
+    detect_fake_pullback_reversal,
+    has_lower_rejection,
+    has_upper_rejection,
     price_precision,
 )
 from dhan_bot.trade_memory import TradeMemoryEngine
@@ -500,7 +503,7 @@ def apply_custom_strategy_signal(
     ema_s = compute_ema(closes, ema_slow_p)[-1]
     ema_macro = compute_ema(closes, min(len(closes), 50))[-1]
     rsi = compute_rsi(closes, 14)[-1]
-    atr = max(compute_atr(candles, 14), base_sig.price * 0.001)
+    atr = max(compute_atr(candles, 14), base_sig.price * (0.0003 if base_sig.timeframe == "1m" else 0.0008))
     adx = compute_adx(candles[-40:], 14)
     _, _, mh = compute_macd(closes, 12, 26, 9)
     vwap = compute_vwap(candles[-25:])
@@ -551,7 +554,8 @@ def apply_custom_strategy_signal(
         1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH BUY")
         else (-1 if (base_sig.chart_markers and base_sig.chart_markers[-1].get("text") == "YASH SELL") else 0)
     )
-    yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else last_m_dir
+    stale_m_ok = (last_m_dir == 1 and last_c.close >= last_c.open and price >= ema_f) or (last_m_dir == -1 and last_c.close <= last_c.open and price <= ema_f)
+    yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else (last_m_dir if stale_m_ok else 0)
     eff_rsi_buy_max = max(rsi_buy_max, 72.0) if (adx >= 24.0 and yash_eff_dir == 1) else rsi_buy_max
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
     eff_adx_min = min(adx_min, 11.5) if (abs(ema_f - ema_s) >= atr * 0.12) else adx_min
@@ -559,23 +563,8 @@ def apply_custom_strategy_signal(
     htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
     htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
 
-    def _is_bull_hammer(c: Candle) -> bool:
-        rng = c.high - c.low
-        if rng <= atr * 0.25:
-            return False
-        body = abs(c.close - c.open)
-        lower_wick = min(c.open, c.close) - c.low
-        upper_wick = c.high - max(c.open, c.close)
-        return lower_wick >= max(body * 1.35, rng * 0.42) and upper_wick <= rng * 0.30
-
-    def _is_bear_star(c: Candle) -> bool:
-        rng = c.high - c.low
-        if rng <= atr * 0.25:
-            return False
-        body = abs(c.close - c.open)
-        upper_wick = c.high - max(c.open, c.close)
-        lower_wick = min(c.open, c.close) - c.low
-        return upper_wick >= max(body * 1.35, rng * 0.42) and lower_wick <= rng * 0.30
+    inv_hammer_top = has_upper_rejection(last_c, atr) or (has_upper_rejection(prev_c, atr) and last_c.close < prev_c.high and not fast_bull_impulse)
+    bull_hammer_bottom = has_lower_rejection(last_c, atr) or (has_lower_rejection(prev_c, atr) and last_c.close > prev_c.low and not fast_bear_impulse)
 
     recent_red = any(c.close < c.open for c in candles[-4:-1])
     recent_green = any(c.close > c.open for c in candles[-4:-1])
@@ -591,9 +580,10 @@ def apply_custom_strategy_signal(
         and buy_room_ok
         and (not major_downtrend_bounce or yash_eff_dir == 1)
         and last_c.close > last_c.open
+        and not has_upper_rejection(last_c, atr)
         and (
-            (_is_bull_hammer(prev_c) and last_c.close > prev_c.close and (yash_eff_dir == 1 or base_sig.volume_ratio >= 0.90))
-            or (_is_bull_hammer(last_c) and yash_eff_dir == 1 and base_sig.volume_ratio >= 0.85 and (recent_red or (last_c.low - sup_px) <= atr * 1.8))
+            (has_lower_rejection(prev_c, atr) and last_c.close > prev_c.close and (yash_eff_dir == 1 or base_sig.volume_ratio >= 0.90))
+            or (has_lower_rejection(last_c, atr) and yash_eff_dir == 1 and base_sig.volume_ratio >= 0.85 and (recent_red or (last_c.low - sup_px) <= atr * 1.8))
         )
     )
     hammer_bear_reversal = (
@@ -604,9 +594,10 @@ def apply_custom_strategy_signal(
         and sell_room_ok
         and (not major_uptrend_pullback or yash_eff_dir == -1)
         and last_c.close < last_c.open
+        and not has_lower_rejection(last_c, atr)
         and (
-            (_is_bear_star(prev_c) and last_c.close < prev_c.close and (yash_eff_dir == -1 or base_sig.volume_ratio >= 0.90))
-            or (_is_bear_star(last_c) and yash_eff_dir == -1 and base_sig.volume_ratio >= 0.85 and (recent_green or (res_px - last_c.high) <= atr * 1.8))
+            (has_upper_rejection(prev_c, atr) and last_c.close < prev_c.close and (yash_eff_dir == -1 or base_sig.volume_ratio >= 0.90))
+            or (has_upper_rejection(last_c, atr) and yash_eff_dir == -1 and base_sig.volume_ratio >= 0.85 and (recent_green or (res_px - last_c.high) <= atr * 1.8))
         )
     )
 
@@ -659,6 +650,7 @@ def apply_custom_strategy_signal(
     bull_ok = (not is_sideways_chop) and (hammer_bull_reversal or (
         allow_buy
         and htf_allow_buy
+        and not inv_hammer_top
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
         and ema_f > ema_s
         and (price > ema_macro or (adx >= 14.0 and yash_eff_dir == 1))
@@ -674,6 +666,7 @@ def apply_custom_strategy_signal(
     bear_ok = (not is_sideways_chop) and (hammer_bear_reversal or (
         allow_sell
         and htf_allow_sell
+        and not bull_hammer_bottom
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
         and ema_f < ema_s
         and (price < ema_macro or (yash_eff_dir == -1 and adx >= 14.0))
@@ -687,9 +680,35 @@ def apply_custom_strategy_signal(
         and intel_sell_ok
     ))
 
+    fake_pb = detect_fake_pullback_reversal(candles, atr, ema_f, adx)
+    if fake_pb is not None and base_sig.volume_ratio >= 0.45:
+        fp_act, fp_reason = fake_pb
+        if (fp_act == "SELL" and allow_sell) or (fp_act == "BUY" and allow_buy):
+            micro_buf = 10 ** -prec
+            fp_entry = round(price + (micro_buf if fp_act == "SELL" else -micro_buf), prec)
+            fp_sl, fp_tp1, fp_tp2, fp_tp3 = calibrate_custom_levels(
+                fp_act, fp_entry, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
+            )
+            fp_conf = min(95, max(89, int(87 + min(max(adx - 14.0, 0.0), 8.0))))
+            fp_mk = {"ts": last_c.ts, "price": round(last_c.high if fp_act == "SELL" else last_c.low, prec), "text": f"YASH {fp_act}", "side": fp_act}
+            fp_markers = list(base_sig.chart_markers or []) + [fp_mk]
+            return _enrich(base_sig.model_copy(
+                update={
+                    "action": fp_act,
+                    "confidence": fp_conf,
+                    "entry_price": fp_entry,
+                    "stop_loss": fp_sl,
+                    "target_1": fp_tp1,
+                    "target_2": fp_tp2,
+                    "target_3": fp_tp3,
+                    "chart_markers": fp_markers[-8:],
+                    "reason": f"YASH Custom Strategy {fp_act} ({fp_reason})",
+                }
+            ))
+
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and is_fakeout_rev:
-        if (base_sig.action == "BUY" and allow_buy) or (base_sig.action == "SELL" and allow_sell):
+        if (base_sig.action == "BUY" and allow_buy and not inv_hammer_top) or (base_sig.action == "SELL" and allow_sell and not bull_hammer_bottom):
             return _enrich(base_sig)
 
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
@@ -788,6 +807,9 @@ def apply_custom_strategy_signal(
         intel_avail
         and allow_buy
         and htf_allow_buy
+        and last_c.close > last_c.open
+        and not inv_hammer_top
+        and price >= (ema_f - atr * 0.85)
         and bool(th_i.get("wyckoff_spring"))
         and (yash_eff_dir == 1 or (not major_downtrend_bounce and base_sig.volume_ratio >= 1.15))
     )
@@ -795,6 +817,9 @@ def apply_custom_strategy_signal(
         intel_avail
         and allow_sell
         and htf_allow_sell
+        and last_c.close < last_c.open
+        and not bull_hammer_bottom
+        and price <= (ema_f + atr * 0.85)
         and bool(th_i.get("wyckoff_utad"))
         and (yash_eff_dir == -1 or (not major_uptrend_pullback and base_sig.volume_ratio >= 1.15))
     )
@@ -845,9 +870,9 @@ def apply_custom_strategy_signal(
                 }
             ))
     if not is_sideways_chop and "Sideways" not in (base_sig.reason or "") and base_sig.confidence >= 84:
-        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1) and trend_buy_room_ok and not_chasing_bull and intel_buy_ok and extra_bull_ok:
+        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and not inv_hammer_top and (not major_downtrend_bounce or yash_eff_dir == 1) and trend_buy_room_ok and not_chasing_bull and intel_buy_ok and extra_bull_ok:
             return _enrich(base_sig)
-        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1) and trend_sell_room_ok and not_chasing_bear and intel_sell_ok and extra_bear_ok:
+        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and not bull_hammer_bottom and (not major_uptrend_pullback or yash_eff_dir == -1) and trend_sell_room_ok and not_chasing_bear and intel_sell_ok and extra_bear_ok:
             return _enrich(base_sig)
     return _enrich(base_sig.model_copy(
         update={
