@@ -4198,6 +4198,63 @@ def test_inverted_hammer_veto_and_fake_pullback_reversal_fast_sell(tmp_path: Pat
         assert any("TAKE SELL SIDE TRADE: BTC/USDT" in m for m in sent_msgs)
 
 
+def test_tp1_cushion_prevents_be_wick_exit_and_locks_against_midrun_flip(tmp_path: Path) -> None:
+    """TP1 BE cushion survives minor entry retest, blocks mid-run flips after TP1, and syncs watch on load."""
+    import json
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # After TP1 is reached at 49225, a brief dip to 49193 (2 pts below 49195 entry) must survive via BE cushion
+    bars = _candles([49185.0 + (i % 4) * 3.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    tp1_bar = Candle(ts=ts_last + 60, open=49200.0, high=49230.0, low=49198.0, close=49228.0, volume=10.0)
+    retest_bar = Candle(ts=ts_last + 120, open=49225.0, high=49226.0, low=49192.5, close=49193.0, volume=10.0)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 90,
+                    "entry": 49195.0,
+                    "sl": 49140.0,
+                    "tp1": 49225.0,
+                    "tp2": 49250.0,
+                    "tp3": 49275.0,
+                    "ob_low": 49180.0,
+                    "ob_high": 49195.0,
+                    "reason": "YASH Custom Strategy BUY",
+                    "wait_streak": 0,
+                    "opened_bar_ts": ts_last - 120,
+                    "last_bar_ts": ts_last,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    feed = _FakeFeed(bars + [tp1_bar])
+    app = create_app(cfg, public_feed=feed)
+    with TestClient(app) as tc:
+        r1 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+        assert r1["side"] == "LONG"
+        assert 49185.0 <= r1["sl"] < 49195.0  # BE cushion just under Entry, not 0.00 hair-trigger
+
+        # Minor 2-pt retest below exact Entry survives cleanly toward TP2/TP3 instead of stopping out
+        feed.candles = bars + [tp1_bar, retest_bar]
+        r2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+        assert r2["side"] == "LONG" and r2["action"] == "BUY"
+
+    dash = (Path(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
+    assert "fetch('/api/qb/watch')" in dash
+
+
+
 
 
 

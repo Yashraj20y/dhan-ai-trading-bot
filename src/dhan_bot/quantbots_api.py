@@ -440,14 +440,16 @@ def register_quantbots_routes(
                     f"Adjust the Trail — SL moved to TP1 (<code>{h_tp1}</code>)!"
                 )
             elif tp1_hit and not held.get("tp1_done"):
+                be_cushion = round(min(atr * 0.25, abs(h_tp1 - h_entry) * 0.25), prec) if tf_n == "1m" else 0.0
+                be_sl = round((h_entry - be_cushion) if h_side == "LONG" else (h_entry + be_cushion), prec)
                 held["tp1_done"] = True
-                held["sl"] = h_entry
-                h_sl = h_entry
+                held["sl"] = be_sl
+                h_sl = be_sl
                 _save_active_signals()
-                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Breakeven ({h_entry})", "lime")
+                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to BE Cushion ({be_sl})", "lime")
                 _fire_telegram(
                     f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>Breakeven ({h_entry})</b>!"
+                    f"Adjust the Trail — SL moved to <b>BE Cushion ({be_sl})</b>!"
                 )
 
             if held is not None:
@@ -464,7 +466,7 @@ def register_quantbots_routes(
                 )
                 is_pattern_rev = any(
                     tag in sig.reason
-                    for tag in ("Fake Breakout", "Fake Pullback", "Bull Trap", "Bear Trap", "Liquidity Sweep", "Rejection", "Bounce", "Engulfing")
+                    for tag in ("Fake Breakout", "Fake Pullback", "Bull Trap", "Bear Trap", "Liquidity Sweep")
                 )
                 strong_reversal = (
                     side in ("LONG", "SHORT")
@@ -476,7 +478,12 @@ def register_quantbots_routes(
                             and sig.confidence >= 90
                             and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
                         )
-                        or (pattern_held_ok and is_pattern_rev and sig.confidence >= 88 and (sig.volume_ratio <= 0 or sig.volume_ratio >= 0.75))
+                        or (
+                            pattern_held_ok
+                            and is_pattern_rev
+                            and sig.confidence >= 89
+                            and (sig.volume_ratio <= 0 or sig.volume_ratio >= 0.85)
+                        )
                     )
                 )
                 if sl_hit:

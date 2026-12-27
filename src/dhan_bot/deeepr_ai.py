@@ -680,8 +680,8 @@ def apply_custom_strategy_signal(
         and intel_sell_ok
     ))
 
-    fake_pb = detect_fake_pullback_reversal(candles, atr, ema_f, adx)
-    if fake_pb is not None and base_sig.volume_ratio >= 0.45:
+    fake_pb = detect_fake_pullback_reversal(candles, atr, ema_f, adx, ema_s=ema_s)
+    if fake_pb is not None and base_sig.volume_ratio >= 0.80:
         fp_act, fp_reason = fake_pb
         if (fp_act == "SELL" and allow_sell) or (fp_act == "BUY" and allow_buy):
             micro_buf = 10 ** -prec

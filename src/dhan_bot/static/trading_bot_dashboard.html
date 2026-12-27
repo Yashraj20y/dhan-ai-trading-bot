@@ -3550,11 +3550,22 @@
         });
         if (timer) clearInterval(timer);
         timer = setInterval(stepSim, 3000);
-        if (state.live && state.autoScanActive && !isScanning) {
-          fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
-        }
+        fetch('/api/qb/watch').then(r => r.ok ? r.json() : null).then(w => {
+          if (w && w.active) {
+            state.autoScanActive = true;
+            const scLbl = document.getElementById('scanChartLabel');
+            if (scLbl) scLbl.textContent = 'Auto-Scan ON';
+          }
+          if ((state.live && (state.autoScanActive || (w && w.active))) || state.scanResult) {
+            fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
+          }
+        }).catch(() => {
+          if ((state.live && state.autoScanActive) || state.scanResult) {
+            fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
+          }
+        });
         setInterval(() => {
-          if (state.live && state.autoScanActive && !isScanning && !autoScanInFlight) {
+          if (state.live && (state.autoScanActive || state.scanResult) && !isScanning && !autoScanInFlight) {
             finalizeChartScan(true);
           }
         }, 4000);

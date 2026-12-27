@@ -387,16 +387,22 @@ def detect_fake_pullback_reversal(
     atr: float,
     ema_f: float,
     adx: float,
+    ema_s: float | None = None,
 ) -> tuple[Literal["BUY", "SELL"], str] | None:
-    """Detect fast top/bottom reversals where a weak Lower-High / Higher-Low bounce fails (Fake Pullback)."""
-    if len(candles) < 12 or adx < 14.0 or atr <= 0:
+    """Detect fast top/bottom reversals where an extended climax wave makes a weak LH/HL bounce that fails."""
+    if len(candles) < 12 or adx < 16.0 or atr <= 0:
         return None
     cur = candles[-1]
     prev = candles[-2]
     rng = max(cur.high - cur.low, 1e-9)
     win = candles[-11:-1]
+    eff_slow = (
+        ema_s
+        if ema_s is not None
+        else compute_ema([c.close for c in candles[:-1]], min(len(candles) - 1, 21))[-1]
+    )
 
-    # Bearish Fake Pullback: climax high -> dip to pb_low -> Lower-High bounce w/ upper rejection/inverted hammer -> red breakdown
+    # Bearish Fake Pullback: climax high well above EMA21 -> dip to pb_low -> Lower-High bounce w/ upper rejection -> red breakdown
     hi_idx = max(range(len(win)), key=lambda k: win[k].high)
     if 1 <= hi_idx <= len(win) - 3:
         spike_hi = win[hi_idx].high
@@ -408,10 +414,18 @@ def detect_fake_pullback_reversal(
         has_rej = any(has_upper_rejection(c, atr) for c in bounce_bars) or has_upper_rejection(win[hi_idx], atr)
         solid_red = cur.close < cur.open and (cur.open - cur.close) >= atr * 0.30 and cur.close <= cur.low + rng * 0.35
         broke_fail = cur.close < pb_low or (cur.close < prev.open and cur.close < ema_f and any(has_upper_rejection(c, atr) for c in bounce_bars[-2:]))
-        if (spike_hi - pb_low) >= atr * 0.85 and bounce_hi <= spike_hi - atr * 0.12 and has_rej and solid_red and broke_fail and cur.close < ema_f:
+        if (
+            (spike_hi - eff_slow) >= atr * 1.15
+            and (spike_hi - pb_low) >= atr * 1.30
+            and bounce_hi <= spike_hi - atr * 0.12
+            and has_rej
+            and solid_red
+            and broke_fail
+            and cur.close < ema_f
+        ):
             return ("SELL", f"Fake Pullback Reversal (LH {bounce_hi:.2f} < {spike_hi:.2f}, Broke {pb_low:.2f})")
 
-    # Bullish Fake Pullback: flush low -> bounce to pb_hi -> Higher-Low dip w/ lower rejection/hammer -> green breakout
+    # Bullish Fake Pullback: flush low well below EMA21 -> bounce to pb_hi -> Higher-Low dip w/ lower rejection -> green breakout
     lo_idx = min(range(len(win)), key=lambda k: win[k].low)
     if 1 <= lo_idx <= len(win) - 3:
         flush_lo = win[lo_idx].low
@@ -423,7 +437,15 @@ def detect_fake_pullback_reversal(
         has_rej = any(has_lower_rejection(c, atr) for c in bounce_bars) or has_lower_rejection(win[lo_idx], atr)
         solid_grn = cur.close > cur.open and (cur.close - cur.open) >= atr * 0.30 and cur.close >= cur.high - rng * 0.35
         broke_up = cur.close > pb_hi or (cur.close > prev.open and cur.close > ema_f and any(has_lower_rejection(c, atr) for c in bounce_bars[-2:]))
-        if (pb_hi - flush_lo) >= atr * 0.85 and bounce_lo >= flush_lo + atr * 0.12 and has_rej and solid_grn and broke_up and cur.close > ema_f:
+        if (
+            (eff_slow - flush_lo) >= atr * 1.15
+            and (pb_hi - flush_lo) >= atr * 1.30
+            and bounce_lo >= flush_lo + atr * 0.12
+            and has_rej
+            and solid_grn
+            and broke_up
+            and cur.close > ema_f
+        ):
             return ("BUY", f"Fake Pullback Reversal (HL {bounce_lo:.2f} > {flush_lo:.2f}, Broke {pb_hi:.2f})")
     return None
 
@@ -800,7 +822,7 @@ def analyze_symbol(
         and not is_sideways_chop
     )
 
-    fake_pb = detect_fake_pullback_reversal(candles, atr, fast_now, adx)
+    fake_pb = detect_fake_pullback_reversal(candles, atr, fast_now, adx, ema_s=slow_now)
     if is_sideways_chop or (qptp.direction == 0 and qptp.pinpoint_signal == "NONE" and adx < 14.5 and fake_pb is None and not (fakeout_bull or fakeout_bear or sweep_bull or sweep_bear or sup_bounce_bull or res_reject_bear)):
         action: Literal["BUY", "SELL", "WAIT"] = "WAIT"
         confidence = 40
@@ -817,7 +839,7 @@ def analyze_symbol(
         action = "SELL"
         confidence = min(94, int(89 + min(volume_ratio * 2.0, 5)))
         reason = f"Fake Breakout / Bull Trap SELL Reversal ({candle_pattern}, Rejection {max(cur_bar.high, prev_bar.high):.{prec}f} -> {cur_bar.close:.{prec}f}, ADX {adx:.1f})"
-    elif fake_pb is not None and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.45):
+    elif fake_pb is not None and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.80):
         action = fake_pb[0]
         confidence = min(94, max(89, int(87 + min(max(adx - 14.0, 0.0), 8.0))))
         reason = f"{fake_pb[1]} (ADX {adx:.1f})"
