@@ -101,11 +101,29 @@ def register_quantbots_routes(
     agents_file = Path(getattr(cfg, "data_dir", "data")) / "qb_agents.json"
 
     def _load_agents() -> list[dict[str, Any]]:
+        default_by_id = {str(a["id"]): dict(a) for a in DEFAULT_AGENTS}
         try:
             if agents_file.exists():
                 raw = json.loads(agents_file.read_text(encoding="utf-8"))
                 if isinstance(raw, list) and raw:
-                    return raw
+                    seen: set[str] = set()
+                    merged: list[dict[str, Any]] = []
+                    for item in raw:
+                        if not isinstance(item, dict) or not item.get("id"):
+                            continue
+                        aid = str(item["id"])
+                        seen.add(aid)
+                        base_def = default_by_id.get(aid)
+                        if base_def:
+                            if not str(item.get("condition") or "").strip() and base_def.get("condition"):
+                                item = {**item, "condition": base_def["condition"]}
+                            if "trades" not in item and "trades" in base_def:
+                                item = {**item, "trades": base_def["trades"]}
+                        merged.append(item)
+                    for a in DEFAULT_AGENTS:
+                        if str(a["id"]) not in seen:
+                            merged.append(dict(a))
+                    return merged
         except Exception:
             pass
         return [dict(a) for a in DEFAULT_AGENTS]
