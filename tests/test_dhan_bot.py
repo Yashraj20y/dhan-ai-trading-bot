@@ -4089,12 +4089,12 @@ def test_custom_strategy_atr_scalp_targets_room_filter_and_memory_tp_preservatio
     assert adjusted.stop_loss > 49430.0
     assert adjusted.target_1 == 49360.0 and adjusted.target_2 == 49345.0 and adjusted.target_3 == 49330.0
 
-    # 4. Dashboard continuous auto-scan guards present
+    # 4. Dashboard Auto-Scan toggle button & continuous scan guards present
     from pathlib import Path as _P
     dash = (_P(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
     assert "autoScanInFlight" in dash
     assert "lastScanAt" in dash
-    assert "'Auto-Scan ON'" in dash
+    assert 'id="autoScanBtn"' in dash and 'id="autoScanState"' in dash
     assert "mk.ts || mk.time" in dash
 
 

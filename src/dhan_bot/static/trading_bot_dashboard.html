@@ -843,6 +843,12 @@
           <span id="heatmapState" class="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-400">OFF</span>
         </button>
 
+        <button id="autoScanBtn" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime" title="Toggle Continuous Auto-Scan">
+          <i data-lucide="repeat" class="w-3.5 h-3.5 text-zinc-400"></i>
+          Auto-Scan
+          <span id="autoScanState" class="px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-400">OFF</span>
+        </button>
+
         <button id="scanChartBtn" class="lime-btn-anim flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-bold bg-qb-lime text-qb-bg shadow-lg shadow-qb-lime/15">
           <i data-lucide="scan" class="w-3.5 h-3.5 stroke-[2.5]"></i>
           <span id="scanChartLabel">Scan chart</span>
@@ -2152,6 +2158,24 @@
         }
       }
 
+      function updateAutoScanUI() {
+        const btn = document.getElementById('autoScanBtn');
+        const badge = document.getElementById('autoScanState');
+        if (badge) {
+          badge.textContent = state.autoScanActive ? 'ON' : 'OFF';
+          badge.className = state.autoScanActive
+            ? 'px-1.5 py-0.5 rounded bg-qb-lime text-[10px] font-mono font-bold text-qb-bg'
+            : 'px-1.5 py-0.5 rounded bg-zinc-800 text-[10px] font-mono text-zinc-400';
+        }
+        if (btn) {
+          btn.className = state.autoScanActive
+            ? 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-qb-limeDim border border-qb-lime/50 text-qb-lime'
+            : 'flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-qb-card border border-qb-border text-zinc-200 hover:border-qb-lime';
+        }
+        const scLbl = document.getElementById('scanChartLabel');
+        if (scLbl && !isScanning) scLbl.textContent = 'Scan chart';
+      }
+
       function syncServerWatch() {
         try {
           fetch('/api/qb/watch', {
@@ -2172,8 +2196,6 @@
       function runChartScan() {
         if (isScanning) return;
         state.live = true;
-        state.autoScanActive = true;
-        syncServerWatch();
         const scLbl = document.getElementById('scanChartLabel');
         if (scLbl) scLbl.textContent = 'Scanning...';
         const simBtn = document.getElementById('toggleSimBtn');
@@ -2227,7 +2249,7 @@
             console.error(e);
           } finally {
             isScanning = false;
-            if (scLbl) scLbl.textContent = state.autoScanActive ? 'Auto-Scan ON' : 'Scan chart';
+            if (scLbl) scLbl.textContent = 'Scan chart';
             if (spWrap) spWrap.classList.add('hidden');
           }
         }, 680);
@@ -3039,6 +3061,22 @@
           drawChart();
         });
 
+        const autoScanBtnEl = document.getElementById('autoScanBtn');
+        if (autoScanBtnEl) {
+          autoScanBtnEl.addEventListener('click', () => {
+            state.autoScanActive = !state.autoScanActive;
+            if (state.autoScanActive) state.live = true;
+            updateAutoScanUI();
+            syncServerWatch();
+            savePersistedScanState();
+            if (state.autoScanActive && !isScanning && !autoScanInFlight) {
+              finalizeChartScan(true);
+            }
+            renderAnalysisCard();
+            toast(`Auto-Scan ${state.autoScanActive ? 'ON (Continuous)' : 'OFF (Manual Only)'}`, state.autoScanActive ? 'lime' : 'info');
+          });
+        }
+
         document.getElementById('heatmapBtn').addEventListener('click', () => {
           state.heatmap = !state.heatmap;
           const hs = document.getElementById('heatmapState');
@@ -3109,6 +3147,7 @@
         const doReset = async (allPairs) => {
           state.live = true;
           state.autoScanActive = false;
+          updateAutoScanUI();
           syncServerWatch();
           const scLbl = document.getElementById('scanChartLabel');
           if (scLbl) scLbl.textContent = 'Scan chart';
@@ -3508,9 +3547,11 @@
           state.scanResult = state.scansByPair[state.pair] || null;
           if (p.autoScanActive) {
             state.autoScanActive = true;
-            const scLbl = document.getElementById('scanChartLabel');
-            if (scLbl) scLbl.textContent = 'Auto-Scan ON';
+            updateAutoScanUI();
             syncServerWatch();
+          } else {
+            state.autoScanActive = false;
+            updateAutoScanUI();
           }
         } catch (e) {}
       }
@@ -3556,19 +3597,19 @@
         fetch('/api/qb/watch').then(r => r.ok ? r.json() : null).then(w => {
           if (w && w.active) {
             state.autoScanActive = true;
-            const scLbl = document.getElementById('scanChartLabel');
-            if (scLbl) scLbl.textContent = 'Auto-Scan ON';
           }
-          if ((state.live && (state.autoScanActive || (w && w.active))) || state.scanResult) {
+          updateAutoScanUI();
+          if (state.live && state.autoScanActive) {
             fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
           }
         }).catch(() => {
-          if ((state.live && state.autoScanActive) || state.scanResult) {
+          updateAutoScanUI();
+          if (state.live && state.autoScanActive) {
             fetchLiveCandles(state.pair, state.tf).then(() => finalizeChartScan(true));
           }
         });
         setInterval(() => {
-          if (state.live && (state.autoScanActive || state.scanResult) && !isScanning && !autoScanInFlight) {
+          if (state.live && state.autoScanActive && !isScanning && !autoScanInFlight) {
             finalizeChartScan(true);
           }
         }, 4000);
