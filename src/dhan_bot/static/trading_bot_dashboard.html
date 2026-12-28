@@ -2651,12 +2651,27 @@
               });
               if (r.ok) {
                 const d = await r.json();
-                if (d.agent && typeof d.agent.active === 'boolean') {
+                if (Array.isArray(d.agents) && d.agents.length) {
+                  state.agents = d.agents.map(ba => {
+                    const local = state.agents.find(x => x.id === ba.id);
+                    return {
+                      id: ba.id,
+                      name: ba.name || (local ? local.name : ba.id),
+                      pair: ba.pair || (local ? local.pair : 'ALL'),
+                      running: Boolean(ba.active),
+                      winRate: Number(ba.winRate ?? (local ? local.winRate : 70)),
+                      pnl: Number(ba.pnl ?? (local ? local.pnl : 0)),
+                      trades: Number(ba.trades ?? (local ? local.trades : 12)),
+                    };
+                  });
+                  renderAgents();
+                  savePersistedScanState();
+                } else if (d.agent && typeof d.agent.active === 'boolean') {
                   ag.running = d.agent.active;
                   renderAgents();
                   savePersistedScanState();
                 }
-                toast(`${ag.name} ${ag.running ? 'LIVE' : 'PAUSED'}`, ag.running ? 'lime' : 'info');
+                toast(`${ag.name} ${ag.running ? 'LIVE (Exclusive)' : 'PAUSED'}`, ag.running ? 'lime' : 'info');
                 if (state.live && !isScanning) finalizeChartScan(true);
               } else {
                 ag.running = !ag.running;

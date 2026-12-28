@@ -400,32 +400,30 @@ def register_quantbots_routes(
         intel = analyze_market_intelligence(sym, tf_n, eval_bars, base_reason=sig.reason, dhan_segment=seg, micro=micro)
         custom_rule = str(getattr(app.state, "custom_strategy_rule", "") or "").strip()
         agents_list = list(getattr(app.state, "qb_agents", []) or [])
-        yash_agent = next((a for a in agents_list if str(a.get("id")) == "yash-custom"), None)
-        yash_active = True if yash_agent is None else bool(yash_agent.get("active", True))
-        alt_agent = next(
-            (a for a in agents_list if str(a.get("id")) != "yash-custom" and bool(a.get("active", False)) and str(a.get("condition") or "").strip()),
-            None,
-        )
-        if custom_rule and yash_active:
-            sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None, intel=intel)
-        elif (not yash_active) and alt_agent is not None:
-            alt_name = str(alt_agent.get("name") or "Active Strategy").strip()
-            alt_rule = str(alt_agent.get("condition") or "").strip()
+        active_agent = next((a for a in agents_list if bool(a.get("active", False))), None)
+        yash_active = active_agent is not None and str(active_agent.get("id")) == "yash-custom"
+        if active_agent is None:
+            sig = sig.model_copy(
+                update={
+                    "action": "WAIT",
+                    "confidence": 45,
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "target_1": None,
+                    "target_2": None,
+                    "target_3": None,
+                    "reason": "All strategy agents paused — start an agent to scan",
+                }
+            )
+        elif yash_active:
+            eff_rule = custom_rule or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
+            sig = apply_custom_strategy_signal(eff_rule, sig, eval_bars, htf_bias=None, intel=intel)
+        else:
+            alt_name = str(active_agent.get("name") or "Active Strategy").strip()
+            alt_rule = str(active_agent.get("condition") or "").strip() or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
             sig = apply_custom_strategy_signal(alt_rule, sig, eval_bars, htf_bias=None, intel=intel)
             updated_reason = (sig.reason or "").replace("YASH Custom Strategy", alt_name).replace("YASH ", "")
             sig = sig.model_copy(update={"reason": updated_reason})
-        elif not yash_active:
-            sig = sig.model_copy(update={"reason": (sig.reason or "").replace("YASH ", "Quant AI ")})
-            if intel.get("available"):
-                merged = list(sig.ai_factors or []) + [
-                    f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
-                ]
-                sig = sig.model_copy(update={"ai_factors": merged[:14]})
-        elif intel.get("available"):
-            merged = list(sig.ai_factors or []) + [
-                f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
-            ]
-            sig = sig.model_copy(update={"ai_factors": merged[:14]})
         if memory is not None:
             sig, _ = memory.apply_rules(sig, htf_bias=None)
         closes = [c.close for c in eval_bars]
@@ -1073,10 +1071,12 @@ def register_quantbots_routes(
         agent_id = str(body.get("id") or "").strip()
         for ag in app.state.qb_agents:
             if str(ag["id"]) == agent_id:
-                if "active" in body and body["active"] is not None:
-                    ag["active"] = bool(body["active"])
-                else:
-                    ag["active"] = not bool(ag["active"])
+                new_state = bool(body["active"]) if ("active" in body and body["active"] is not None) else (not bool(ag["active"]))
+                ag["active"] = new_state
+                if new_state:
+                    for other in app.state.qb_agents:
+                        if str(other["id"]) != agent_id:
+                            other["active"] = False
                 _save_agents()
                 _reset_qb_signals()
                 return {"agent": ag, "agents": app.state.qb_agents}

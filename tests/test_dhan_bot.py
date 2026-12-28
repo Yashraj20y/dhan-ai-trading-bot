@@ -4407,6 +4407,15 @@ def test_pausing_yash_agent_switches_scan_to_active_alternative_agent(tmp_path: 
         assert "YASH" not in body["reason"]
         assert "EMA Trend Follower" in body["reason"]
 
+        # Starting break-3 must automatically pause trend-1 and run ADX Momentum Scalper exclusively
+        t3 = tc.post("/api/agents/toggle", json={"id": "break-3", "active": True})
+        assert t3.status_code == 200
+        agents_after = {a["id"]: a["active"] for a in t3.json()["agents"]}
+        assert agents_after["break-3"] is True and agents_after["trend-1"] is False and agents_after["yash-custom"] is False
+        sc2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert sc2.status_code == 200
+        assert "ADX Momentum Scalper" in sc2.json()["reason"]
+
 
 @pytest.mark.asyncio
 async def test_active_signal_trails_tp1_be_when_autoscan_off_without_opening_new_trades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
