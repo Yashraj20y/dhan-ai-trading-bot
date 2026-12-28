@@ -1036,8 +1036,7 @@ class PublicNSEFeed:
                         smoothed.append(Candle(ts=b.ts, open=c_px, high=c_px, low=c_px, close=c_px, volume=b.volume))
                         continue
                     is_adj = (b.ts - prev_b.ts) <= step * 2
-                    same_dir = (b.close - prev_c) * (b.close - b.open) > 0 or abs(b.close - b.open) < 0.08
-                    if is_adj and same_dir and 0.05 < abs(b.open - prev_c) <= max(2.5, prev_c * 0.001):
+                    if is_adj and 0.01 < abs(b.open - prev_c) <= max(3.5, prev_c * 0.0012):
                         o = round(prev_c, 3)
                         smoothed.append(Candle(ts=b.ts, open=o, high=round(max(b.high, o, b.close), 3), low=round(min(b.low, o, b.close), 3), close=b.close, volume=b.volume))
                     else:

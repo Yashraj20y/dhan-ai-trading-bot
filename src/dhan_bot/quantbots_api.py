@@ -578,7 +578,7 @@ def register_quantbots_routes(
                 entry = sig.entry_price or round(closes[-1], prec)
                 sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
                 raw_risk = max(abs(entry - sl), entry * 0.001)
-                tp_m = (0.55, 0.95, 1.40) if tf_n == "1m" else (0.95, 1.75, 2.60)
+                tp_m = (0.62, 1.12, 1.62) if tf_n == "1m" else (0.95, 1.75, 2.60)
                 tp1 = sig.target_1 or round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
                 tp2 = sig.target_2 or round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
                 tp3 = sig.target_3 or round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
