@@ -1870,8 +1870,11 @@
         let maxP = Math.max(...candles.map(c => c.h));
         const hasActiveLevels = state.scanResult && state.scanResult.pair === state.pair && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT';
         if (hasActiveLevels) {
-          minP = Math.min(minP, state.scanResult.sl);
-          maxP = Math.max(maxP, state.scanResult.tp3 || state.scanResult.tp);
+          const lvls = [state.scanResult.sl, state.scanResult.entry, state.scanResult.tp1, state.scanResult.tp2, state.scanResult.tp3, state.scanResult.tp].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+          if (lvls.length) {
+            minP = Math.min(minP, ...lvls);
+            maxP = Math.max(maxP, ...lvls);
+          }
         }
         const padP = (maxP - minP) * 0.08 || maxP * 0.01;
         minP -= padP; maxP += padP;

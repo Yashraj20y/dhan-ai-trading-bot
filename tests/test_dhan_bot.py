@@ -4381,6 +4381,8 @@ def test_audit_backtest_short_window_order_validation_and_close_id(tmp_path: Pat
     dash = (Path(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
     assert "closePos(b.dataset.closeId)" in dash
     assert "closePos(Number(b.dataset.closeId))" not in dash
+    assert "Math.max(maxP, ...lvls)" in dash and "Math.min(minP, ...lvls)" in dash
+
 
 
 
