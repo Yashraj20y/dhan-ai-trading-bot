@@ -854,16 +854,22 @@ def analyze_symbol(
     res_reject_bear = (
         max(c.high for c in candles[-4:]) >= res_30 - atr * 0.35
         and cur_bar.close < cur_bar.open
+        and bar_body >= atr * 0.15
         and price < fast_now
         and (prev_bar.close <= prev_bar.open or cur_bar.close < prev_bar.low)
+        and scalp_vol_ok
+        and rsi >= 32.0
         and htf_bias != "BULL"
         and not is_sideways_chop
     )
     sup_bounce_bull = (
         min(c.low for c in candles[-4:]) <= sup_30 + atr * 0.35
         and cur_bar.close > cur_bar.open
+        and bar_body >= atr * 0.15
         and price > fast_now
         and (prev_bar.close >= prev_bar.open or cur_bar.close > prev_bar.high)
+        and scalp_vol_ok
+        and rsi <= 68.0
         and htf_bias != "BEAR"
         and not is_sideways_chop
     )
@@ -1013,12 +1019,30 @@ def analyze_symbol(
         action = "WAIT"
         confidence = 44
         reason = f"Wait: YASH Indicator is Uptrend ({qptp.reason})"
-    elif action == "WAIT" and not is_sideways_chop and adx >= 12.0:
-        if qptp.direction == 1 and qptp.last_marker_dir == 1 and price > qptp.pulse_line and htf_bias != "BEAR" and abs(price - qptp.pulse_line) <= atr * 3.5 and not has_upper_rejection(cur_bar, atr):
+    elif action == "WAIT" and not is_sideways_chop and adx >= 12.0 and "Sideways" not in qptp.reason and not_overextended:
+        if (
+            qptp.direction == 1
+            and qptp.last_marker_dir == 1
+            and price > qptp.pulse_line
+            and htf_bias != "BEAR"
+            and abs(price - qptp.pulse_line) <= atr * 3.5
+            and cur_bar.close > cur_bar.open
+            and scalp_vol_ok
+            and not has_upper_rejection(cur_bar, atr)
+        ):
             action = "BUY"
             confidence = min(88, int(76 + qptp.confidence_boost))
             reason = f"YASH Active Uptrend BUY ({qptp.reason})"
-        elif qptp.direction == -1 and qptp.last_marker_dir == -1 and price < qptp.pulse_line and htf_bias != "BULL" and abs(price - qptp.pulse_line) <= atr * 3.5 and not has_lower_rejection(cur_bar, atr):
+        elif (
+            qptp.direction == -1
+            and qptp.last_marker_dir == -1
+            and price < qptp.pulse_line
+            and htf_bias != "BULL"
+            and abs(price - qptp.pulse_line) <= atr * 3.5
+            and cur_bar.close < cur_bar.open
+            and scalp_vol_ok
+            and not has_lower_rejection(cur_bar, atr)
+        ):
             action = "SELL"
             confidence = min(88, int(76 + qptp.confidence_boost))
             reason = f"YASH Active Downtrend SELL ({qptp.reason})"

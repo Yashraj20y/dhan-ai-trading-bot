@@ -902,6 +902,10 @@ def register_quantbots_routes(
         entry = float(body.get("entry") or (bars[-1].close if bars else 0.0))
         if entry <= 0:
             raise HTTPException(status_code=503, detail=f"Live price unavailable for {pair}")
+        if sl is not None and (sl <= 0 or (side == "BUY" and sl >= entry) or (side == "SELL" and sl <= entry)):
+            raise HTTPException(status_code=400, detail="Invalid Stop Loss relative to Entry and Side.")
+        if tp is not None and (tp <= 0 or (side == "BUY" and tp <= entry) or (side == "SELL" and tp >= entry)):
+            raise HTTPException(status_code=400, detail="Invalid Take Profit relative to Entry and Side.")
         risk = max(entry * 0.012, 0.01)
         sign = 1 if side == "BUY" else -1
         sl_px = sl if sl is not None else round(entry - sign * risk, 4)

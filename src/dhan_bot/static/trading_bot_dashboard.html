@@ -2446,7 +2446,7 @@
                 <button data-close-id="${p.id}" class="close-pos-btn px-2.5 py-1 rounded-lg bg-qb-card border border-qb-border hover:border-qb-red text-zinc-200 hover:text-qb-red text-[11px]">Close</button>
               </div>`;
           }).join('');
-          posEl.querySelectorAll('.close-pos-btn').forEach(b => b.addEventListener('click', () => closePos(Number(b.dataset.closeId))));
+          posEl.querySelectorAll('.close-pos-btn').forEach(b => b.addEventListener('click', () => closePos(b.dataset.closeId)));
         }
 
         // Recent scan trades

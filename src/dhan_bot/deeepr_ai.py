@@ -162,7 +162,7 @@ def answer_copilot_query(
     verdict = build_deeepr_verdict(sig, memory)
 
     q_low = q.lower()
-    intel = build_deeepr_verdict(sig, memory).get("intelligence") or {}
+    intel = verdict.get("intelligence") or {}
     if not intel and len(sig.chart_candles) >= 35:
         chart_bars = [
             Candle(
@@ -268,7 +268,7 @@ def compile_and_backtest_strategy(
     closes = [c.close for c in candles]
     ema_f = compute_ema(closes, ema_fast_p)
     ema_s = compute_ema(closes, ema_slow_p)
-    ema_50 = compute_ema(closes, 50)
+    ema_50 = compute_ema(closes, min(len(closes), 50))
     rsi_arr = compute_rsi(closes, 14)
 
     trades: list[dict[str, Any]] = []
@@ -286,19 +286,19 @@ def compile_and_backtest_strategy(
         if pos is not None:
             hit_exit: tuple[float, str] | None = None
             if pos["side"] == "BUY":
-                if bar.high >= pos["entry"] + pos["atr"] * 0.95 and pos["sl"] < pos["entry"]:
-                    pos["sl"] = pos["entry"]
                 if bar.low <= pos["sl"]:
                     hit_exit = (pos["sl"], "BE" if pos["sl"] >= pos["entry"] else "SL")
                 elif bar.high >= pos["tp"]:
                     hit_exit = (pos["tp"], "TP")
-            else:
-                if bar.low <= pos["entry"] - pos["atr"] * 0.95 and pos["sl"] > pos["entry"]:
+                elif bar.high >= pos["entry"] + pos["atr"] * 0.95 and pos["sl"] < pos["entry"]:
                     pos["sl"] = pos["entry"]
+            else:
                 if bar.high >= pos["sl"]:
                     hit_exit = (pos["sl"], "BE" if pos["sl"] <= pos["entry"] else "SL")
                 elif bar.low <= pos["tp"]:
                     hit_exit = (pos["tp"], "TP")
+                elif bar.low <= pos["entry"] - pos["atr"] * 0.95 and pos["sl"] > pos["entry"]:
+                    pos["sl"] = pos["entry"]
 
             if hit_exit is not None:
                 exit_px, res_tag = hit_exit
@@ -337,7 +337,7 @@ def compile_and_backtest_strategy(
             and bar.close > bar.open
             and (bar.close > ema_50[i] or adx >= 24.0)
             and 40.0 <= rsi <= rsi_buy_max
-            and (mh > 0 if not use_macd else mh > 0)
+            and mh > 0
             and (not use_vwap or bar.close >= vwap)
         )
         bear_ok = (
@@ -347,7 +347,7 @@ def compile_and_backtest_strategy(
             and bar.close < bar.open
             and (bar.close < ema_50[i] or adx >= 24.0)
             and rsi_sell_min <= rsi <= 60.0
-            and (mh < 0 if not use_macd else mh < 0)
+            and mh < 0
             and (not use_vwap or bar.close <= vwap)
         )
         if bull_ok:
@@ -681,9 +681,9 @@ def apply_custom_strategy_signal(
     ))
 
     fake_pb = detect_fake_pullback_reversal(candles, atr, ema_f, adx, ema_s=ema_s)
-    if fake_pb is not None and base_sig.volume_ratio >= 0.80:
+    if fake_pb is not None and base_sig.volume_ratio >= 0.80 and (base_sig.timeframe != "1m" or abs(price - ema_f) <= atr * 2.1):
         fp_act, fp_reason = fake_pb
-        if (fp_act == "SELL" and allow_sell) or (fp_act == "BUY" and allow_buy):
+        if (fp_act == "SELL" and allow_sell and not bull_hammer_bottom) or (fp_act == "BUY" and allow_buy and not inv_hammer_top):
             micro_buf = 10 ** -prec
             fp_entry = round(price + (micro_buf if fp_act == "SELL" else -micro_buf), prec)
             fp_sl, fp_tp1, fp_tp2, fp_tp3 = calibrate_custom_levels(
@@ -741,9 +741,9 @@ def apply_custom_strategy_signal(
     if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):
-        if base_sig.action == "BUY" and allow_buy and (not major_downtrend_bounce or yash_eff_dir == 1):
+        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and not inv_hammer_top and (not major_downtrend_bounce or yash_eff_dir == 1) and not_chasing_bull and intel_buy_ok:
             return _enrich(base_sig)
-        if base_sig.action == "SELL" and allow_sell and (not major_uptrend_pullback or yash_eff_dir == -1):
+        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and not bull_hammer_bottom and (not major_uptrend_pullback or yash_eff_dir == -1) and not_chasing_bear and intel_sell_ok:
             return _enrich(base_sig)
 
     sma_20 = compute_sma(closes, 20)[-1] if use_sma else price
@@ -836,6 +836,9 @@ def apply_custom_strategy_signal(
         and htf_allow_buy
         and last_c.close > last_c.open
         and not inv_hammer_top
+        and trend_buy_room_ok
+        and not_chasing_bull
+        and intel_buy_ok
         and price >= (ema_f - atr * 0.85)
         and bool(th_i.get("wyckoff_spring"))
         and (yash_eff_dir == 1 or (not major_downtrend_bounce and base_sig.volume_ratio >= 1.15))
@@ -846,6 +849,9 @@ def apply_custom_strategy_signal(
         and htf_allow_sell
         and last_c.close < last_c.open
         and not bull_hammer_bottom
+        and trend_sell_room_ok
+        and not_chasing_bear
+        and intel_sell_ok
         and price <= (ema_f + atr * 0.85)
         and bool(th_i.get("wyckoff_utad"))
         and (yash_eff_dir == -1 or (not major_uptrend_pullback and base_sig.volume_ratio >= 1.15))

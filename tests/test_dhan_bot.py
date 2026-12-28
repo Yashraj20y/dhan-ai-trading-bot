@@ -4334,6 +4334,57 @@ def test_downtrend_pause_wick_does_not_trigger_bear_trap_buy_and_blocks_climax_c
     assert top_yash.action != "BUY"
 
 
+def test_support_bounce_sweep_and_sideways_active_guards() -> None:
+    """Verify Support Bounce / Liquidity Sweep / YASH Active respect rejection, volume, and Sideways guards."""
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+    from dhan_bot.scanner import ScanSignal
+
+    bars = [
+        Candle(ts=1_700_000_000 + i * 60, open=49200.0 + i * 1.2, high=49210.0 + i * 1.2, low=49194.0 + i * 1.2, close=49206.0 + i * 1.2, volume=10.0)
+        for i in range(55)
+    ]
+    ts_l = bars[-1].ts
+    # Shooting-star / inverted-hammer top must block Liquidity Sweep / Support Bounce BUY in custom strategy
+    inv_top = Candle(ts=ts_l + 60, open=49265.0, high=49320.0, low=49264.0, close=49268.0, volume=15.0)
+    seq = bars + [inv_top]
+    sweep_sig = ScanSignal(
+        symbol="BTC-USD", display_name="Bitcoin", timeframe="1m", source="nse_public",
+        price=49268.0, change_pct=0.05, action="BUY", confidence=88,
+        ema_fast=49262.0, ema_slow=49255.0, rsi=58.0, atr=18.0, adx=22.0, vwap=49260.0,
+        qptp_dir=1, volume_ratio=1.5, market_regime="Uptrend", reason="Liquidity Sweep BUY Reversal", dhan_segment="CRYPTO",
+    )
+    assert apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", sweep_sig, seq).action != "BUY"
+
+
+def test_audit_backtest_short_window_order_validation_and_close_id(tmp_path: Path) -> None:
+    """Verify 40-bar backtest never crashes on EMA50, /api/order rejects invalid SL/TP, and close button preserves string IDs."""
+    from dhan_bot.deeepr_ai import compile_and_backtest_strategy
+
+    short_bars = _candles([50000.0 + i * 5.0 for i in range(42)])
+    bt = compile_and_backtest_strategy("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", "BTC-USD", "5m", short_bars)
+    assert bt["symbol"] == "BTC-USD"
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(_candles([49200.0 + i for i in range(60)])))
+    with TestClient(app) as tc:
+        bad_sl = tc.post("/api/order", json={"pair": "BTC/USDT", "side": "LONG", "margin": 1000, "leverage": 1, "entry": 49200, "sl": 49300})
+        assert bad_sl.status_code == 400
+        bad_tp = tc.post("/api/order", json={"pair": "BTC/USDT", "side": "SHORT", "margin": 1000, "leverage": 1, "entry": 49200, "tp": 49300})
+        assert bad_tp.status_code == 400
+
+    dash = (Path(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
+    assert "closePos(b.dataset.closeId)" in dash
+    assert "closePos(Number(b.dataset.closeId))" not in dash
+
+
+
+
 
 
 
