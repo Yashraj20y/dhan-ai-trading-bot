@@ -404,11 +404,11 @@ def calibrate_custom_levels(
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * 0.0008
+        min_px_floor = entry * 0.00055
         base_floor = max(atr * max(1.90, sl_mult), min_px_floor)
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.30, min_px_floor)), min_px_floor)
-        tp_unit = max(min(eff_risk, atr * 1.65), max(atr * 1.25, entry * 0.00075))
+        tp_unit = max(min(eff_risk, atr * 1.65), max(atr * 1.25, entry * 0.00035))
         tp_ratios = (0.62, 1.12, 1.62)
     else:
         base_floor = max(atr * sl_mult, entry * 0.0008)

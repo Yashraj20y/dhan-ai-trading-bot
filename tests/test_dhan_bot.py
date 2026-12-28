@@ -4515,6 +4515,18 @@ def test_qb_news_aggregates_crypto_forex_gold_and_markets(tmp_path: Path, monkey
         assert len(items) >= 4
 
 
+def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
+    """Low-ATR XAU/USD 1m signals must use ATR-proportional TP1/TP2/TP3 instead of oversized 4+ pt floors."""
+    from dhan_bot.deeepr_ai import calibrate_custom_levels
+
+    candles = _candles([3599.2 + (i % 3) * 0.3 for i in range(20)])
+    sl, tp1, tp2, tp3 = calibrate_custom_levels("BUY", 3600.0, candles, atr=0.9, prec=2, timeframe="1m")
+    assert 3597.5 <= sl < 3600.0
+    assert 0.5 <= (tp1 - 3600.0) <= 1.2
+    assert (tp2 - 3600.0) > (tp1 - 3600.0)
+    assert 1.5 <= (tp3 - 3600.0) <= 3.0
+
+
 
 
 
