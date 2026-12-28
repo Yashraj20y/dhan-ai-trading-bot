@@ -4384,6 +4384,31 @@ def test_audit_backtest_short_window_order_validation_and_close_id(tmp_path: Pat
     assert "Math.max(maxP, ...lvls)" in dash and "Math.min(minP, ...lvls)" in dash
 
 
+def test_pausing_yash_agent_switches_scan_to_active_alternative_agent(tmp_path: Path) -> None:
+    """When yash-custom is paused, /api/qb/scan must evaluate the active alternative strategy agent instead of YASH."""
+    bars = _candles([49200.0 + i * 2.5 for i in range(65)])
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        # Pause YASH Strategy and ensure EMA Trend Follower (trend-1) is active
+        t1 = tc.post("/api/agents/toggle", json={"id": "yash-custom", "active": False})
+        assert t1.status_code == 200
+        t2 = tc.post("/api/agents/toggle", json={"id": "trend-1", "active": True})
+        assert t2.status_code == 200
+        sc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m")
+        assert sc.status_code == 200
+        body = sc.json()
+        assert "YASH" not in body["reason"]
+        assert "EMA Trend Follower" in body["reason"]
+
+
+
 
 
 

@@ -51,10 +51,11 @@ BINANCE_MAP: dict[str, str] = {
 }
 
 DEFAULT_AGENTS: list[dict[str, Any]] = [
-    {"id": "yash-custom", "name": "YASH Strategy (Custom)", "pair": "ALL (1m)", "tf": "1m", "active": True, "winRate": 80, "pnl": 640.00},
-    {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "1m", "active": True, "winRate": 68, "pnl": 412.50},
-    {"id": "rev-2", "name": "SMC OrderBlock Sniper", "pair": "ETH/USDT", "tf": "15m", "active": True, "winRate": 74, "pnl": 289.10},
-    {"id": "break-3", "name": "ADX Momentum Scalper", "pair": "SOL/USDT", "tf": "1m", "active": False, "winRate": 61, "pnl": 94.20},
+    {"id": "yash-custom", "name": "YASH Strategy (Custom)", "pair": "ALL (1m)", "tf": "1m", "condition": "", "active": True, "winRate": 80, "pnl": 640.00, "trades": 18},
+    {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(9,21), RSI < 70, ADX > 18, MACD; SL 1.5x ATR, TP 2.5x ATR", "active": True, "winRate": 68, "pnl": 412.50, "trades": 29},
+    {"id": "rev-2", "name": "SMC OrderBlock Sniper", "pair": "ETH/USDT", "tf": "15m", "condition": "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14, order block fvg wyckoff; SL 1.5x ATR, TP 2.5x ATR", "active": True, "winRate": 74, "pnl": 289.10, "trades": 41},
+    {"id": "break-3", "name": "ADX Momentum Scalper", "pair": "SOL/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(5,13), RSI < 74, ADX > 20, vwap; SL 1.5x ATR, TP 2.5x ATR", "active": False, "winRate": 61, "pnl": 94.20, "trades": 18},
+    {"id": "mean-4", "name": "Bollinger Mean Reversion", "pair": "XAU/USD", "tf": "5m", "condition": "BUY & SELL when EMA(9,21), RSI < 68, ADX > 14, bollinger stoch; SL 1.5x ATR, TP 2.5x ATR", "active": False, "winRate": 66, "pnl": 195.40, "trades": 22},
 ]
 
 
@@ -363,10 +364,28 @@ def register_quantbots_routes(
         micro = await _safe_micro(ysym, tf_n)
         intel = analyze_market_intelligence(sym, tf_n, eval_bars, base_reason=sig.reason, dhan_segment=seg, micro=micro)
         custom_rule = str(getattr(app.state, "custom_strategy_rule", "") or "").strip()
-        yash_agent = next((a for a in getattr(app.state, "qb_agents", []) if str(a.get("id")) == "yash-custom"), None)
+        agents_list = list(getattr(app.state, "qb_agents", []) or [])
+        yash_agent = next((a for a in agents_list if str(a.get("id")) == "yash-custom"), None)
         yash_active = True if yash_agent is None else bool(yash_agent.get("active", True))
+        alt_agent = next(
+            (a for a in agents_list if str(a.get("id")) != "yash-custom" and bool(a.get("active", False)) and str(a.get("condition") or "").strip()),
+            None,
+        )
         if custom_rule and yash_active:
             sig = apply_custom_strategy_signal(custom_rule, sig, eval_bars, htf_bias=None, intel=intel)
+        elif (not yash_active) and alt_agent is not None:
+            alt_name = str(alt_agent.get("name") or "Active Strategy").strip()
+            alt_rule = str(alt_agent.get("condition") or "").strip()
+            sig = apply_custom_strategy_signal(alt_rule, sig, eval_bars, htf_bias=None, intel=intel)
+            updated_reason = (sig.reason or "").replace("YASH Custom Strategy", alt_name).replace("YASH ", "")
+            sig = sig.model_copy(update={"reason": updated_reason})
+        elif not yash_active:
+            sig = sig.model_copy(update={"reason": (sig.reason or "").replace("YASH ", "Quant AI ")})
+            if intel.get("available"):
+                merged = list(sig.ai_factors or []) + [
+                    f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
+                ]
+                sig = sig.model_copy(update={"ai_factors": merged[:14]})
         elif intel.get("available"):
             merged = list(sig.ai_factors or []) + [
                 f for f in ((intel.get("confluence") or {}).get("summary_factors") or []) if f not in (sig.ai_factors or [])
@@ -962,6 +981,7 @@ def register_quantbots_routes(
                 else:
                     ag["active"] = not bool(ag["active"])
                 _save_agents()
+                _reset_qb_signals()
                 return {"agent": ag, "agents": app.state.qb_agents}
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found.")
 

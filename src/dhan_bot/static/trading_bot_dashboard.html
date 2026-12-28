@@ -1574,10 +1574,10 @@
         ],
         agents: [
           { id: 'yash-custom', name: 'YASH Strategy (Custom)', pair: 'ALL (1m)', running: true, winRate: 80.0, pnl: 640.00, trades: 18 },
-          { id: 'A-1', name: 'SMC Structure Bot', pair: 'BTC/USDT', running: true, winRate: 68.4, pnl: 1420.50, trades: 29 },
-          { id: 'A-2', name: 'Liquidity Sweep Scalper', pair: 'ETH/USDT', running: true, winRate: 71.2, pnl: 840.25, trades: 41 },
-          { id: 'A-3', name: 'EMA Cross Momentum', pair: 'SOL/USDT', running: false, winRate: 61.5, pnl: 315.80, trades: 18 },
-          { id: 'A-4', name: 'Index Mean Reversion', pair: 'NIFTY 50', running: true, winRate: 66.0, pnl: 590.40, trades: 22 },
+          { id: 'trend-1', name: 'EMA Trend Follower', pair: 'BTC/USDT', running: true, winRate: 68.4, pnl: 412.50, trades: 29 },
+          { id: 'rev-2', name: 'SMC OrderBlock Sniper', pair: 'ETH/USDT', running: true, winRate: 74.0, pnl: 289.10, trades: 41 },
+          { id: 'break-3', name: 'ADX Momentum Scalper', pair: 'SOL/USDT', running: false, winRate: 61.5, pnl: 94.20, trades: 18 },
+          { id: 'mean-4', name: 'Bollinger Mean Reversion', pair: 'XAU/USD', running: false, winRate: 66.0, pnl: 195.40, trades: 22 },
         ],
         news: [
           { title: 'Bitcoin taps $50K for first time in 2 weeks as Santa rally holds', src: 'Cointelegraph', age: '3h ago', tag: 'Bullish' },
@@ -2634,6 +2634,8 @@
             const ag = state.agents.find(x => x.id === b.dataset.agent);
             if (!ag) return;
             ag.running = !ag.running;
+            state.scanResult = null;
+            delete state.scansByPair[state.pair];
             renderAgents();
             try {
               const r = await fetch('/api/agents/toggle', {
@@ -2648,9 +2650,14 @@
                   renderAgents();
                   savePersistedScanState();
                 }
+                toast(`${ag.name} ${ag.running ? 'LIVE' : 'PAUSED'}`, ag.running ? 'lime' : 'info');
+                if (state.live && !isScanning) finalizeChartScan(true);
+              } else {
+                ag.running = !ag.running;
+                renderAgents();
+                toast('Failed to toggle strategy agent', 'red');
               }
             } catch (e) {}
-            toast(`${ag.name} ${ag.running ? 'started' : 'paused'}`, ag.running ? 'lime' : 'info');
           });
         });
       }
@@ -3577,10 +3584,18 @@
           fetchLiveNews(),
           fetchLiveDerivs(state.pair),
           fetch('/api/analytics').then(r => r.ok ? r.json() : null).then(d => {
-            if (d && Array.isArray(d.agents)) {
-              d.agents.forEach(ba => {
+            if (d && Array.isArray(d.agents) && d.agents.length) {
+              state.agents = d.agents.map(ba => {
                 const local = state.agents.find(x => x.id === ba.id);
-                if (local && typeof ba.active === 'boolean') local.running = ba.active;
+                return {
+                  id: ba.id,
+                  name: ba.name || (local ? local.name : ba.id),
+                  pair: ba.pair || (local ? local.pair : 'ALL'),
+                  running: Boolean(ba.active),
+                  winRate: Number(ba.winRate ?? (local ? local.winRate : 70)),
+                  pnl: Number(ba.pnl ?? (local ? local.pnl : 0)),
+                  trades: Number(ba.trades ?? (local ? local.trades : 12)),
+                };
               });
             }
             if (d && d.custom_strategy_rule) {
