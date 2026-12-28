@@ -2558,10 +2558,15 @@
       function renderNews() {
         document.getElementById('newsFeed').innerHTML = state.news.map((n, idx) => {
           const tc = n.tag === 'Bullish' ? 'text-qb-lime' : (n.tag === 'Bearish' ? 'text-qb-red' : 'text-zinc-400');
+          const catBadge = n.category ? `<span class="px-1.5 py-0.5 rounded bg-qb-input border border-qb-border text-[10px] font-mono text-sky-400">${n.category}</span>` : '';
+          const titleEl = n.link
+            ? `<a href="${n.link}" target="_blank" rel="noopener noreferrer" class="block text-[13px] font-semibold leading-snug text-qb-lime hover:underline">${n.title}</a>`
+            : `<div class="text-[13px] font-semibold leading-snug text-qb-lime">${n.title}</div>`;
           return `
-            <div class="stagger-item pb-3 border-b border-qb-border/60 last:border-b-0 space-y-1" style="animation-delay:${idx * 55}ms">
-              <div class="text-[13px] font-semibold leading-snug text-qb-lime hover:underline cursor-pointer">${n.title}</div>
+            <div class="stagger-item pb-3 border-b border-qb-border/60 last:border-b-0 space-y-1" style="animation-delay:${idx * 45}ms">
+              ${titleEl}
               <div class="flex items-center gap-2 text-[11px] text-qb-muted">
+                ${catBadge}
                 <span>${n.src}</span>
                 <span>·</span>
                 <span>${n.age}</span>

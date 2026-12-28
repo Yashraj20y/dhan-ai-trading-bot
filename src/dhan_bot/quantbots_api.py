@@ -860,27 +860,80 @@ def register_quantbots_routes(
         now = time.time()
         if news_cache["items"] and (now - news_cache["ts"]) < 90.0:
             return {"items": news_cache["items"], "cached": True}
+
+        sources: list[tuple[str, str, str]] = [
+            ("Cointelegraph", "Crypto", "https://cointelegraph.com/rss"),
+            ("FXStreet", "Forex & Gold", "https://www.fxstreet.com/rss/news"),
+            ("Investing.com", "Forex", "https://www.investing.com/rss/news_1.rss"),
+            ("Investing.com", "Commodities", "https://www.investing.com/rss/news_11.rss"),
+            ("CNBC", "Markets", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"),
+            ("CoinDesk", "Crypto", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+        ]
+
+        def _classify_tag(title: str) -> str:
+            low = title.lower()
+            if any(w in low for w in ("surge", "rally", "etf", "inflow", "gain", "high", "bull", "soar", "jump", "record")):
+                return "Bullish"
+            if any(w in low for w in ("drop", "crash", "sell", "hack", "lawsuit", "fall", "bear", "slump", "plunge", "hawkish", "strike")):
+                return "Bearish"
+            return "Neutral"
+
+        async def _pull_feed(client: httpx.AsyncClient, src: str, cat: str, url: str) -> list[dict[str, str]]:
+            out: list[dict[str, str]] = []
+            try:
+                r = await client.get(url)
+                if r.status_code != 200:
+                    return out
+                root = ET.fromstring(r.text)
+                for item in root.findall(".//item")[:5]:
+                    title = (item.findtext("title") or "").strip()
+                    if not title:
+                        continue
+                    link = (item.findtext("link") or "").strip()
+                    low = title.lower()
+                    eff_cat = "Gold" if any(k in low for k in ("gold", "xau", "silver", "bullion")) else (
+                        "Forex" if any(k in low for k in ("usd", "eur", "gbp", "jpy", "yen", "fed", "ecb", "boj", "forex", "fx", "dollar")) else cat
+                    )
+                    out.append({
+                        "title": title,
+                        "src": src,
+                        "category": eff_cat,
+                        "age": "Live",
+                        "tag": _classify_tag(title),
+                        "link": link,
+                    })
+            except Exception:
+                pass
+            return out
+
         items: list[dict[str, str]] = []
         try:
-            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-                r = await client.get("https://www.coindesk.com/arc/outboundfeeds/rss/")
-                if r.status_code == 200:
-                    root = ET.fromstring(r.text)
-                    for item in root.findall(".//item")[:8]:
-                        title = (item.findtext("title") or "").strip()
-                        if not title:
-                            continue
-                        low = title.lower()
-                        tag = "Bullish" if any(w in low for w in ("surge", "rally", "etf", "inflow", "gain", "high", "bull")) else (
-                            "Bearish" if any(w in low for w in ("drop", "crash", "sell", "hack", "lawsuit", "fall", "bear")) else "Neutral"
-                        )
-                        items.append({"title": title, "src": "CoinDesk", "age": "Live", "tag": tag})
+            async with httpx.AsyncClient(
+                timeout=4.5,
+                follow_redirects=True,
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+            ) as client:
+                buckets = await asyncio.gather(*(_pull_feed(client, s, c, u) for s, c, u in sources))
+            seen_titles: set[str] = set()
+            max_len = max((len(b) for b in buckets), default=0)
+            for idx in range(max_len):
+                for b in buckets:
+                    if idx < len(b):
+                        it = b[idx]
+                        key = it["title"].lower()[:70]
+                        if key not in seen_titles:
+                            seen_titles.add(key)
+                            items.append(it)
+                            if len(items) >= 20:
+                                break
+                if len(items) >= 20:
+                    break
         except Exception:
             pass
         if not items:
             items = [
-                {"title": "BTC holds key intraday liquidity zone as futures funding stays balanced", "src": "MarketWire", "age": "Live", "tag": "Neutral"},
-                {"title": "ETH & SOL spot volume builds ahead of session breakout", "src": "QuantFeed", "age": "5m", "tag": "Bullish"},
+                {"title": "BTC holds key intraday liquidity zone as futures funding stays balanced", "src": "MarketWire", "category": "Crypto", "age": "Live", "tag": "Neutral", "link": ""},
+                {"title": "Gold & FX traders watch US Treasury yields and central bank guidance", "src": "FXWire", "category": "Forex & Gold", "age": "Live", "tag": "Neutral", "link": ""},
             ]
         news_cache["ts"] = now
         news_cache["items"] = items

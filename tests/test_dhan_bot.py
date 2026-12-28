@@ -4472,6 +4472,41 @@ async def test_active_signal_trails_tp1_be_when_autoscan_off_without_opening_new
         assert btc["action"] == "WAIT" and btc["side"] == "WAIT"
 
 
+def test_qb_news_aggregates_crypto_forex_gold_and_markets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify /api/news aggregates Crypto, Forex, Gold, and Global Market headlines even if one RSS feed returns 429."""
+    import httpx
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str = "") -> None:
+            self.status_code = status_code
+            self.text = text
+
+    async def _fake_get(self, url: str, **kwargs):
+        if "coindesk" in url:
+            return _FakeResp(429, "")
+        if "cointelegraph" in url:
+            return _FakeResp(200, "<rss><channel><item><title>Bitcoin ETF inflows surge</title><link>https://ct.test/1</link></item></channel></rss>")
+        if "fxstreet" in url:
+            return _FakeResp(200, "<rss><channel><item><title>Gold XAU/USD rallies ahead of Fed</title><link>https://fx.test/1</link></item></channel></rss>")
+        if "news_1.rss" in url:
+            return _FakeResp(200, "<rss><channel><item><title>EUR/USD steady as Dollar holds range</title><link>https://inv.test/1</link></item></channel></rss>")
+        if "cnbc" in url:
+            return _FakeResp(200, "<rss><channel><item><title>S&amp;P 500 gains on Treasury yield drop</title><link>https://cnbc.test/1</link></item></channel></rss>")
+        return _FakeResp(404, "")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", _fake_get)
+    cfg = Settings(data_dir=tmp_path / "data", paper_state_file=tmp_path / "p.json", trades_log_file=tmp_path / "t.csv", on_demand_scan_only=True, enable_background_scanner=False)
+    app = create_app(cfg, public_feed=_FakeFeed(_candles([49200.0 + i for i in range(60)])))
+    with TestClient(app) as tc:
+        res = tc.get("/api/news")
+        assert res.status_code == 200
+        items = res.json()["items"]
+        cats = {it["category"] for it in items}
+        assert {"Crypto", "Gold", "Forex", "Markets"} <= cats
+        assert len(items) >= 4
+
+
+
 
 
 
