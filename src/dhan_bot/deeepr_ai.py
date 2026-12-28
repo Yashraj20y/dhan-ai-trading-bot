@@ -708,9 +708,15 @@ def apply_custom_strategy_signal(
 
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
     indecision_fakeout = "Indecision" in base_sig.reason
+    major_fakeout_ok = (
+        max(last_c.high - last_c.low, prev_c.high - prev_c.low) >= atr * 0.95
+        and adx >= 16.5
+        and (base_sig.volume_ratio == 0.0 or base_sig.volume_ratio >= 1.10)
+    )
     fakeout_buy_ok = (
         base_sig.action == "BUY"
         and allow_buy
+        and major_fakeout_ok
         and not inv_hammer_top
         and not (
             major_downtrend_bounce
@@ -724,6 +730,7 @@ def apply_custom_strategy_signal(
     fakeout_sell_ok = (
         base_sig.action == "SELL"
         and allow_sell
+        and major_fakeout_ok
         and not bull_hammer_bottom
         and not (
             major_uptrend_pullback
@@ -738,7 +745,7 @@ def apply_custom_strategy_signal(
         if fakeout_buy_ok or fakeout_sell_ok:
             return _enrich(base_sig)
 
-    if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and (
+    if base_sig.action in ("BUY", "SELL") and not is_sideways_chop and major_fakeout_ok and (
         "Resistance Rejection" in base_sig.reason or "Support Bounce" in base_sig.reason or "Liquidity Sweep" in base_sig.reason
     ):
         if base_sig.action == "BUY" and allow_buy and htf_allow_buy and not inv_hammer_top and (not major_downtrend_bounce or yash_eff_dir == 1) and not_chasing_bull and intel_buy_ok:

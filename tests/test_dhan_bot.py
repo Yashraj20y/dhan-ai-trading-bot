@@ -4527,6 +4527,31 @@ def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
     assert 1.5 <= (tp3 - 3600.0) <= 3.0
 
 
+def test_small_micro_sweep_ignored_by_major_fakeout_filter() -> None:
+    """Small/low-volume 1m micro-sweeps must NOT trigger Fake Breakout or Liquidity Sweep BUY/SELL."""
+    from dhan_bot.deeepr_ai import apply_custom_strategy_signal
+
+    bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=48450.0 + (i % 4) * 3.0,
+            high=48462.0 + (i % 4) * 3.0,
+            low=48440.0 + (i % 4) * 3.0,
+            close=48454.0 + (i % 4) * 3.0,
+            volume=10.0,
+        )
+        for i in range(60)
+    ]
+    # Small dip below recent micro-low with weak volume (0.8x avg) and small body
+    ts_l = bars[-1].ts
+    bars.append(Candle(ts=ts_l + 60, open=48455.0, high=48456.0, low=48436.0, close=48438.0, volume=8.0))
+    bars.append(Candle(ts=ts_l + 120, open=48438.0, high=48452.0, low=48437.0, close=48449.0, volume=8.5))
+    sig = analyze_symbol("BTC-USD", "BTC/USDT", "1m", bars, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action == "WAIT"
+    yash_sig = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", sig, bars)
+    assert yash_sig.action == "WAIT"
+
+
 
 
 

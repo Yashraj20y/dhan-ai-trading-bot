@@ -700,12 +700,13 @@ def analyze_symbol(
 
     candle_pattern = detect_candle_pattern(candles)
 
-    # Institutional Liquidity-Sweep & Fake-Breakout Trap Reversals (fast top/bottom detection across all pairs)
-    sweep_win = candles[-14:-2] if len(candles) >= 16 else candles[:-2]
-    sweep_hi = max(c.high for c in sweep_win) if sweep_win else cur_bar.high
-    sweep_lo = min(c.low for c in sweep_win) if sweep_win else cur_bar.low
-    res_prev = max(c.high for c in candles[-30:-2]) if len(candles) >= 32 else sweep_hi
-    sup_prev = min(c.low for c in candles[-30:-2]) if len(candles) >= 32 else sweep_lo
+    # Major-Structure Liquidity-Sweep & Fake-Breakout Trap Reversals (ignore micro-sweeps; require 30-bar swing + volume + strong move)
+    res_prev = max(c.high for c in candles[-30:-2]) if len(candles) >= 32 else max(c.high for c in candles[:-2])
+    sup_prev = min(c.low for c in candles[-30:-2]) if len(candles) >= 32 else min(c.low for c in candles[:-2])
+    sweep_hi = res_prev
+    sweep_lo = sup_prev
+    major_swing_ok = (res_prev - sup_prev) >= atr * 2.0
+    major_vol_ok = avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 1.15
     cur_upper_wick = cur_bar.high - max(cur_bar.open, cur_bar.close)
     cur_lower_wick = min(cur_bar.open, cur_bar.close) - cur_bar.low
     prev_rng = max(prev_bar.high - prev_bar.low, price * 1e-6)
@@ -729,9 +730,10 @@ def analyze_symbol(
     fakeout_bear = (
         not is_sideways_chop
         and early_not_overextended
-        and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.75)
-        and adx >= 13.0
-        and max(cur_bar.high, prev_bar.high) > sweep_hi
+        and major_swing_ok
+        and major_vol_ok
+        and adx >= 16.5
+        and max(cur_bar.high, prev_bar.high) > sweep_hi + atr * 0.18
         and (
             not bull_trend_active
             or candle_pattern in ("Shooting Star / Rejection", "Bearish Engulfing")
@@ -739,12 +741,12 @@ def analyze_symbol(
             or cur_bar.close < prev_bar.low
         )
         and (
-            # 1-candle Shooting Star / Bull Trap: fresh sweep above high rejecting back near/below swing high
+            # 1-candle Shooting Star / Bull Trap: major sweep above 30-bar high rejecting back near/below swing high
             (
-                cur_bar.high > max(sweep_hi, prev_bar.high)
+                cur_bar.high > max(sweep_hi + atr * 0.18, prev_bar.high)
                 and cur_bar.close <= sweep_hi + atr * 1.15
                 and cur_upper_wick >= max(bar_body * 2.0, bar_rng * 0.58)
-                and bar_rng >= atr * 0.85
+                and bar_rng >= atr * 1.25
                 and (
                     cur_bar.close < cur_bar.open
                     or (candle_pattern == "Shooting Star / Rejection" and cur_bar.close <= cur_bar.high - bar_rng * 0.72)
@@ -755,42 +757,45 @@ def analyze_symbol(
                     or (cur_bar.close < cur_bar.open and cur_bar.close < sweep_hi and cur_bar.close < fast_now)
                 )
             )
-            # 2-candle Bull Trap: prior candle wicked/spiked high (or upper wick >= 48% range), current red candle breaks prev open/low
+            # 2-candle Bull Trap: prior candle spiked high above major resistance, current strong red candle breaks below EMA9 & resistance
             or (
-                (prev_bar.high > sweep_hi + atr * 0.10 or (prev_bar.high > sweep_hi and prev_upper_wick >= max(prev_body * 1.5, prev_rng * 0.48)))
+                prev_bar.high > sweep_hi + atr * 0.25
+                and prev_rng >= atr * 0.90
                 and cur_bar.close < cur_bar.open
                 and cur_bar.close < prev_bar.open
                 and cur_bar.close < sweep_hi
-                and bar_body >= atr * 0.25
-                and bar_rng >= atr * 0.55
+                and cur_bar.close < fast_now
+                and bar_body >= atr * 0.40
+                and bar_rng >= atr * 0.95
             )
             # High-Range Bearish Engulfing reversal right at major 30-bar resistance
             or (
                 candle_pattern == "Bearish Engulfing"
                 and max(cur_bar.high, prev_bar.high) >= res_prev - atr * 0.15
-                and bar_rng >= atr * 0.85
-                and bar_body >= bar_rng * 0.52
+                and bar_rng >= atr * 1.25
+                and bar_body >= bar_rng * 0.58
             )
         )
     )
     fakeout_bull = (
         not is_sideways_chop
         and early_not_overextended
-        and (avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.75)
-        and adx >= 13.0
-        and min(cur_bar.low, prev_bar.low) < sweep_lo
+        and major_swing_ok
+        and major_vol_ok
+        and adx >= 16.5
+        and min(cur_bar.low, prev_bar.low) < sweep_lo - atr * 0.18
         and (
             not bear_trend_active
             or (cur_bar.close > cur_bar.open and (cur_bar.close > fast_now or cur_bar.close > prev_bar.high))
-            or (candle_pattern == "Bullish Engulfing" and volume_ratio >= 1.15)
+            or (candle_pattern == "Bullish Engulfing" and volume_ratio >= 1.25)
         )
         and (
-            # 1-candle Hammer / Bear Trap: fresh sweep low reclaiming back into/above swing low
+            # 1-candle Hammer / Bear Trap: major sweep low reclaiming back into/above 30-bar swing low
             (
-                cur_bar.low < min(sweep_lo, prev_bar.low)
+                cur_bar.low < min(sweep_lo - atr * 0.18, prev_bar.low)
                 and cur_bar.close >= sweep_lo - atr * 0.20
                 and cur_lower_wick >= max(bar_body * 2.0, bar_rng * 0.58)
-                and bar_rng >= atr * 0.85
+                and bar_rng >= atr * 1.25
                 and (
                     cur_bar.close > cur_bar.open
                     or (candle_pattern == "Bullish Hammer / Pinbar" and cur_bar.close >= cur_bar.low + bar_rng * 0.72)
@@ -807,28 +812,34 @@ def analyze_symbol(
                     )
                 )
             )
-            # 2-candle Bear Trap: prior candle flushed low (or lower wick >= 48% range), current green candle breaks prev open/high
+            # 2-candle Bear Trap: prior candle flushed low below major support, current strong green candle breaks above EMA9 & support
             or (
-                (prev_bar.low < sweep_lo - atr * 0.10 or (prev_bar.low < sweep_lo and prev_lower_wick >= max(prev_body * 1.5, prev_rng * 0.48)))
+                prev_bar.low < sweep_lo - atr * 0.25
+                and prev_rng >= atr * 0.90
                 and cur_bar.close > cur_bar.open
                 and cur_bar.close > prev_bar.open
                 and cur_bar.close > sweep_lo
-                and bar_body >= atr * 0.25
-                and bar_rng >= atr * 0.55
+                and cur_bar.close > fast_now
+                and bar_body >= atr * 0.40
+                and bar_rng >= atr * 0.95
             )
             # High-Range Bullish Engulfing reversal right at major 30-bar support
             or (
                 candle_pattern == "Bullish Engulfing"
                 and min(cur_bar.low, prev_bar.low) <= sup_prev + atr * 0.15
-                and bar_rng >= atr * 0.85
-                and bar_body >= bar_rng * 0.52
+                and bar_rng >= atr * 1.25
+                and bar_body >= bar_rng * 0.58
             )
         )
     )
 
     sweep_bull = (
-        min(cur_bar.low, prev_bar.low) < sweep_lo
+        major_swing_ok
+        and major_vol_ok
+        and adx >= 16.5
+        and min(cur_bar.low, prev_bar.low) < sweep_lo - atr * 0.18
         and cur_bar.close > sweep_lo
+        and bar_rng >= atr * 1.00
         and solid_bull_bar
         and price > fast_now
         and htf_bias != "BEAR"
@@ -836,8 +847,12 @@ def analyze_symbol(
         and early_not_overextended
     )
     sweep_bear = (
-        max(cur_bar.high, prev_bar.high) > sweep_hi
+        major_swing_ok
+        and major_vol_ok
+        and adx >= 16.5
+        and max(cur_bar.high, prev_bar.high) > sweep_hi + atr * 0.18
         and cur_bar.close < sweep_hi
+        and bar_rng >= atr * 1.00
         and solid_bear_bar
         and price < fast_now
         and htf_bias != "BULL"
