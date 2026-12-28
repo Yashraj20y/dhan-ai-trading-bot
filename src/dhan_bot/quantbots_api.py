@@ -371,12 +371,29 @@ def register_quantbots_routes(
                 pass
         return {}
 
-    async def _scan_one_pair(pair: str, tf: str = "1m") -> dict[str, Any]:
+    async def _scan_one_pair(pair: str, tf: str = "1m", track_only: bool = False) -> dict[str, Any]:
         meta, bars = await fetch_qb_candles(feed, pair, tf)
         if len(bars) < 35:
             raise HTTPException(status_code=503, detail=f"Insufficient bars for {pair}")
         sym, name, ysym, seg = meta
         tf_n = _tf_norm(tf)
+        act_key = (pair, tf_n)
+        if track_only and active_signals.get(act_key) is None:
+            return {
+                "pair": pair,
+                "tf": tf_n,
+                "action": "WAIT",
+                "side": "WAIT",
+                "trend_alert": "",
+                "entry": None,
+                "sl": None,
+                "tp": None,
+                "tp1": None,
+                "tp2": None,
+                "tp3": None,
+                "recent_alerts": alert_feed[:8],
+                "reason": "Auto-Scan OFF — waiting for manual scan",
+            }
         eval_bars = bars[:-1] if len(bars) >= 36 else bars
         sig: ScanSignal = analyze_symbol(sym, name, tf_n, eval_bars, source="nse_public", dhan_segment=seg)
         micro = await _safe_micro(ysym, tf_n)
@@ -594,6 +611,10 @@ def register_quantbots_routes(
                     })
                     bull = (h_side == "LONG")
 
+        if track_only and held is None and side in ("LONG", "SHORT"):
+            side = "WAIT"
+            sig = sig.model_copy(update={"action": "WAIT"})
+
         if side in ("LONG", "SHORT") and sig.confidence < 70:
             side = "WAIT"
             active_signals.pop(act_key, None)
@@ -740,8 +761,8 @@ def register_quantbots_routes(
         return analyze_market_intelligence(sym, tf_n, eval_bars, base_reason=sig.reason, dhan_segment=seg, micro=micro)
 
     @app.get("/api/qb/scan", dependencies=[Depends(require_pin)])
-    async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m")) -> dict[str, Any]:
-        return await _scan_one_pair(pair, tf)
+    async def qb_scan(pair: str = Query(default="BTC/USDT"), tf: str = Query(default="1m"), track_only: bool = Query(default=False)) -> dict[str, Any]:
+        return await _scan_one_pair(pair, tf, track_only=track_only)
 
     @app.get("/api/qb/scan-all", dependencies=[Depends(require_pin)])
     async def qb_scan_all(tf: str = Query(default="1m")) -> dict[str, Any]:
@@ -779,12 +800,17 @@ def register_quantbots_routes(
 
     async def _qb_watch_tick() -> None:
         ws = app.state.qb_watch_state
-        if not ws.get("active"):
+        if ws.get("active"):
+            try:
+                await _scan_one_pair(str(ws.get("pair") or "BTC/USDT"), str(ws.get("tf") or "1m"), track_only=False)
+            except Exception:
+                pass
             return
-        try:
-            await _scan_one_pair(str(ws.get("pair") or "BTC/USDT"), str(ws.get("tf") or "1m"))
-        except Exception:
-            pass
+        for ap, atf in list(active_signals.keys()):
+            try:
+                await _scan_one_pair(ap, atf, track_only=True)
+            except Exception:
+                pass
 
     app.state.qb_watch_tick = _qb_watch_tick
 

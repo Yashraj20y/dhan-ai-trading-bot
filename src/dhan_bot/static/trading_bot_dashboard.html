@@ -2255,14 +2255,15 @@
         }, 680);
       }
 
-      async function finalizeChartScan(silent = false) {
+      async function finalizeChartScan(silent = false, trackOnly = false) {
         if (silent && autoScanInFlight) return;
         autoScanInFlight = true;
         try {
         const m = state.markets[state.pair];
         let scanData = null;
         try {
-          const r = await fetch(`/api/qb/scan?pair=${encodeURIComponent(state.pair)}&tf=${encodeURIComponent(state.tf)}`);
+          const qs = trackOnly ? '&track_only=true' : '';
+          const r = await fetch(`/api/qb/scan?pair=${encodeURIComponent(state.pair)}&tf=${encodeURIComponent(state.tf)}${qs}`);
           if (r.ok) scanData = await r.json();
         } catch (e) {}
         const closes = m.candles.map(c => c.c);
@@ -3566,7 +3567,8 @@
         if (document.visibilityState === 'visible') {
           fetchLiveCandles(state.pair, state.tf).then(() => {
             if (state.autoScanActive) syncServerWatch();
-            if (state.autoScanActive && !isScanning) finalizeChartScan(true);
+            if (state.autoScanActive && !isScanning) finalizeChartScan(true, false);
+            else if (state.live && !isScanning && state.scanResult && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT') finalizeChartScan(true, true);
             else if (state.topMode === 'chart') drawChart();
           });
         }
@@ -3624,8 +3626,9 @@
           }
         });
         setInterval(() => {
-          if (state.live && state.autoScanActive && !isScanning && !autoScanInFlight) {
-            finalizeChartScan(true);
+          if (state.live && !isScanning && !autoScanInFlight) {
+            if (state.autoScanActive) finalizeChartScan(true, false);
+            else if (state.scanResult && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT') finalizeChartScan(true, true);
           }
         }, 4000);
         // Run Pro Max cinematic boot splash with rising candlestick & particle canvas

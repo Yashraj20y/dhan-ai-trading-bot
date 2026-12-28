@@ -4408,6 +4408,71 @@ def test_pausing_yash_agent_switches_scan_to_active_alternative_agent(tmp_path: 
         assert "EMA Trend Follower" in body["reason"]
 
 
+@pytest.mark.asyncio
+async def test_active_signal_trails_tp1_be_when_autoscan_off_without_opening_new_trades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When Auto-Scan is OFF, active trades still trail TP1->BE & send alerts, while WAIT never opens a new trade."""
+    import json
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+    bars = _candles([1530.0 + i * 0.1 for i in range(60)])
+    ts_l = bars[-1].ts
+    tp1_bar = Candle(ts=ts_l + 60, open=1533.5, high=1538.0, low=1533.4, close=1537.5, volume=20.0)
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "ETH/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 90,
+                    "entry": 1533.42,
+                    "sl": 1526.97,
+                    "tp1": 1537.22,
+                    "tp2": 1540.29,
+                    "tp3": 1543.36,
+                    "ob_low": 1531.0,
+                    "ob_high": 1533.2,
+                    "reason": "EMA Trend Follower BUY",
+                    "wait_streak": 0,
+                    "opened_bar_ts": ts_l - 60,
+                    "last_bar_ts": ts_l,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="tok:123",
+        telegram_chat_id="999",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars + [tp1_bar]))
+    with TestClient(app) as tc:
+        # 1. track_only=True trails SL to BE Cushion on TP1 hit even with Auto-Scan OFF
+        res = tc.get("/api/qb/scan?pair=ETH/USDT&tf=1m&track_only=true")
+        assert res.status_code == 200
+        d = res.json()
+        assert d["side"] == "LONG"
+        assert d["sl"] > 1526.97 and d["sl"] <= 1533.42
+        assert any("TARGET 1 HIT" in m for m in sent_msgs)
+
+        # 2. Pairs without an active trade stay WAIT under track_only=true (no automatic new scan)
+        btc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true").json()
+        assert btc["action"] == "WAIT" and btc["side"] == "WAIT"
+
+
+
 
 
 
