@@ -1203,9 +1203,39 @@ def register_quantbots_routes(
             return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "market_intel": intel, "timestamp": datetime.now(timezone.utc).isoformat()}
 
         is_candle_q = any(k in q_low for k in ("big", "badi", "candle", "spike", "pump", "dump", "kyu", "why", "volume", "move", "up", "down", "gir", "badh"))
-        is_hinglish = any(k in q_low for k in ("kyu", "kya", "kaise", "kab", "badi", "yah", "yaha", "idhar", "hum", "mera", "bhai", "chahiye", "hai", "bana", "bani", "bane", "gir", "badh"))
+        is_hinglish = any(k in q_low for k in ("kyu", "kya", "kaise", "kab", "badi", "yah", "yaha", "idhar", "hum", "mera", "bhai", "chahiye", "hai", "bana", "bani", "bane", "gir", "badh", "kaun", "tum", "aap", "namaste", "shukriya", "dhanyawad"))
 
-        if is_candle_q:
+        # Conversational identity, greetings, and capabilities (ChatGPT / Gemini style)
+        if any(k in q_low for k in ("who are you", "what are you", "tum kaun", "kaun ho", "aap kaun", "your name")):
+            if is_hinglish:
+                reply = (
+                    f"मैं <strong>Quant AI</strong> हूँ — आपका लाइव ट्रेडिंग व मार्केट इंटेलिजेंस असिस्टेंट।<br>"
+                    f"मैं अभी <strong>{pair} ({tf_n})</strong> के लाइव चार्ट (<code>{px:.{prec}f}</code>), बड़ी कैंडल्स, वॉल्यूम स्पाइक, "
+                    f"सपोर्ट/रेज़िस्टेंस, ऑर्डर ब्लॉक, और <strong>Entry / SL / TP</strong> सेटअप पर आपकी मदद कर सकता हूँ। पूछिए, क्या जानना चाहते हैं?"
+                )
+            else:
+                reply = (
+                    f"I am <strong>Quant AI</strong>, your live trading and market-intelligence assistant.<br>"
+                    f"I monitor <strong>{pair} ({tf_n})</strong> in real time (currently <code>{px:.{prec}f}</code>) and can explain big candles, "
+                    f"volume surges, Wyckoff/SMC structure, support/resistance, and active <strong>Entry / SL / TP</strong> setups. What would you like to check?"
+                )
+        elif any(k in q_low for k in ("what can you do", "help", "kya kar sakte", "kaise use", "features")):
+            reply = (
+                f"<strong>Quant AI Capabilities ({pair} {tf_n}):</strong><br>"
+                f"• <strong>Price Action &amp; Big Candles:</strong> Ask <em>'yah per big candle kyu bane'</em> for ATR, volume, and sweep analysis.<br>"
+                f"• <strong>Live Setups &amp; Risk:</strong> Ask <em>'setup'</em> or <em>'signal'</em> for Entry, SL, TP1/TP2/TP3, ADX &amp; RSI.<br>"
+                f"• <strong>Pro Intelligence:</strong> Ask about <em>Wyckoff, Elliott, Order Block, FVG, Liquidity (BSL/SSL), Volume Profile (POC)</em>.<br>"
+                f"• <strong>Voice Support:</strong> Tap 🎤 to speak in Hindi or English, and 🔊 to hear replies aloud."
+            )
+        elif any(w == q_low.strip("?!. ") for w in ("hi", "hello", "hey", "namaste", "hii", "hlo", "yo")) or any(k in q_low for k in ("kaise ho", "how are you")):
+            reply = (
+                f"{'नमस्ते! ' if is_hinglish else 'Hey! '}I'm ready and watching <strong>{pair} ({tf_n})</strong> at <code>{px:.{prec}f}</code> "
+                f"(<strong>{'Bullish' if bull else 'Bearish'}</strong> EMA, RSI <strong>{rsi:.1f}</strong>, ADX <strong>{adx:.1f}</strong>). "
+                f"Ask me anything about the chart, big candles, or trade setup!"
+            )
+        elif any(k in q_low for k in ("thank", "thanks", "shukriya", "dhanyawad", "nice", "good job", "great")):
+            reply = f"You're welcome! I'm keeping an eye on <strong>{pair} ({tf_n})</strong> at <code>{px:.{prec}f}</code> — let me know whenever you want a chart or setup check."
+        elif is_candle_q:
             vol_note = f"<strong>{big_vol_x:.1f}x औसत वॉल्यूम</strong>" if big_vol_x >= 1.5 else f"{big_vol_x:.1f}x वॉल्यूम"
             if is_hinglish:
                 cause = (

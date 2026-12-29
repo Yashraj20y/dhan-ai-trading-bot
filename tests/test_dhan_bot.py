@@ -4886,6 +4886,10 @@ def test_ai_chat_explains_big_candle_in_natural_language(tmp_path: Path) -> None
         reply = res.json()["reply"]
         assert "ATR" in reply and "IST" in reply and "बड़ी कैंडल" in reply
 
+        who = tc.post("/api/ai-chat", json={"question": "who are you", "pair": "BTC/USDT", "tf": "1m"})
+        assert who.status_code == 200
+        assert "Quant AI" in who.json()["reply"] and "assistant" in who.json()["reply"]
+
     dash = (Path(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
     assert "speakAiReply" in dash and "startAiVoiceInput" in dash and "aiVoiceToggle" in dash
 
