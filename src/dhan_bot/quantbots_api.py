@@ -1140,13 +1140,42 @@ def register_quantbots_routes(
         ema26 = compute_ema(closes, 26)[-1]
         rsi = compute_rsi(closes, 14)[-1]
         adx = compute_adx(bars[-40:], 14)
+        atr = max(compute_atr(bars, 14), closes[-1] * 0.0005)
         hi = max(c.high for c in bars[-40:])
         lo = min(c.low for c in bars[-40:])
         px = closes[-1]
         bull = ema12 >= ema26
         q_low = question.lower()
+        tf_n = _tf_norm(tf)
+        prec = price_precision(meta[0], meta[3], px)
         micro = await _safe_micro(meta[2], tf) if len(bars) >= 35 else {}
         intel = analyze_market_intelligence(meta[0], tf, bars, dhan_segment=meta[3], micro=micro) if len(bars) >= 35 else {"available": False}
+
+        # Analyze biggest recent candle & volume surge for natural price-action explanations
+        recent_win = bars[-15:]
+        avg_vol = sum(c.volume for c in bars[-25:-1]) / max(len(bars[-25:-1]), 1)
+        big_bar = max(recent_win, key=lambda c: c.high - c.low)
+        big_rng = big_bar.high - big_bar.low
+        big_atr_x = big_rng / max(atr, 1e-9)
+        big_vol_x = (big_bar.volume / avg_vol) if avg_vol > 0 else 1.0
+        big_dir = "Bullish (Green)" if big_bar.close >= big_bar.open else "Bearish (Red)"
+        big_ist = datetime.fromtimestamp(big_bar.ts + 19800, timezone.utc).strftime("%H:%M")
+
+        # Live signal / active trade context
+        held_sig = active_signals.get((pair, tf_n))
+        live_sig = analyze_symbol(meta[0], pair, tf_n, bars[:-1] if len(bars) >= 36 else bars, source="nse_public", dhan_segment=meta[3])
+        if held_sig:
+            sig_summary = (
+                f"Active <strong>{held_sig['side']}</strong> | Entry <code>{held_sig['entry']}</code> | "
+                f"SL <code>{held_sig['sl']}</code> | TP1 <code>{held_sig['tp1']}</code> / TP2 <code>{held_sig['tp2']}</code> / TP3 <code>{held_sig['tp3']}</code>"
+            )
+        elif live_sig.action in ("BUY", "SELL"):
+            sig_summary = (
+                f"Live <strong>{live_sig.action}</strong> ({live_sig.confidence}%) | Entry <code>{live_sig.entry_price}</code> | "
+                f"SL <code>{live_sig.stop_loss}</code> | TP1 <code>{live_sig.target_1}</code> ({live_sig.reason})"
+            )
+        else:
+            sig_summary = f"<strong>WAIT</strong> ({live_sig.confidence}%) — {live_sig.reason}"
 
         if intel.get("available") and any(
             k in q_low for k in ("wyckoff", "elliott", "order block", "fvg", "ote", "poc", "vah", "val", "volume profile", "order flow", "cvd", "depth", "spread", "session", "correlat", "fake", "pattern", "pdh", "pdl", "liquidity", "oi", "funding", "option", "gex", "amd")
@@ -1163,7 +1192,7 @@ def register_quantbots_routes(
             flow_s = f"CVD {cvd_i['cvd']} (Buy {cvd_i['buying_pressure_pct']}%)" if cvd_i.get("available") else cvd_i.get("reason", "Unavailable")
             opt_s = deriv.get("options_pcr_gex_oi", {}).get("reason", "Unavailable")
             reply = (
-                f"<strong>{pair} ({tf}) Pro Intelligence:</strong> Structure <strong>{ms['external_bias']}</strong> "
+                f"<strong>{pair} ({tf_n}) Pro Intelligence:</strong> Structure <strong>{ms['external_bias']}</strong> "
                 f"(BOS {ms['bos']} | MSS {ms['mss']} | {ms['zones']['active_zone']}), "
                 f"Wyckoff <strong>{th['wyckoff_phase']}</strong>, Elliott <strong>{th['elliott_wave']}</strong>, "
                 f"Fakeout Risk <strong>{beh['fake_breakout_probability']}%</strong>, Session <strong>{intel['sessions']['active_session']}</strong>. "
@@ -1173,10 +1202,56 @@ def register_quantbots_routes(
             )
             return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "market_intel": intel, "timestamp": datetime.now(timezone.utc).isoformat()}
 
-        if "support" in q_low or "resistance" in q_low:
-            reply = f"On {pair} ({tf}), immediate resistance sits near <strong>{hi:.2f}</strong> and swing support holds around <strong>{lo:.2f}</strong>."
-        elif "setup" in q_low or "risk" in q_low:
-            reply = f"With a <strong>{'LONG' if bull else 'SHORT'}</strong> bias (ADX {adx:.1f}, RSI {rsi:.1f}), tap <strong>Scan chart</strong> to plot exact Entry, SL, and TP levels."
+        is_candle_q = any(k in q_low for k in ("big", "badi", "candle", "spike", "pump", "dump", "kyu", "why", "volume", "move", "up", "down", "gir", "badh"))
+        is_hinglish = any(k in q_low for k in ("kyu", "kya", "kaise", "kab", "badi", "yah", "yaha", "idhar", "hum", "mera", "bhai", "chahiye", "hai", "bana", "bani", "bane", "gir", "badh"))
+
+        if is_candle_q:
+            vol_note = f"<strong>{big_vol_x:.1f}x औसत वॉल्यूम</strong>" if big_vol_x >= 1.5 else f"{big_vol_x:.1f}x वॉल्यूम"
+            if is_hinglish:
+                cause = (
+                    "तेज़ लिक्विडिटी स्वीप और इंस्टीट्यूशनल बाइंग/ब्रेकआउट की वजह से"
+                    if big_bar.close >= big_bar.open
+                    else "स्टॉप-हंट / सेलिंग प्रेशर और ब्रेकडाउन की वजह से"
+                )
+                reply = (
+                    f"<strong>{pair} ({tf_n}) में बड़ी कैंडल का कारण:</strong><br>"
+                    f"• <strong>{big_ist} IST</strong> पर एक बड़ी <strong>{big_dir}</strong> कैंडल बनी (<code>{big_bar.open:.{prec}f} → {big_bar.close:.{prec}f}</code>), "
+                    f"जिसका रेंज सामान्य ATR से <strong>{big_atr_x:.1f}x</strong> बड़ा (<code>{big_rng:.{prec}f}</code> पॉइंट) था और {vol_note} आया।<br>"
+                    f"• यह मूव {cause} आया। अभी प्राइस <code>{px:.{prec}f}</code> पर है (<strong>{'Bullish' if bull else 'Bearish'}</strong> EMA 12/26, RSI <strong>{rsi:.1f}</strong>, ADX <strong>{adx:.1f}</strong>)।<br>"
+                    f"• <strong>सिग्नल स्थिति:</strong> {sig_summary}"
+                )
+            else:
+                reply = (
+                    f"<strong>{pair} ({tf_n}) Big Candle Breakdown:</strong><br>"
+                    f"• At <strong>{big_ist} IST</strong>, a <strong>{big_dir}</strong> impulse candle (<code>{big_bar.open:.{prec}f} → {big_bar.close:.{prec}f}</code>) "
+                    f"expanded <strong>{big_atr_x:.1f}x ATR</strong> (<code>{big_rng:.{prec}f}</code> pts) on <strong>{big_vol_x:.1f}x</strong> average volume, "
+                    f"driven by {'a liquidity sweep & momentum breakout' if big_bar.close >= big_bar.open else 'heavy sell-side stop-hunt & breakdown'}.<br>"
+                    f"• Current price <code>{px:.{prec}f}</code> | RSI <strong>{rsi:.1f}</strong> | ADX <strong>{adx:.1f}</strong>.<br>"
+                    f"• <strong>Signal:</strong> {sig_summary}"
+                )
+        elif "support" in q_low or "resistance" in q_low or "level" in q_low:
+            reply = (
+                f"<strong>{pair} ({tf_n}) Key Levels:</strong><br>"
+                f"• Resistance: <code>{hi:.{prec}f}</code> | Support: <code>{lo:.{prec}f}</code> | Current: <code>{px:.{prec}f}</code><br>"
+                f"• Trend: <strong>{'Bullish' if bull else 'Bearish'}</strong> (ADX {adx:.1f}, RSI {rsi:.1f}) | {sig_summary}"
+            )
+        elif any(k in q_low for k in ("setup", "risk", "signal", "trade", "entry", "tp", "sl", "buy", "sell", "kab")):
+            reply = (
+                f"<strong>{pair} ({tf_n}) Live Signal & Risk:</strong><br>"
+                f"• {sig_summary}<br>"
+                f"• Bias: <strong>{'LONG' if bull else 'SHORT'}</strong> | Price <code>{px:.{prec}f}</code> | ADX <strong>{adx:.1f}</strong> | RSI <strong>{rsi:.1f}</strong><br>"
+                f"• Resistance <code>{hi:.{prec}f}</code> / Support <code>{lo:.{prec}f}</code>"
+            )
         else:
-            reply = f"{pair} ({tf}) is at <strong>{px:.2f}</strong> with <strong>{'bullish' if bull else 'bearish'}</strong> EMA 12/26 alignment, RSI(14) at <strong>{rsi:.1f}</strong>, and ADX at <strong>{adx:.1f}</strong>."
+            ms_txt = ""
+            if intel.get("available"):
+                ms = intel["market_structure"]
+                ms_txt = f"<br>• Structure: <strong>{ms['external_bias']}</strong> (BOS {ms['bos']} | BSL <code>{ms['liquidity']['bsl']}</code> / SSL <code>{ms['liquidity']['ssl']}</code>)"
+            reply = (
+                f"<strong>{pair} ({tf_n}) Live Market Summary:</strong><br>"
+                f"• Price: <code>{px:.{prec}f}</code> | EMA 12/26: <strong>{'Bullish' if bull else 'Bearish'}</strong> | RSI(14): <strong>{rsi:.1f}</strong> | ADX: <strong>{adx:.1f}</strong><br>"
+                f"• Recent Impulse: <strong>{big_dir}</strong> at {big_ist} IST (<strong>{big_atr_x:.1f}x ATR</strong>, <strong>{big_vol_x:.1f}x</strong> vol)<br>"
+                f"• Resistance <code>{hi:.{prec}f}</code> | Support <code>{lo:.{prec}f}</code>{ms_txt}<br>"
+                f"• <strong>Signal:</strong> {sig_summary}"
+            )
         return {"reply": reply, "pair": pair, "tf": tf, "symbol": meta[0], "market_intel": intel, "timestamp": datetime.now(timezone.utc).isoformat()}

@@ -4866,6 +4866,30 @@ def test_trailing_sl_survives_one_tick_retest_at_entry_after_tp1(tmp_path: Path)
         assert r["sl"] == 49195.0
 
 
+def test_ai_chat_explains_big_candle_in_natural_language(tmp_path: Path) -> None:
+    """Verify /api/ai-chat explains big candles with ATR/volume metrics in Hinglish/English and dashboard has voice controls."""
+    bars = _candles([48200.0 + (i % 3) * 2.0 for i in range(58)])
+    ts_l = bars[-1].ts
+    bars.append(Candle(ts=ts_l + 60, open=48215.0, high=48328.0, low=48190.0, close=48320.0, volume=45.0))
+    bars.append(Candle(ts=ts_l + 120, open=48320.0, high=48325.0, low=48280.0, close=48305.0, volume=15.0))
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        res = tc.post("/api/ai-chat", json={"question": "yah per big candle kyu bane", "pair": "BTC/USDT", "tf": "1m"})
+        assert res.status_code == 200
+        reply = res.json()["reply"]
+        assert "ATR" in reply and "IST" in reply and "बड़ी कैंडल" in reply
+
+    dash = (Path(__file__).resolve().parents[1] / "src" / "dhan_bot" / "static" / "trading_bot_dashboard.html").read_text(encoding="utf-8")
+    assert "speakAiReply" in dash and "startAiVoiceInput" in dash and "aiVoiceToggle" in dash
+
+
 
 
 

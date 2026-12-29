@@ -1305,13 +1305,16 @@
               Ask me about the live chart structure, RSI momentum, support/resistance levels, or position sizing for <strong id="chatPairHint" class="text-white">BTC/USDT</strong>.
             </div>
           </div>
-          <div class="flex flex-wrap gap-1.5">
+          <div class="flex flex-wrap items-center gap-1.5">
             <button data-prompt="Summarize trend and RSI" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Trend &amp; RSI</button>
+            <button data-prompt="yah per big candle kyu bane" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Big Candle?</button>
             <button data-prompt="Where is key support and resistance?" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Support/Resistance</button>
             <button data-prompt="Suggest a risk-managed setup" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Trade Setup</button>
+            <button id="aiVoiceToggle" type="button" onclick="toggleAiVoice()" class="ml-auto px-2.5 py-1 rounded-full text-[11px] bg-qb-limeDim border border-qb-lime/50 text-qb-lime font-semibold">🔊 Voice ON</button>
           </div>
           <form id="chatForm" class="flex items-center gap-2">
-            <input id="chatInput" type="text" placeholder="Ask about chart, setup, or risk..." class="flex-1 bg-qb-input border border-qb-border focus:border-qb-lime rounded-xl px-3 py-2 text-xs text-white focus:outline-none" />
+            <input id="chatInput" type="text" placeholder="Ask in Hindi/English about chart, candle, or setup..." class="flex-1 bg-qb-input border border-qb-border focus:border-qb-lime rounded-xl px-3 py-2 text-xs text-white focus:outline-none" />
+            <button id="aiMicBtn" type="button" onclick="startAiVoiceInput()" title="Speak question" class="px-2.5 py-2 rounded-xl bg-qb-card border border-qb-border hover:border-qb-lime text-xs text-zinc-200">🎤</button>
             <button type="submit" class="px-3.5 py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Send</button>
           </form>
         </div>
@@ -2960,6 +2963,54 @@
         renderAnalysisCard();
       }
 
+      let aiVoiceEnabled = true;
+      function toggleAiVoice() {
+        aiVoiceEnabled = !aiVoiceEnabled;
+        const btn = document.getElementById('aiVoiceToggle');
+        if (btn) {
+          btn.textContent = aiVoiceEnabled ? '🔊 Voice ON' : '🔇 Voice OFF';
+          btn.className = aiVoiceEnabled
+            ? 'ml-auto px-2.5 py-1 rounded-full text-[11px] bg-qb-limeDim border border-qb-lime/50 text-qb-lime font-semibold'
+            : 'ml-auto px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-400';
+        }
+        if (!aiVoiceEnabled && window.speechSynthesis) window.speechSynthesis.cancel();
+      }
+      function speakAiReply(html) {
+        if (!aiVoiceEnabled || !window.speechSynthesis) return;
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        const plain = (tmp.textContent || tmp.innerText || '').replace(/\s+/g, ' ').trim();
+        if (!plain) return;
+        window.speechSynthesis.cancel();
+        const u = new SpeechSynthesisUtterance(plain);
+        const voices = window.speechSynthesis.getVoices() || [];
+        const hasHindi = /[\u0900-\u097F]|\b(hai|mein|par|badi|kyu|abhi)\b/i.test(plain);
+        const v = voices.find(x => hasHindi ? /hi-IN|hi/i.test(x.lang) : /en-IN|en-US|en-GB/i.test(x.lang));
+        if (v) u.voice = v;
+        u.lang = hasHindi ? 'hi-IN' : 'en-IN';
+        u.rate = 1.02;
+        window.speechSynthesis.speak(u);
+      }
+      function startAiVoiceInput() {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+        const btn = document.getElementById('aiMicBtn');
+        if (!SR) {
+          handleAiMessage('Summarize live market structure and big candle');
+          return;
+        }
+        const rec = new SR();
+        rec.lang = 'hi-IN';
+        rec.interimResults = false;
+        if (btn) btn.textContent = '🔴';
+        rec.onresult = (ev) => {
+          const t = ev.results?.[0]?.[0]?.transcript || '';
+          if (t.trim()) handleAiMessage(t.trim());
+        };
+        rec.onend = () => { if (btn) btn.textContent = '🎤'; };
+        rec.onerror = () => { if (btn) btn.textContent = '🎤'; };
+        rec.start();
+      }
+
       // AI Chat Backend Responder
       async function handleAiMessage(text) {
         const box = document.getElementById('chatMessages');
@@ -2987,6 +3038,7 @@
         if (td) td.remove();
         box.innerHTML += `<div class="panel-enter p-3 rounded-xl bg-qb-card border border-qb-border text-zinc-200 leading-relaxed mr-4"><div class="text-[10px] font-bold text-qb-lime uppercase mb-1">Quant AI</div>${reply}</div>`;
         box.scrollTop = box.scrollHeight;
+        speakAiReply(reply);
       }
 
       // Live Backend Polling Loop
