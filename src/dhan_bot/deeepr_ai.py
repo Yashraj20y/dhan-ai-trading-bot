@@ -404,18 +404,20 @@ def calibrate_custom_levels(
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * 0.00055
-        base_floor = max(atr * max(1.90, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.30, min_px_floor)), min_px_floor)
-        tp_unit = max(eff_risk, atr * 1.60, entry * 0.00045)
-        tp_ratios = (0.95, 1.85, 2.85)
+        min_px_floor = entry * (0.00075 if entry >= 10000 else 0.00050)
+        base_floor = max(atr * max(1.85, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.40
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.25, min_px_floor * 1.35)), min_px_floor)
+        tp_floor = entry * (0.00060 if entry >= 10000 else 0.00040)
+        tp_unit = max(min(eff_risk, atr * 2.05), max(atr * 1.75, tp_floor))
+        tp_ratios = (0.85, 1.65, 2.50)
     else:
-        base_floor = max(atr * sl_mult, entry * 0.0008)
+        min_px_floor = entry * (0.0010 if entry >= 10000 else 0.0007)
+        base_floor = max(atr * max(1.80, sl_mult), min_px_floor)
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
-        eff_risk = max(min(max(struct_dist, base_floor * 0.90), max(atr * 2.80, entry * 0.0008)), entry * 0.0008)
-        tp_unit = eff_risk
-        tp_ratios = (1.10, 2.05, min(max(tp_mult, 2.5), 3.05))
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.40, min_px_floor * 1.35)), min_px_floor)
+        tp_unit = max(min(eff_risk, atr * 2.20), max(atr * 1.85, min_px_floor))
+        tp_ratios = (1.00, 1.85, min(max(tp_mult, 2.50), 2.85))
     sign = 1 if action == "BUY" else -1
     sl_px = round(entry - sign * eff_risk, prec)
     tp1_px = round(entry + sign * tp_unit * tp_ratios[0], prec)
@@ -449,13 +451,14 @@ def apply_custom_strategy_signal(
         needs_pass_cal = "YASH Custom Strategy" not in (sig_obj.reason or "")
         if sig_obj.action in ("BUY", "SELL") and needs_pass_cal:
             updates["reason"] = f"YASH Custom Strategy {sig_obj.action} ({sig_obj.reason})"
-        if sig_obj.action in ("BUY", "SELL") and sig_obj.entry_price is not None and base_sig.timeframe == "1m" and needs_pass_cal:
-            c_atr = max(compute_atr(candles, 14), sig_obj.price * 0.0003)
-            c_prec = price_precision(sig_obj.symbol, sig_obj.dhan_segment, sig_obj.entry_price)
+        if sig_obj.action in ("BUY", "SELL") and sig_obj.entry_price is not None and needs_pass_cal:
+            c_atr = max(compute_atr(candles, 14), sig_obj.price * (0.0003 if base_sig.timeframe == "1m" else 0.0007))
+            c_prec = price_precision(sig_obj.symbol, sig_obj.dhan_segment, sig_obj.price)
+            c_entry = round(sig_obj.price, c_prec)
             c_sl, c_tp1, c_tp2, c_tp3 = calibrate_custom_levels(
-                sig_obj.action, sig_obj.entry_price, candles, c_atr, c_prec, base_sig.timeframe
+                sig_obj.action, c_entry, candles, c_atr, c_prec, base_sig.timeframe
             )
-            updates.update({"stop_loss": c_sl, "target_1": c_tp1, "target_2": c_tp2, "target_3": c_tp3})
+            updates.update({"entry_price": c_entry, "stop_loss": c_sl, "target_1": c_tp1, "target_2": c_tp2, "target_3": c_tp3})
         if intel and intel.get("available"):
             extra = list((intel.get("confluence") or {}).get("summary_factors") or [])
             merged = list(sig_obj.ai_factors or [])

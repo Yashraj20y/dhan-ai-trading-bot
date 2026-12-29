@@ -4894,6 +4894,21 @@ def test_ai_chat_explains_big_candle_in_natural_language(tmp_path: Path) -> None
     assert "speakAiReply" in dash and "startAiVoiceInput" in dash and "aiVoiceToggle" in dash
 
 
+def test_calibrate_custom_levels_consistent_across_calm_and_spike_bars() -> None:
+    """TP1/TP2/TP3 and SL must stay in a consistent ATR band without wild swings on spike bars."""
+    from dhan_bot.deeepr_ai import calibrate_custom_levels
+
+    calm = _candles([48500.0 + (i % 3) * 4.0 for i in range(20)])
+    spiky = list(calm)
+    spiky[-3] = Candle(ts=calm[-3].ts, open=48500.0, high=48660.0, low=48340.0, close=48505.0, volume=40.0)
+    sl_c, tp1_c, tp2_c, tp3_c = calibrate_custom_levels("BUY", 48505.0, calm, atr=28.0, prec=2, timeframe="1m")
+    sl_s, tp1_s, tp2_s, tp3_s = calibrate_custom_levels("BUY", 48505.0, spiky, atr=28.0, prec=2, timeframe="1m")
+    # Consistent SL (within 1.85x-2.25x ATR) and consistent TP3 (not blown out on spike)
+    assert 50.0 <= (48505.0 - sl_c) <= 65.0
+    assert 50.0 <= (48505.0 - sl_s) <= 65.0
+    assert abs((tp3_s - 48505.0) - (tp3_c - 48505.0)) <= 25.0
+
+
 
 
 
