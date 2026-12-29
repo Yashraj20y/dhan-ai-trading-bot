@@ -4531,6 +4531,7 @@ def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
     assert 0.5 <= (tp1 - 3600.0) <= 1.2
     assert (tp2 - 3600.0) > (tp1 - 3600.0)
     assert 1.5 <= (tp3 - 3600.0) <= 3.0
+    assert (tp3 - tp2) >= (tp2 - tp1) * 0.90
 
 
 def test_small_micro_sweep_ignored_by_major_fakeout_filter() -> None:
