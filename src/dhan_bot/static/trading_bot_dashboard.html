@@ -1310,11 +1310,11 @@
             <button data-prompt="yah per big candle kyu bane" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Big Candle?</button>
             <button data-prompt="Where is key support and resistance?" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Support/Resistance</button>
             <button data-prompt="Suggest a risk-managed setup" class="quick-chat-btn px-2.5 py-1 rounded-full text-[11px] bg-qb-card border border-qb-border text-zinc-300 hover:border-qb-lime hover:text-qb-lime">Trade Setup</button>
-            <button id="aiVoiceToggle" type="button" onclick="toggleAiVoice()" class="ml-auto px-2.5 py-1 rounded-full text-[11px] bg-qb-limeDim border border-qb-lime/50 text-qb-lime font-semibold">🔊 Voice ON</button>
+            <button id="aiVoiceToggle" type="button" class="ml-auto px-2.5 py-1 rounded-full text-[11px] bg-qb-limeDim border border-qb-lime/50 text-qb-lime font-semibold">🔊 Voice ON</button>
           </div>
           <form id="chatForm" class="flex items-center gap-2">
             <input id="chatInput" type="text" placeholder="Ask in Hindi/English about chart, candle, or setup..." class="flex-1 bg-qb-input border border-qb-border focus:border-qb-lime rounded-xl px-3 py-2 text-xs text-white focus:outline-none" />
-            <button id="aiMicBtn" type="button" onclick="startAiVoiceInput()" title="Speak question" class="px-2.5 py-2 rounded-xl bg-qb-card border border-qb-border hover:border-qb-lime text-xs text-zinc-200">🎤</button>
+            <button id="aiMicBtn" type="button" title="Speak question" class="px-2.5 py-2 rounded-xl bg-qb-card border border-qb-border hover:border-qb-lime text-xs text-zinc-200">🎤</button>
             <button type="submit" class="px-3.5 py-2 rounded-xl bg-qb-lime text-qb-bg font-bold text-xs">Send</button>
           </form>
         </div>
@@ -3523,6 +3523,10 @@
           handleAiMessage(val);
         });
         document.querySelectorAll('.quick-chat-btn').forEach(b => b.addEventListener('click', () => handleAiMessage(b.dataset.prompt)));
+        const _vBtn = document.getElementById('aiVoiceToggle');
+        if (_vBtn) _vBtn.addEventListener('click', toggleAiVoice);
+        const _mBtn = document.getElementById('aiMicBtn');
+        if (_mBtn) _mBtn.addEventListener('click', startAiVoiceInput);
 
         // CSV Export
         
