@@ -486,9 +486,9 @@ def register_quantbots_routes(
                 closed_alert = f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup"
             elif tp2_hit and not held.get("tp2_done"):
                 tp2_lock = round(
-                    h_entry + (h_tp1 - h_entry) * 0.60
+                    h_entry + (h_tp1 - h_entry) * 0.50
                     if h_side == "LONG"
-                    else h_entry - (h_entry - h_tp1) * 0.60,
+                    else h_entry - (h_entry - h_tp1) * 0.50,
                     prec,
                 )
                 held["tp2_done"] = True
@@ -502,7 +502,7 @@ def register_quantbots_routes(
                     f"Adjust the Trail — SL locked in profit (<code>{tp2_lock}</code>, cushioned below TP1)!"
                 )
             elif tp1_hit and not held.get("tp1_done"):
-                be_cushion = round(min(atr * 0.40, abs(h_tp1 - h_entry) * 0.30), prec)
+                be_cushion = round(min(atr * 0.50, abs(h_tp1 - h_entry) * 0.30), prec)
                 be_sl = round((h_entry - be_cushion) if h_side == "LONG" else (h_entry + be_cushion), prec)
                 held["tp1_done"] = True
                 held["sl"] = be_sl
@@ -644,7 +644,7 @@ def register_quantbots_routes(
                 entry = sig.entry_price or round(closes[-1], prec)
                 sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
                 raw_risk = max(abs(entry - sl), entry * 0.001)
-                tp_m = (0.55, 1.10, 1.64) if tf_n == "1m" else (0.95, 1.75, 2.60)
+                tp_m = (0.85, 1.55, 2.35) if tf_n == "1m" else (0.95, 1.75, 2.60)
                 tp1 = sig.target_1 or round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
                 tp2 = sig.target_2 or round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
                 tp3 = sig.target_3 or round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
