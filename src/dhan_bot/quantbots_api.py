@@ -490,33 +490,26 @@ def register_quantbots_routes(
                 })
                 closed_alert = f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup"
             elif tp2_hit and not held.get("tp2_done"):
-                tp2_lock = round(
-                    h_entry + (h_tp1 - h_entry) * 0.50
-                    if h_side == "LONG"
-                    else h_entry - (h_entry - h_tp1) * 0.50,
-                    prec,
-                )
                 held["tp2_done"] = True
                 held["tp1_done"] = True
-                held["sl"] = tp2_lock
-                h_sl = tp2_lock
+                held["sl"] = h_tp1
+                h_sl = h_tp1
                 _save_active_signals()
-                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL locked in profit ({tp2_lock})", "lime")
+                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
                 _fire_telegram(
                     f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL locked in profit (<code>{tp2_lock}</code>, cushioned below TP1)!"
+                    f"Adjust the Trail — SL moved to <b>TP1 ({h_tp1})</b>!"
                 )
             elif tp1_hit and not held.get("tp1_done"):
-                be_cushion = round(min(atr * 0.50, abs(h_tp1 - h_entry) * 0.30), prec)
-                be_sl = round((h_entry - be_cushion) if h_side == "LONG" else (h_entry + be_cushion), prec)
+                be_sl = h_entry
                 held["tp1_done"] = True
                 held["sl"] = be_sl
                 h_sl = be_sl
                 _save_active_signals()
-                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to BE Cushion ({be_sl})", "lime")
+                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Entry ({be_sl})", "lime")
                 _fire_telegram(
                     f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>BE Cushion ({be_sl})</b>!"
+                    f"Adjust the Trail — SL moved to <b>Entry ({be_sl})</b>!"
                 )
 
             if held is not None:

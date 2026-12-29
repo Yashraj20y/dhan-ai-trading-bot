@@ -4210,7 +4210,7 @@ def test_tp1_cushion_prevents_be_wick_exit_and_locks_against_midrun_flip(tmp_pat
     bars = _candles([49185.0 + (i % 4) * 3.0 for i in range(60)])
     ts_last = bars[-1].ts
     tp1_bar = Candle(ts=ts_last + 60, open=49200.0, high=49230.0, low=49198.0, close=49228.0, volume=10.0)
-    retest_bar = Candle(ts=ts_last + 120, open=49225.0, high=49226.0, low=49192.5, close=49193.0, volume=10.0)
+    retest_bar = Candle(ts=ts_last + 120, open=49225.0, high=49226.0, low=49196.0, close=49197.0, volume=10.0)
     (data_dir / "qb_active_signals.json").write_text(
         json.dumps(
             {
@@ -4247,9 +4247,9 @@ def test_tp1_cushion_prevents_be_wick_exit_and_locks_against_midrun_flip(tmp_pat
     with TestClient(app) as tc:
         r1 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
         assert r1["side"] == "LONG"
-        assert 49185.0 <= r1["sl"] < 49195.0  # BE cushion just under Entry, not 0.00 hair-trigger
+        assert r1["sl"] == 49195.0  # Pinpoint Entry after TP1 hit
 
-        # Minor 2-pt retest below exact Entry survives cleanly toward TP2/TP3 instead of stopping out
+        # Retest staying above Entry survives cleanly toward TP2/TP3 instead of stopping out
         feed.candles = bars + [tp1_bar, retest_bar]
         r2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
         assert r2["side"] == "LONG" and r2["action"] == "BUY"
@@ -4606,12 +4606,12 @@ def test_tp2_trail_locks_profit_below_tp1_with_cushion_so_tp3_survives(tmp_path:
     )
     app = create_app(cfg, public_feed=_FakeFeed(bars))
     with TestClient(app) as tc:
-        # TP2 hit on bar[-2]/current close -> SL moves to 60% of Entry->TP1 (49219.0), NOT directly to TP1 (49235.0)
+        # TP2 hit -> SL moves to pinpoint TP1 (49235.0)
         r = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true")
         assert r.status_code == 200
         d = r.json()
         assert d["side"] == "LONG"
-        assert 49195.0 < d["sl"] < 49235.0
+        assert d["sl"] == 49235.0
 
 
 def test_tp3_intra_bar_high_triggers_tp3_hit_and_telegram_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
