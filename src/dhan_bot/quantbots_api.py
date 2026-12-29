@@ -165,8 +165,12 @@ def register_quantbots_routes(
     news_cache: dict[str, Any] = {"ts": 0.0, "items": []}
     unlock_failures: dict[str, tuple[int, float]] = {}
     pending_otp: dict[str, tuple[str, float]] = {}
-    last_scan_state: dict[tuple[str, str], tuple[str, int]] = {}
     active_signals: dict[tuple[str, str], dict[str, Any]] = _load_active_signals()
+    last_scan_state: dict[tuple[str, str], tuple[str, int]] = {
+        k: ("BUY" if v.get("side") == "LONG" else "SELL", int(v.get("last_bar_ts") or 0))
+        for k, v in active_signals.items()
+        if v.get("side") in ("LONG", "SHORT")
+    }
     watch_file = Path(getattr(cfg, "data_dir", "data")) / "qb_auto_watch.json"
 
     def _load_watch() -> dict[str, Any]:
@@ -686,7 +690,7 @@ def register_quantbots_routes(
                 trend_alert = f"Trend Reversal: {prev_action} -> {sig.action} on {pair}"
         last_scan_state[(pair, tf_n)] = (sig.action, eval_bars[-1].ts)
 
-        if sig.action in ("BUY", "SELL") and (sig.action != prev_action or rev_switched_from):
+        if sig.action in ("BUY", "SELL") and held is None and (sig.action != prev_action or rev_switched_from):
             if rev_switched_from:
                 tg_msg = (
                     f"🔄{'🔴' if sig.action == 'SELL' else '🟢'} <b>REVERSAL DETECTED — TAKE {sig.action} SIDE TRADE: {pair} ({tf_n})</b>\n"

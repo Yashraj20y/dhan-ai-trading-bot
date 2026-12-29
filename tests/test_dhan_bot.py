@@ -4679,6 +4679,69 @@ def test_tp3_intra_bar_high_triggers_tp3_hit_and_telegram_alert(tmp_path: Path, 
         assert any("TARGET 3 HIT" in m for m in sent_msgs)
 
 
+def test_held_trade_before_tp3_never_refires_duplicate_entry_alert_after_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An already-open trade whose TP3/SL has not hit must NEVER re-send an entry alert after server restart."""
+    import json
+    import time as _time
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    bars = _candles([48500.0 + (i % 3) * 2.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    bars[-1] = Candle(ts=ts_last, open=48490.0, high=48495.0, low=48470.0, close=48488.0, volume=10.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "SHORT",
+                    "confidence": 92,
+                    "entry": 48549.76,
+                    "sl": 48564.79,
+                    "tp1": 48499.67,
+                    "tp2": 48449.57,
+                    "tp3": 48399.48,
+                    "ob_low": 48576.6,
+                    "ob_high": 48634.86,
+                    "reason": "Seeded SHORT",
+                    "opened_bar_ts": ts_last - 300,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": True,
+                    "tp2_done": False,
+                    "tp3_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        r = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["side"] == "SHORT"
+        assert not any("SELL BTC/USDT" in m or "BUY BTC/USDT" in m for m in sent_msgs)
+
+
 
 
 
