@@ -617,8 +617,8 @@ def analyze_symbol(
         and early_not_overextended
     )
 
-    trend_rev_adx_min = 21.0 if is_scalp else 22.0
-    trend_rev_vol_ok = avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 1.0
+    trend_rev_adx_min = 17.5 if is_scalp else 20.0
+    trend_rev_vol_ok = avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 0.85 or adx >= 21.0
     trend_rev_bull = (
         adx >= trend_rev_adx_min
         and trend_rev_vol_ok

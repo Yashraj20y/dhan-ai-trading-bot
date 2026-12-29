@@ -523,8 +523,8 @@ def register_quantbots_routes(
                 # Never flip BUY<->SELL near Entry on noise; allow immediate switch on verified Fake Breakout/Pattern Reversal
                 tf_step = _TIMEFRAME_SECONDS.get(tf_n, 60)
                 opened_ts = int(held.get("opened_bar_ts") or held.get("last_bar_ts") or 0)
-                held_span = (eval_bars[-1].ts - opened_ts) if opened_ts > 0 else tf_step * 5
-                bars_held_ok = held_span >= tf_step * 5
+                held_span = (eval_bars[-1].ts - opened_ts) if opened_ts > 0 else tf_step * 4
+                bars_held_ok = held_span >= tf_step * 4
                 pattern_held_ok = held_span >= tf_step * 2
                 rev_buf = max(atr * 0.35, h_entry * 0.0006)
                 crossed_past_entry = (
@@ -564,7 +564,7 @@ def register_quantbots_routes(
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     if not held.get("tp1_done"):
-                        sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step * 2
+                        sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step
                     held = None
                     side = "WAIT"
                     sig = sig.model_copy(update={
@@ -583,7 +583,7 @@ def register_quantbots_routes(
                     active_signals.pop(act_key, None)
                     _save_active_signals()
                     if not held.get("tp1_done"):
-                        sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step * 2
+                        sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step
                     held = None
                 else:
                     # Sideways / Anomaly Profit Lock: only lock Breakeven after meaningful progress (>=45% toward TP1), never at Entry
@@ -632,7 +632,7 @@ def register_quantbots_routes(
             side = "WAIT"
             sig = sig.model_copy(update={"action": "WAIT"})
 
-        if held is None and side in ("LONG", "SHORT") and eval_bars[-1].ts < sl_cooldown_until.get(act_key, 0) and sig.confidence < 91:
+        if held is None and side in ("LONG", "SHORT") and eval_bars[-1].ts < sl_cooldown_until.get(act_key, 0) and sig.confidence < 84:
             side = "WAIT"
             sig = sig.model_copy(update={"action": "WAIT", "reason": "Anti-Whipsaw Cooldown after SL — waiting for clean confirmation"})
 
