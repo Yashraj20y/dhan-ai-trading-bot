@@ -4815,6 +4815,57 @@ def test_anti_whipsaw_cooldown_blocks_immediate_reentry_after_sl_and_holds_5_bar
         assert r2["action"] == "WAIT"
 
 
+def test_trailing_sl_survives_one_tick_retest_at_entry_after_tp1(tmp_path: Path) -> None:
+    """After TP1 moves SL to pinpoint Entry, a brief 1-tick touch at Entry (while closed bar > Entry) must survive."""
+    import json
+    import time as _time
+
+    bars = _candles([49205.0 + (i % 4) * 3.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    # Closed bar[-2] stays above Entry (49210 > 49195), live tick[-1] briefly touches exact Entry 49195.0
+    bars[-2] = Candle(ts=ts_last - 60, open=49205.0, high=49220.0, low=49200.0, close=49210.0, volume=12.0)
+    bars[-1] = Candle(ts=ts_last, open=49210.0, high=49212.0, low=49194.0, close=49195.0, volume=10.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 90,
+                    "entry": 49195.0,
+                    "sl": 49195.0,
+                    "tp1": 49235.0,
+                    "tp2": 49275.0,
+                    "tp3": 49315.0,
+                    "ob_low": 49180.0,
+                    "ob_high": 49195.0,
+                    "reason": "Seeded LONG",
+                    "opened_bar_ts": ts_last - 300,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": True,
+                    "tp2_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        r = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true").json()
+        assert r["side"] == "LONG"
+        assert r["sl"] == 49195.0
+
+
 
 
 

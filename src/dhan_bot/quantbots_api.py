@@ -468,7 +468,13 @@ def register_quantbots_routes(
             check_bars = [b for b in bars if b.ts > since_ts] or [bars[-1]]
             bar_hi = max(cur_px, *(b.high for b in check_bars))
             bar_lo = min(cur_px, *(b.low for b in check_bars))
-            sl_hit = (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
+            trail_buf = round(atr * 0.15, prec) if held.get("tp1_done") else 0.0
+            sl_hit = (
+                (h_side == "LONG" and (cur_px <= h_sl - trail_buf or eval_bars[-1].close <= h_sl))
+                or (h_side == "SHORT" and (cur_px >= h_sl + trail_buf or eval_bars[-1].close >= h_sl))
+            ) if held.get("tp1_done") else (
+                (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
+            )
             tp1_hit = (h_side == "LONG" and bar_hi >= h_tp1) or (h_side == "SHORT" and bar_lo <= h_tp1)
             tp2_hit = (h_side == "LONG" and bar_hi >= h_tp2) or (h_side == "SHORT" and bar_lo <= h_tp2)
             tp3_hit = (h_side == "LONG" and bar_hi >= h_tp3) or (h_side == "SHORT" and bar_lo <= h_tp3)
