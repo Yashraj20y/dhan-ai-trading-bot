@@ -452,20 +452,9 @@ def register_quantbots_routes(
             h_tp1 = held["tp1"]
             h_tp2 = held["tp2"]
             h_tp3 = held["tp3"]
-            if (
-                custom_rule
-                and yash_active
-                and tf_n == "1m"
-                and not held.get("tp1_done")
-                and not held.get("anom_locked")
-                and abs(h_sl - h_entry) > max(atr * 2.8, h_entry * 0.0018)
-            ):
-                cal_act = "BUY" if h_side == "LONG" else "SELL"
-                h_sl, h_tp1, h_tp2, h_tp3 = calibrate_custom_levels(cal_act, h_entry, eval_bars, atr, prec, tf_n)
-                held["sl"], held["tp1"], held["tp2"], held["tp3"] = h_sl, h_tp1, h_tp2, h_tp3
-                _save_active_signals()
             since_ts = int(held.get("last_bar_ts") or held.get("opened_bar_ts") or 0)
             check_bars = [b for b in bars if b.ts > since_ts] or [bars[-1]]
+            closed_checks = [b for b in eval_bars if b.ts > since_ts]
             bar_hi = max(cur_px, *(b.high for b in check_bars))
             bar_lo = min(cur_px, *(b.low for b in check_bars))
             trail_buf = round(atr * 0.15, prec) if held.get("tp1_done") else 0.0
@@ -475,8 +464,14 @@ def register_quantbots_routes(
             ) if held.get("tp1_done") else (
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
-            tp1_hit = (h_side == "LONG" and bar_hi >= h_tp1) or (h_side == "SHORT" and bar_lo <= h_tp1)
-            tp2_hit = (h_side == "LONG" and bar_hi >= h_tp2) or (h_side == "SHORT" and bar_lo <= h_tp2)
+            tp1_hit = (
+                (h_side == "LONG" and (cur_px >= h_tp1 or any(b.high >= h_tp1 and b.close >= h_tp1 - atr * 0.15 for b in closed_checks)))
+                or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.low <= h_tp1 and b.close <= h_tp1 + atr * 0.15 for b in closed_checks)))
+            )
+            tp2_hit = (
+                (h_side == "LONG" and (cur_px >= h_tp2 or any(b.high >= h_tp2 and b.close >= h_tp2 - atr * 0.15 for b in closed_checks)))
+                or (h_side == "SHORT" and (cur_px <= h_tp2 or any(b.low <= h_tp2 and b.close <= h_tp2 + atr * 0.15 for b in closed_checks)))
+            )
             tp3_hit = (h_side == "LONG" and bar_hi >= h_tp3) or (h_side == "SHORT" and bar_lo <= h_tp3)
 
             if tp3_hit and not held.get("tp3_done"):

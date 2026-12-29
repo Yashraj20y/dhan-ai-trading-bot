@@ -4903,10 +4903,70 @@ def test_calibrate_custom_levels_consistent_across_calm_and_spike_bars() -> None
     spiky[-3] = Candle(ts=calm[-3].ts, open=48500.0, high=48660.0, low=48340.0, close=48505.0, volume=40.0)
     sl_c, tp1_c, tp2_c, tp3_c = calibrate_custom_levels("BUY", 48505.0, calm, atr=28.0, prec=2, timeframe="1m")
     sl_s, tp1_s, tp2_s, tp3_s = calibrate_custom_levels("BUY", 48505.0, spiky, atr=28.0, prec=2, timeframe="1m")
-    # Consistent SL (within 1.85x-2.25x ATR) and consistent TP3 (not blown out on spike)
-    assert 50.0 <= (48505.0 - sl_c) <= 65.0
-    assert 50.0 <= (48505.0 - sl_s) <= 65.0
+    # Consistent SL (within 2.15x-2.50x ATR) and consistent TP3 (not blown out on spike)
+    assert 55.0 <= (48505.0 - sl_c) <= 72.0
+    assert 55.0 <= (48505.0 - sl_s) <= 72.0
     assert abs((tp3_s - 48505.0) - (tp3_c - 48505.0)) <= 25.0
+
+
+def test_unclosed_wick_and_sl_recal_never_fire_premature_tp1_hit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unclosed forming-bar wick or wide prior SL must NOT silently shrink TP1 or fire premature TP1 HIT."""
+    import json
+    import time as _time
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    bars = _candles([48250.0 + (i % 3) * 3.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    # Forming bar wicked above TP1 (48415 > 48411.39) but live close is still well below TP1 (48320)
+    bars[-1] = Candle(ts=ts_last, open=48280.0, high=48415.0, low=48275.0, close=48320.0, volume=15.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 85,
+                    "entry": 48281.07,
+                    "sl": 48087.35,
+                    "tp1": 48411.39,
+                    "tp2": 48534.05,
+                    "tp3": 48664.38,
+                    "ob_low": 48250.0,
+                    "ob_high": 48280.0,
+                    "reason": "Seeded LONG",
+                    "opened_bar_ts": ts_last - 120,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        d = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true").json()
+        assert d["tp1"] == 48411.39
+        assert not any("TARGET 1 HIT" in m for m in sent_msgs)
 
 
 
