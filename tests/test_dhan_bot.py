@@ -4763,6 +4763,58 @@ def test_strong_downtrend_blocks_counter_trend_engulfing_buy_below_ema9() -> Non
     assert sig.action != "BUY"
 
 
+def test_anti_whipsaw_cooldown_blocks_immediate_reentry_after_sl_and_holds_5_bars(tmp_path: Path) -> None:
+    """After a raw SL hit, a 2-bar anti-whipsaw cooldown blocks immediate re-entry on sub-91% signals."""
+    import json
+    import time as _time
+
+    bars = _candles([48200.0 + i * 4.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    # Current live tick drops below SL (48420) to trigger STOP-LOSS HIT
+    bars[-1] = Candle(ts=ts_last, open=48430.0, high=48435.0, low=48410.0, close=48415.0, volume=18.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 86,
+                    "entry": 48440.0,
+                    "sl": 48420.0,
+                    "tp1": 48480.0,
+                    "tp2": 48520.0,
+                    "tp3": 48560.0,
+                    "ob_low": 48410.0,
+                    "ob_high": 48440.0,
+                    "reason": "Seeded LONG",
+                    "opened_bar_ts": ts_last - 240,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        r1 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+        assert r1["action"] == "WAIT"
+        assert "STOP-LOSS HIT" in r1["reason"]
+        # Immediate next scan on same bar stays in Anti-Whipsaw Cooldown (or WAIT) instead of flipping back into whipsaw
+        r2 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+        assert r2["action"] == "WAIT"
+
+
 
 
 

@@ -617,13 +617,16 @@ def analyze_symbol(
         and early_not_overextended
     )
 
-    trend_rev_adx_min = 19.0 if is_scalp else 21.0
+    trend_rev_adx_min = 21.0 if is_scalp else 22.0
+    trend_rev_vol_ok = avg_vol == 0.0 or cur_bar.volume == 0.0 or volume_ratio >= 1.0
     trend_rev_bull = (
         adx >= trend_rev_adx_min
+        and trend_rev_vol_ok
         and fast_now > slow_now
         and fast_now > fast_prev
         and meaningful_cross
         and price > fast_now
+        and price > slow_now
         and solid_bull_bar
         and scalp_bull_ok
         and macd_hist > 0
@@ -633,10 +636,12 @@ def analyze_symbol(
     )
     trend_rev_bear = (
         adx >= trend_rev_adx_min
+        and trend_rev_vol_ok
         and fast_now < slow_now
         and fast_now < fast_prev
         and meaningful_cross
         and price < fast_now
+        and price < slow_now
         and solid_bear_bar
         and scalp_bear_ok
         and macd_hist < 0
