@@ -409,8 +409,8 @@ def calibrate_custom_levels(
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.50, min_px_floor * 1.35)), min_px_floor)
         tp_floor = entry * (0.00060 if entry >= 10000 else 0.00040)
-        tp_unit = max(min(eff_risk, atr * 2.05), max(atr * 1.75, tp_floor))
-        tp_ratios = (0.85, 1.65, 2.50)
+        tp_unit = max(min(eff_risk * 0.65, atr * 1.35), max(atr * 1.15, tp_floor))
+        tp_ratios = (0.85, 1.55, 2.35)
     else:
         min_px_floor = entry * (0.0010 if entry >= 10000 else 0.0007)
         base_floor = max(atr * max(1.80, sl_mult), min_px_floor)
@@ -636,8 +636,8 @@ def apply_custom_strategy_signal(
     )
     not_chasing_bull = base_sig.timeframe != "1m" or (price - ema_f) <= atr * 1.15
     not_chasing_bear = base_sig.timeframe != "1m" or (ema_f - price) <= atr * 1.15
-    max_trend_rsi_buy = eff_rsi_buy_max if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == 1 and base_sig.volume_ratio >= 1.25)) else min(eff_rsi_buy_max, 68.0)
-    min_trend_rsi_sell = rsi_sell_min if (base_sig.timeframe != "1m" or (adx >= 32.0 and yash_eff_dir == -1 and base_sig.volume_ratio >= 1.25)) else max(rsi_sell_min, 32.0)
+    max_trend_rsi_buy = eff_rsi_buy_max if (base_sig.timeframe != "1m" or (adx >= 35.0 and yash_eff_dir == 1 and base_sig.volume_ratio >= 1.50)) else min(eff_rsi_buy_max, 64.0)
+    min_trend_rsi_sell = rsi_sell_min if (base_sig.timeframe != "1m" or (adx >= 35.0 and yash_eff_dir == -1 and base_sig.volume_ratio >= 1.50)) else max(rsi_sell_min, 36.0)
 
     intel_buy_ok = (not intel_avail) or (
         not (cvd_m.get("available") and cvd_m.get("buying_pressure_pct", 50.0) < 42.0)
