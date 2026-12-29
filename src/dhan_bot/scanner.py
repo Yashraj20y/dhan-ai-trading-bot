@@ -771,6 +771,7 @@ def analyze_symbol(
             # High-Range Bearish Engulfing reversal right at major 30-bar resistance
             or (
                 candle_pattern == "Bearish Engulfing"
+                and (not bull_trend_active or cur_bar.close < fast_now)
                 and max(cur_bar.high, prev_bar.high) >= res_prev - atr * 0.15
                 and bar_rng >= atr * 1.25
                 and bar_body >= bar_rng * 0.58
@@ -786,8 +787,7 @@ def analyze_symbol(
         and min(cur_bar.low, prev_bar.low) < sweep_lo - atr * 0.18
         and (
             not bear_trend_active
-            or (cur_bar.close > cur_bar.open and (cur_bar.close > fast_now or cur_bar.close > prev_bar.high))
-            or (candle_pattern == "Bullish Engulfing" and volume_ratio >= 1.25)
+            or (cur_bar.close > cur_bar.open and cur_bar.close > fast_now and cur_bar.close > prev_bar.high)
         )
         and (
             # 1-candle Hammer / Bear Trap: major sweep low reclaiming back into/above 30-bar swing low
@@ -826,6 +826,7 @@ def analyze_symbol(
             # High-Range Bullish Engulfing reversal right at major 30-bar support
             or (
                 candle_pattern == "Bullish Engulfing"
+                and (not bear_trend_active or cur_bar.close > fast_now)
                 and min(cur_bar.low, prev_bar.low) <= sup_prev + atr * 0.15
                 and bar_rng >= atr * 1.25
                 and bar_body >= bar_rng * 0.58

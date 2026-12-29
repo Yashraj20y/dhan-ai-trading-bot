@@ -4298,7 +4298,7 @@ def test_downtrend_pause_wick_does_not_trigger_bear_trap_buy_and_blocks_climax_c
                     "sl": 49345.0,
                     "tp1": 49280.0,
                     "tp2": 49240.0,
-                    "tp3": 49195.0,
+                    "tp3": 49175.0,
                     "ob_low": 49300.0,
                     "ob_high": 49335.0,
                     "reason": "Fake Pullback SELL",
@@ -4740,6 +4740,27 @@ def test_held_trade_before_tp3_never_refires_duplicate_entry_alert_after_restart
         d = r.json()
         assert d["side"] == "SHORT"
         assert not any("SELL BTC/USDT" in m or "BUY BTC/USDT" in m for m in sent_msgs)
+
+
+def test_strong_downtrend_blocks_counter_trend_engulfing_buy_below_ema9() -> None:
+    """In an active downtrend, a single Bullish Engulfing below EMA9 must NOT flip to counter-trend BUY."""
+    bars = [
+        Candle(
+            ts=1_700_000_000 + i * 60,
+            open=48600.0 - i * 8.0,
+            high=48608.0 - i * 8.0,
+            low=48590.0 - i * 8.0,
+            close=48594.0 - i * 8.0,
+            volume=10.0,
+        )
+        for i in range(55)
+    ]
+    ts_l = bars[-1].ts
+    # Red bar dips slightly, then a Bullish Engulfing green bar still closing below EMA9
+    bars.append(Candle(ts=ts_l + 60, open=48155.0, high=48158.0, low=48120.0, close=48128.0, volume=15.0))
+    bars.append(Candle(ts=ts_l + 120, open=48125.0, high=48165.0, low=48118.0, close=48160.0, volume=22.0))
+    sig = analyze_symbol("BTC-USD", "BTC/USDT", "1m", bars, source="nse_public", dhan_segment="CRYPTO")
+    assert sig.action != "BUY"
 
 
 
