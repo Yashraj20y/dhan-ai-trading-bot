@@ -3794,6 +3794,8 @@ def test_qb_signal_does_not_flip_or_sl_at_entry(tmp_path: Path) -> None:
         data_dir=data_dir,
         paper_state_file=tmp_path / "p.json",
         trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
         on_demand_scan_only=True,
         enable_background_scanner=False,
     )
@@ -4235,6 +4237,8 @@ def test_tp1_cushion_prevents_be_wick_exit_and_locks_against_midrun_flip(tmp_pat
         data_dir=data_dir,
         paper_state_file=tmp_path / "p.json",
         trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
         on_demand_scan_only=True,
         enable_background_scanner=False,
     )
@@ -4310,6 +4314,8 @@ def test_downtrend_pause_wick_does_not_trigger_bear_trap_buy_and_blocks_climax_c
         data_dir=data_dir,
         paper_state_file=tmp_path / "p.json",
         trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
         on_demand_scan_only=True,
         enable_background_scanner=False,
     )
@@ -4550,6 +4556,126 @@ def test_small_micro_sweep_ignored_by_major_fakeout_filter() -> None:
     assert sig.action == "WAIT"
     yash_sig = apply_custom_strategy_signal("BUY & SELL when EMA(9,21), RSI < 72, ADX > 14", sig, bars)
     assert yash_sig.action == "WAIT"
+
+
+def test_tp2_trail_locks_profit_below_tp1_with_cushion_so_tp3_survives(tmp_path: Path) -> None:
+    """When TP2 hits, Adjust the Trail must lock profit between Entry and TP1 instead of snapping directly onto TP1."""
+    import json
+    import time as _time
+
+    bars = _candles([49185.0 + (i % 4) * 3.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    bars[-1] = Candle(ts=ts_last, open=49195.0, high=49262.0, low=49194.0, close=49260.0, volume=18.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 88,
+                    "entry": 49195.0,
+                    "sl": 49145.0,
+                    "tp1": 49235.0,
+                    "tp2": 49258.0,
+                    "tp3": 49285.0,
+                    "ob_low": 49180.0,
+                    "ob_high": 49195.0,
+                    "reason": "Seeded LONG",
+                    "opened_bar_ts": ts_last - 120,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": True,
+                    "tp2_done": False,
+                    "tp3_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        # TP2 hit on bar[-2]/current close -> SL moves to 60% of Entry->TP1 (49219.0), NOT directly to TP1 (49235.0)
+        r = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["side"] == "LONG"
+        assert 49195.0 < d["sl"] < 49235.0
+
+
+def test_tp3_intra_bar_high_triggers_tp3_hit_and_telegram_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """If a candle high/low reaches TP3 and pulls back before poll, TP3 HIT + Telegram alert must still fire."""
+    import json
+    import time as _time
+    from dhan_bot.notifier import TelegramNotifier
+
+    sent_msgs: list[str] = []
+
+    async def _fake_send(self: TelegramNotifier, text: str) -> bool:
+        sent_msgs.append(text)
+        return True
+
+    monkeypatch.setattr(TelegramNotifier, "send_message", _fake_send)
+
+    bars = _candles([49185.0 + (i % 4) * 3.0 for i in range(60)])
+    ts_last = bars[-1].ts
+    # Candle spiked to 49288 (above TP3 49285) then closed slightly below at 49279
+    bars[-1] = Candle(ts=ts_last, open=49250.0, high=49288.0, low=49248.0, close=49279.0, volume=20.0)
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "qb_active_signals.json").write_text(
+        json.dumps(
+            {
+                "BTC/USDT|1m": {
+                    "side": "LONG",
+                    "confidence": 88,
+                    "entry": 49195.0,
+                    "sl": 49219.0,
+                    "tp1": 49235.0,
+                    "tp2": 49258.0,
+                    "tp3": 49285.0,
+                    "ob_low": 49180.0,
+                    "ob_high": 49195.0,
+                    "reason": "Seeded LONG",
+                    "opened_bar_ts": ts_last - 120,
+                    "last_bar_ts": ts_last - 60,
+                    "tp1_done": True,
+                    "tp2_done": True,
+                    "tp3_done": False,
+                    "updated_at": int(_time.time()),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        data_dir=data_dir,
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        telegram_bot_token="test-tok",
+        telegram_chat_id="12345",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        r = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true")
+        assert r.status_code == 200
+        d = r.json()
+        assert d["action"] == "WAIT"
+        assert "TP3 Hit" in d["reason"]
+        assert any("TARGET 3 HIT" in m for m in sent_msgs)
 
 
 
