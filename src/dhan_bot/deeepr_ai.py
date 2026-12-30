@@ -409,8 +409,8 @@ def calibrate_custom_levels(
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.50, min_px_floor * 1.35)), min_px_floor)
         tp_floor = entry * (0.00060 if entry >= 10000 else 0.00040)
-        tp_unit = max(min(eff_risk * 0.65, atr * 1.35), max(atr * 1.15, tp_floor))
-        tp_ratios = (0.85, 1.55, 2.35)
+        tp_unit = max(min(eff_risk * 0.85, atr * 1.95), max(atr * 1.35, tp_floor))
+        tp_ratios = (0.85, 1.60, 2.45)
     else:
         min_px_floor = entry * (0.0010 if entry >= 10000 else 0.0007)
         base_floor = max(atr * max(1.80, sl_mult), min_px_floor)
