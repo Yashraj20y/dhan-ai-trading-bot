@@ -2308,7 +2308,7 @@
         let entry = null, sl = null, tp1 = null, tp2 = null, tp3 = null, tp = null;
         if (side !== 'WAIT') {
           if (keepLocked) {
-            entry = prevScan.entry;
+            entry = (scanData && scanData.entry != null) ? Number(scanData.entry) : prevScan.entry;
             sl = (scanData && scanData.sl != null) ? Number(scanData.sl) : prevScan.sl;
             tp1 = (scanData && scanData.tp1 != null) ? Number(scanData.tp1) : prevScan.tp1;
             tp2 = (scanData && scanData.tp2 != null) ? Number(scanData.tp2) : prevScan.tp2;

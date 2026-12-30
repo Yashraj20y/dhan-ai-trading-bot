@@ -706,7 +706,7 @@ def register_quantbots_routes(
                     "last_bar_ts": eval_bars[-1].ts,
                 }
                 _save_active_signals()
-            risk = max(abs(entry - sl), entry * 0.001)
+            risk = max(abs(entry - sl), 10 ** -prec)
             rr = f"{abs(tp1 - entry) / risk:.1f}R"
         held_now = active_signals.get(act_key) if side != "WAIT" else None
         ob_low = held_now["ob_low"] if held_now else round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
