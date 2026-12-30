@@ -1877,6 +1877,25 @@
 
         let minP = Math.min(...candles.map(c => c.l));
         let maxP = Math.max(...candles.map(c => c.h));
+        const curScan = state.scanResult;
+        if (curScan && curScan.pair === state.pair && curScan.side !== 'WAIT') {
+          const liveC = candles[candles.length - 1];
+          const liveHi = liveC ? Math.max(m.price || 0, liveC.h || 0) : (m.price || 0);
+          const liveLo = liveC ? Math.min(m.price || Infinity, liveC.l || Infinity) : (m.price || 0);
+          const chartTp3Hit = curScan.tp3 > 0 && (curScan.side === 'LONG' ? liveHi >= curScan.tp3 : liveLo <= curScan.tp3);
+          const chartSlHit = curScan.sl > 0 && (curScan.side === 'LONG' ? liveLo <= curScan.sl : liveHi >= curScan.sl);
+          if (chartTp3Hit || chartSlHit) {
+            const refreshed = {
+              ...curScan,
+              side: 'WAIT', action: 'WAIT',
+              entry: null, sl: null, tp: null, tp1: null, tp2: null, tp3: null,
+              obLow: null, obHigh: null, markers: [], rr: '--',
+              reason: chartTp3Hit ? 'TP3 Hit — Chart refreshed for fresh setup' : 'SL / Trailing SL Hit — Chart refreshed for fresh setup',
+            };
+            state.scanResult = refreshed;
+            state.scansByPair[state.pair] = refreshed;
+          }
+        }
         const hasActiveLevels = state.scanResult && state.scanResult.pair === state.pair && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT';
         if (hasActiveLevels) {
           const lvls = [state.scanResult.sl, state.scanResult.entry, state.scanResult.tp1, state.scanResult.tp2, state.scanResult.tp3, state.scanResult.tp].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
@@ -2283,7 +2302,9 @@
         const bull = scanData ? (scanData.side === 'LONG') : (emaFast[emaFast.length - 1] >= emaSlow[emaSlow.length - 1]);
         const side = scanData ? scanData.side : (bull ? 'LONG' : 'SHORT');
         const prevScan = state.scansByPair[state.pair];
-        const keepLocked = silent && prevScan && prevScan.side === side && side !== 'WAIT' && prevScan.entry > 0;
+        const scanClosed = Boolean(scanData && scanData.closed_alert);
+        const sameEntry = !(scanData && scanData.entry != null && prevScan && prevScan.entry > 0) || Math.abs(Number(scanData.entry) - prevScan.entry) <= Math.max(1e-8, prevScan.entry * 1e-6);
+        const keepLocked = silent && !scanClosed && prevScan && prevScan.side === side && side !== 'WAIT' && prevScan.entry > 0 && sameEntry;
         let entry = null, sl = null, tp1 = null, tp2 = null, tp3 = null, tp = null;
         if (side !== 'WAIT') {
           if (keepLocked) {
@@ -2304,8 +2325,8 @@
           }
         }
         const obBase = entry || m.price;
-        const obLow = keepLocked && prevScan.obLow ? prevScan.obLow : (scanData ? Number(scanData.obLow) : (bull ? obBase * 0.992 : obBase * 1.003));
-        const obHigh = keepLocked && prevScan.obHigh ? prevScan.obHigh : (scanData ? Number(scanData.obHigh) : (bull ? obBase * 0.997 : obBase * 1.009));
+        const obLow = side === 'WAIT' ? null : (keepLocked && prevScan.obLow ? prevScan.obLow : (scanData ? Number(scanData.obLow) : (bull ? obBase * 0.992 : obBase * 1.003)));
+        const obHigh = side === 'WAIT' ? null : (keepLocked && prevScan.obHigh ? prevScan.obHigh : (scanData ? Number(scanData.obHigh) : (bull ? obBase * 0.997 : obBase * 1.009)));
 
         state.scanResult = {
           pair: state.pair, tf: state.tf, side, action: scanData ? scanData.action : (bull ? 'BUY' : 'SELL'),
@@ -2315,7 +2336,7 @@
           rr: side === 'WAIT' ? '--' : ((scanData && scanData.rr) ? String(scanData.rr) : (keepLocked ? prevScan.rr : '2.6R')),
           confidence: (scanData && scanData.confidence != null) ? Number(scanData.confidence) : (keepLocked && prevScan.confidence != null ? prevScan.confidence : 0),
           aiFactors: (scanData && Array.isArray(scanData.ai_factors)) ? scanData.ai_factors : (keepLocked && Array.isArray(prevScan.aiFactors) ? prevScan.aiFactors : []),
-          markers: scanData && Array.isArray(scanData.markers) ? scanData.markers : (prevScan && Array.isArray(prevScan.markers) ? prevScan.markers : []),
+          markers: (side === 'WAIT' || scanClosed) ? [] : (scanData && Array.isArray(scanData.markers) ? scanData.markers : (prevScan && Array.isArray(prevScan.markers) ? prevScan.markers : [])),
           recentAlerts: scanData && Array.isArray(scanData.recent_alerts) ? scanData.recent_alerts : (prevScan && Array.isArray(prevScan.recentAlerts) ? prevScan.recentAlerts : []),
           reason: (scanData && scanData.reason) ? String(scanData.reason) : (keepLocked && prevScan.reason ? prevScan.reason : ''),
           trendAlert: scanData ? String(scanData.trend_alert || '') : '',
