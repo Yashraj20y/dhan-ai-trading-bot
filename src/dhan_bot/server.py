@@ -604,7 +604,7 @@ def create_app(
                     risk_a = abs(float(active.entry_price) - float(active.stop_loss or active.entry_price))
                     profit_a = (fresh.price - active.entry_price) if is_buy_a else (active.entry_price - fresh.price)
                     anom_key = (f"sig:{item.symbol}:{timeframe}:{active.entry_price}", "ANOMALY")
-                    if open_pos is not None and profit_a >= max(risk_a * 0.25, 1e-9):
+                    if open_pos is not None and profit_a >= max(risk_a * 0.75, 1e-9):
                         lock_px = round(
                             active.entry_price + (profit_a * 0.25 if is_buy_a else -profit_a * 0.25),
                             4,

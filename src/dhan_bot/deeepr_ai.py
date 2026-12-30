@@ -404,7 +404,7 @@ def calibrate_custom_levels(
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * (0.0010 if entry >= 10000 else 0.00050)
+        min_px_floor = entry * (0.0010 if entry >= 10000 else (0.00060 if 2000 <= entry < 10000 else 0.00050))
         base_floor = max(atr * max(2.15, sl_mult), min_px_floor)
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.50, min_px_floor * 1.35)), min_px_floor)
@@ -452,7 +452,9 @@ def apply_custom_strategy_signal(
         if sig_obj.action in ("BUY", "SELL") and needs_pass_cal:
             updates["reason"] = f"YASH Custom Strategy {sig_obj.action} ({sig_obj.reason})"
         if sig_obj.action in ("BUY", "SELL") and sig_obj.entry_price is not None and needs_pass_cal:
-            c_atr = max(compute_atr(candles, 14), sig_obj.price * (0.0003 if base_sig.timeframe == "1m" else 0.0007))
+            is_gold = sig_obj.dhan_segment == "COMMODITY" or any(k in sig_obj.symbol.upper() for k in ("XAU", "GC=F"))
+            atr_pct_floor = 0.00045 if (base_sig.timeframe == "1m" and is_gold) else (0.0003 if base_sig.timeframe == "1m" else 0.0007)
+            c_atr = max(compute_atr(candles, 14), sig_obj.price * atr_pct_floor)
             c_prec = price_precision(sig_obj.symbol, sig_obj.dhan_segment, sig_obj.price)
             c_entry = round(sig_obj.price, c_prec)
             c_sl, c_tp1, c_tp2, c_tp3 = calibrate_custom_levels(

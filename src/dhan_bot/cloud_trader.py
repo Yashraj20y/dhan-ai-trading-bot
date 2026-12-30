@@ -906,19 +906,28 @@ class CloudTrader:
 
             if sig.action == side and sig.stop_loss is not None:
                 cur_sl = float(pos.get("stopLoss") or 0.0)
+                cur_px = float(pos.get("currentPrice") or pos.get("openPrice") or 0.0)
+                open_px = float(pos.get("openPrice") or 0.0)
                 cur_tp = float(pos.get("takeProfit") or (sig.target_3 or 0.0))
+                prec = 2 if "XAU" in broker_sym.upper() or "BTC" in broker_sym.upper() else (3 if "JPY" in broker_sym.upper() else 5)
+                init_risk = abs(float(sig.entry_price or sig.price) - float(sig.stop_loss))
+                gain = ((cur_px - open_px) if side == "BUY" else (open_px - cur_px)) if (cur_px > 0 and open_px > 0) else 0.0
+                min_step = max((10.0 ** -prec) * 5, init_risk * 0.08)
                 improved = (
-                    (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl))
-                    or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl))
+                    gain >= max(init_risk * 0.85, 1e-9)
+                    and (
+                        (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl + min_step))
+                        or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl - min_step))
+                    )
                 )
                 if improved:
                     mod_payload: dict[str, Any] = {
                         "actionType": "POSITION_MODIFY",
                         "positionId": pos_id,
-                        "stopLoss": round(float(sig.stop_loss), 5),
+                        "stopLoss": round(float(sig.stop_loss), prec),
                     }
                     if cur_tp > 0:
-                        mod_payload["takeProfit"] = round(float(cur_tp), 5)
+                        mod_payload["takeProfit"] = round(float(cur_tp), prec)
                     mod_res = await self._http.post(f"{base}/trade", headers=headers, json=mod_payload)
                     if mod_res.status_code < 400:
                         ev = {"action": "TRAIL_SL", "provider": "metaapi", "symbol": broker_sym, "new_sl": sig.stop_loss}
@@ -1024,9 +1033,18 @@ class CloudTrader:
             if sig.action == side and sig.stop_loss is not None:
                 sl_obj = tr.get("stopLossOrder") or {}
                 cur_sl = float(sl_obj.get("price") or 0.0)
+                open_px = float(tr.get("price") or 0.0)
+                cur_px = float(sig.price or 0.0)
+                prec = _OANDA_PRECISION.get(inst, 2)
+                init_risk = abs(float(sig.entry_price or sig.price) - float(sig.stop_loss))
+                gain = ((cur_px - open_px) if side == "BUY" else (open_px - cur_px)) if (cur_px > 0 and open_px > 0) else 0.0
+                min_step = max((10.0 ** -prec) * 5, init_risk * 0.08)
                 improved = (
-                    (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl))
-                    or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl))
+                    gain >= max(init_risk * 0.85, 1e-9)
+                    and (
+                        (side == "BUY" and (cur_sl <= 0 or sig.stop_loss > cur_sl + min_step))
+                        or (side == "SELL" and (cur_sl <= 0 or sig.stop_loss < cur_sl - min_step))
+                    )
                 )
                 if improved:
                     prec = _OANDA_PRECISION.get(inst, 2)
@@ -1339,12 +1357,18 @@ class CloudTrader:
                 new_sl_val = float(sig.stop_loss)
                 mark_px = await _get_mark_px(delta_sym)
                 entry_ref = float(sig.entry_price or sig.price)
+                sl_dist = abs(entry_ref - new_sl_val)
                 if mark_px > 0 and entry_ref > 0 and abs(mark_px - entry_ref) / entry_ref > 0.0005:
-                    sl_dist = abs(entry_ref - new_sl_val)
                     new_sl_val = (mark_px - sl_dist) if side == "BUY" else (mark_px + sl_dist)
+                open_px = float(pos.get("entry_price") or 0.0)
+                gain = ((mark_px - open_px) if side == "BUY" else (open_px - mark_px)) if (mark_px > 0 and open_px > 0) else 0.0
+                min_step = max(tick * 5, sl_dist * 0.08)
                 improved = (
-                    (side == "BUY" and (cur_sl <= 0 or new_sl_val > cur_sl))
-                    or (side == "SELL" and (cur_sl <= 0 or new_sl_val < cur_sl))
+                    gain >= max(sl_dist * 0.85, 1e-9)
+                    and (
+                        (side == "BUY" and (cur_sl <= 0 or new_sl_val > cur_sl + min_step))
+                        or (side == "SELL" and (cur_sl <= 0 or new_sl_val < cur_sl - min_step))
+                    )
                 )
                 if improved and sl_ord is not None:
                     sl_str = _delta_round_tick(new_sl_val, tick)

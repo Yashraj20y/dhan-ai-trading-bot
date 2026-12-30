@@ -4527,7 +4527,7 @@ def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
 
     candles = _candles([3599.2 + (i % 3) * 0.3 for i in range(20)])
     sl, tp1, tp2, tp3 = calibrate_custom_levels("BUY", 3600.0, candles, atr=0.9, prec=2, timeframe="1m")
-    assert 3597.5 <= sl < 3600.0
+    assert 3596.5 <= sl < 3600.0
     assert 0.8 <= (tp1 - 3600.0) <= 2.4
     assert (tp2 - 3600.0) > (tp1 - 3600.0)
     assert 2.5 <= (tp3 - 3600.0) <= 6.2
@@ -4967,6 +4967,38 @@ def test_unclosed_wick_and_sl_recal_never_fire_premature_tp1_hit(tmp_path: Path,
         d = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m&track_only=true").json()
         assert d["tp1"] == 48411.39
         assert not any("TARGET 1 HIT" in m for m in sent_msgs)
+
+
+def test_mt5_trailing_sl_requires_085r_profit_and_respects_step_and_direction(tmp_path: Path) -> None:
+    """MT5 trailing SL must NOT tighten in loss or <0.85R, must respect min_step, and move monotonically."""
+    from types import SimpleNamespace
+    from dhan_bot.mt5_client import MT5Trader
+    from dhan_bot.scanner import ScanSignal
+
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+    )
+    trader = MT5Trader(cfg)
+    sym_info = SimpleNamespace(digits=2, point=0.01, trade_stops_level=20, trade_freeze_level=0, spread=30)
+    pos_buy = {"ticket": 101, "symbol": "XAUUSD", "bot_symbol": "XAUUSD", "side": "BUY", "price_open": 3600.0, "sl": 3595.0}
+    sig_tighter = ScanSignal(
+        symbol="XAUUSD", display_name="Gold", timeframe="1m", source="nse_public",
+        price=3601.5, change_pct=0.04, action="BUY", confidence=88,
+        entry_price=3601.5, stop_loss=3598.0, target_1=3605.0, target_2=3608.0, target_3=3612.0,
+        ema_fast=3601.0, ema_slow=3600.0, rsi=56.0, atr=1.8, adx=24.0, vwap=3600.5,
+        qptp_dir=1, volume_ratio=1.2, market_regime="Uptrend", reason="Test", dhan_segment="COMMODITY",
+    )
+    # 1. Gain = 1.50 (< 0.85 * 5.0 = 4.25): must NOT tighten SL even though sig.stop_loss (3598) > old_sl (3595)
+    assert trader._compute_risk_managed_trail_sl(pos_buy, 3601.5, 3601.8, sym_info, sig_tighter) is None
+    # 2. Gain = 4.50 (>= 0.85R): moves SL up to BE (3600.02)
+    trailed_be = trader._compute_risk_managed_trail_sl(pos_buy, 3604.5, 3604.8, sym_info, sig_tighter)
+    assert trailed_be is not None and 3600.0 <= trailed_be < 3604.5
+    # 3. Gain = 8.00 (>= 1.50R): locks 50% profit (3604.00)
+    pos_buy["sl"] = trailed_be
+    trailed_50 = trader._compute_risk_managed_trail_sl(pos_buy, 3608.0, 3608.3, sym_info, sig_tighter)
+    assert trailed_50 is not None and trailed_50 >= 3604.0
 
 
 

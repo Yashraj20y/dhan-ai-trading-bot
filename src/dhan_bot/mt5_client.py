@@ -414,23 +414,30 @@ class MT5Trader:
             self._initial_risks[ticket] = init_risk
 
         candidates: list[float] = []
-        if sig is not None and sig.action == pos["side"] and sig.stop_loss is not None:
-            candidates.append(round(sig.stop_loss, digits))
-
         if price_open > 0 and init_risk > 0:
             gain = (cur_px - price_open) if is_buy else (price_open - cur_px)
-            if gain >= init_risk * 1.10:
-                locked = price_open + gain * 0.60 if is_buy else price_open - gain * 0.60
+            # Only activate trailing SL once meaningful profit (>= 0.85R) is reached; never tighten in loss
+            if gain < init_risk * 0.85:
+                return None
+            if gain >= init_risk * 1.50:
+                locked = price_open + gain * 0.50 if is_buy else price_open - gain * 0.50
                 candidates.append(round(locked, digits))
-            elif gain >= init_risk * 0.60:
-                be_pad = max(min_dist, point * 5)
+            else:
+                be_pad = point * 2
                 be_sl = (price_open + be_pad) if is_buy else (price_open - be_pad)
                 candidates.append(round(be_sl, digits))
+            if sig is not None and sig.action == pos["side"] and sig.stop_loss is not None:
+                sig_sl = round(sig.stop_loss, digits)
+                if (is_buy and sig_sl >= price_open) or (not is_buy and sig_sl <= price_open):
+                    candidates.append(sig_sl)
+        elif sig is not None and sig.action == pos["side"] and sig.stop_loss is not None:
+            return None
 
+        min_step = max(point * 10, min_dist * 0.25, init_risk * 0.08 if init_risk > 0 else 0.0)
         valid = [
             sl for sl in candidates
-            if (is_buy and sl <= cur_px - min_dist and (old_sl <= 0 or sl > old_sl + point))
-            or (not is_buy and sl >= cur_px + min_dist and (old_sl <= 0 or sl < old_sl - point))
+            if (is_buy and sl <= cur_px - min_dist and (old_sl <= 0 or sl > old_sl + min_step))
+            or (not is_buy and sl >= cur_px + min_dist and (old_sl <= 0 or sl < old_sl - min_step))
         ]
         if not valid:
             return None
@@ -860,10 +867,16 @@ class MT5Trader:
                 exec_px = ask if sig.action == "BUY" else bid
                 action_type = TRADE_ACTION_DEAL
 
+            # Preserve intended SL risk distance relative to live MT5 fill price (handles Gold basis & spread)
+            raw_sig_sl = float(sig.stop_loss)
+            intended_risk = abs(entry_ref - raw_sig_sl)
+            anchored_sl = (exec_px - intended_risk) if sig.action == "BUY" else (exec_px + intended_risk)
+            if intended_risk > 0 and abs(exec_px - entry_ref) > max(1e-9, entry_ref * 0.0002):
+                raw_sig_sl = anchored_sl
             sl_val, tp_val = self._clamp_stops(
                 sig.action,
                 exec_px,
-                sig.stop_loss,
+                raw_sig_sl,
                 sig.target_3,
                 sym_info,
                 bid=bid,
