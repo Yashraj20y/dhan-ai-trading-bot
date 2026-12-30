@@ -465,26 +465,30 @@ def register_quantbots_routes(
             h_tp2 = held["tp2"]
             h_tp3 = held["tp3"]
             since_ts = int(held.get("last_bar_ts") or held.get("opened_bar_ts") or 0)
-            check_bars = [b for b in bars if b.ts > since_ts] or [bars[-1]]
+            opened_ts_strict = int(held.get("opened_bar_ts") or since_ts or 0)
             closed_checks = [b for b in eval_bars if b.ts > since_ts]
-            bar_hi = max(cur_px, *(b.high for b in check_bars))
-            bar_lo = min(cur_px, *(b.low for b in check_bars))
+            post_open_closed = [b for b in eval_bars if b.ts > opened_ts_strict]
             trail_buf = round(atr * 0.15, prec) if held.get("tp1_done") else 0.0
+            tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
+            post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
             sl_hit = (
-                (h_side == "LONG" and (cur_px <= h_sl - trail_buf or eval_bars[-1].close <= h_sl))
-                or (h_side == "SHORT" and (cur_px >= h_sl + trail_buf or eval_bars[-1].close >= h_sl))
+                (h_side == "LONG" and (cur_px <= h_sl - trail_buf or any(b.close <= h_sl - trail_buf for b in post_tp1_closed)))
+                or (h_side == "SHORT" and (cur_px >= h_sl + trail_buf or any(b.close >= h_sl + trail_buf for b in post_tp1_closed)))
             ) if held.get("tp1_done") else (
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
             tp1_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp1 or any(b.high >= h_tp1 and b.close >= h_tp1 - atr * 0.15 for b in closed_checks)))
-                or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.low <= h_tp1 and b.close <= h_tp1 + atr * 0.15 for b in closed_checks)))
+                (h_side == "LONG" and (cur_px >= h_tp1 or any(b.high >= h_tp1 and b.close >= h_tp1 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.low <= h_tp1 and b.close <= h_tp1 for b in post_open_closed)))
             )
             tp2_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp2 or any(b.high >= h_tp2 and b.close >= h_tp2 - atr * 0.15 for b in closed_checks)))
-                or (h_side == "SHORT" and (cur_px <= h_tp2 or any(b.low <= h_tp2 and b.close <= h_tp2 + atr * 0.15 for b in closed_checks)))
+                (h_side == "LONG" and (cur_px >= h_tp2 or any(b.high >= h_tp2 and b.close >= h_tp2 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp2 or any(b.low <= h_tp2 and b.close <= h_tp2 for b in post_open_closed)))
             )
-            tp3_hit = (h_side == "LONG" and bar_hi >= h_tp3) or (h_side == "SHORT" and bar_lo <= h_tp3)
+            tp3_hit = (
+                (h_side == "LONG" and (cur_px >= h_tp3 or any(b.high >= h_tp3 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp3 or any(b.low <= h_tp3 for b in post_open_closed)))
+            )
 
             if tp3_hit and not held.get("tp3_done"):
                 held["tp3_done"] = True
@@ -511,6 +515,7 @@ def register_quantbots_routes(
             elif tp2_hit and not held.get("tp2_done"):
                 held["tp2_done"] = True
                 held["tp1_done"] = True
+                held["tp1_bar_ts"] = eval_bars[-1].ts
                 held["sl"] = h_tp1
                 h_sl = h_tp1
                 _save_active_signals()
@@ -522,6 +527,7 @@ def register_quantbots_routes(
             elif tp1_hit and not held.get("tp1_done"):
                 be_sl = h_entry
                 held["tp1_done"] = True
+                held["tp1_bar_ts"] = eval_bars[-1].ts
                 held["sl"] = be_sl
                 h_sl = be_sl
                 _save_active_signals()

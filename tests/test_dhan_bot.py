@@ -5151,6 +5151,48 @@ def test_full_state_refresh_on_tp3_trailing_sl_and_sl_for_all_agents(tmp_path: P
             assert ("BTC/USDT", "1m") not in app.state.qb_active_signals
 
 
+def test_no_false_trailing_sl_hit_when_price_is_in_profit(tmp_path: Path) -> None:
+    """Ensure TRAILING SL HIT never fires from a stale pre-TP1 candle close when live price is in profit."""
+    from dhan_bot.dhan_client import Candle
+
+    bars = _candles([3534.0 - i * 0.05 for i in range(58)])
+    # eval_bars[-1] (bars[-2]) closed at 3533.5 (above SL 3533.204), while live bars[-1] dropped to 3529.955 (in profit!)
+    t0 = bars[-1].ts
+    bars[-2] = Candle(ts=t0 - 60, open=3533.8, high=3534.0, low=3533.2, close=3533.5, volume=100.0)
+    bars[-1] = Candle(ts=t0, open=3533.2, high=3533.2, low=3529.5, close=3529.955, volume=120.0)
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        app.state.qb_active_signals[("XAU/USD", "1m")] = {
+            "side": "SHORT",
+            "confidence": 85,
+            "entry": 3533.204,
+            "sl": 3533.204,
+            "tp1": 3529.9,
+            "tp2": 3526.5,
+            "tp3": 3523.0,
+            "tp1_done": True,
+            "tp2_done": False,
+            "tp3_done": False,
+            "ob_low": 3530.0,
+            "ob_high": 3534.0,
+            "opened_bar_ts": t0 - 180,
+            "tp1_bar_ts": t0 - 60,
+            "last_bar_ts": t0 - 60,
+            "reason": "Yash Strategy V2 SELL",
+        }
+        res = tc.get("/api/qb/scan?pair=XAU/USD&tf=1m").json()
+        assert res["side"] == "SHORT"
+        assert "TRAILING SL HIT" not in res["reason"]
+        assert ("XAU/USD", "1m") in app.state.qb_active_signals
+
+
 
 
 
