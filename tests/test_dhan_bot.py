@@ -5001,6 +5001,88 @@ def test_mt5_trailing_sl_requires_085r_profit_and_respects_step_and_direction(tm
     assert trailed_50 is not None and trailed_50 >= 3604.0
 
 
+def test_yash_strategy_2_available_and_toggleable_in_agents(tmp_path: Path) -> None:
+    """Verify Yash Strategy V2 is registered separately in /api/analytics, handles uptrend/downtrend/sideways, and ignores small pullbacks."""
+    from dhan_bot.deeepr_ai import apply_yash_v2_strategy_signal
+    from dhan_bot.dhan_client import Candle
+    from dhan_bot.scanner import analyze_symbol
+
+    # 1. Realistic uptrend with periodic pullbacks (RSI ~62-72, ADX > 18)
+    prices = [
+        49000.0 + i * 3.5 + (-8.0 if i % 4 == 2 else (4.0 if i % 4 == 3 else 0.0))
+        for i in range(60)
+    ]
+    bars = _candles(prices)
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        agents = tc.get("/api/analytics").json()["agents"]
+        y2 = next((a for a in agents if a["id"] == "yash-2"), None)
+        assert y2 is not None and y2["name"] == "Yash Strategy V2"
+        tog = tc.post("/api/agents/toggle", json={"id": "yash-2", "active": True}).json()
+        assert tog["agent"]["id"] == "yash-2" and tog["agent"]["active"] is True
+        after = tog["agents"]
+        assert next(a for a in after if a["id"] == "yash-2")["active"] is True
+        assert next(a for a in after if a["id"] == "yash-custom")["active"] is False
+        sc = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+        assert "Yash Strategy V2" in sc["reason"]
+
+    base_sig = analyze_symbol("BTC/USDT", "BTC-USD", "1m", bars, "synthetic")
+    v2_sig = apply_yash_v2_strategy_signal(
+        "Yash V2 Trend Engine: EMA(9,21,50), ADX > 16, MACD, VWAP",
+        base_sig,
+        bars,
+    )
+    assert v2_sig.action == "BUY"
+    assert v2_sig.entry_price is not None and v2_sig.stop_loss is not None
+    assert v2_sig.stop_loss < v2_sig.entry_price < v2_sig.target_1 < v2_sig.target_2 < v2_sig.target_3
+
+    # 2. Minor pullback candle in an intact uptrend must NOT flip to SELL
+    last = bars[-1]
+    pullback_bars = bars[:-1] + [
+        Candle(ts=last.ts + 60, open=last.close, high=last.close + 0.5, low=last.close - 2.0, close=last.close - 1.5, volume=100.0)
+    ]
+    pb_base = analyze_symbol("BTC/USDT", "BTC-USD", "1m", pullback_bars, "synthetic")
+    pb_sig = apply_yash_v2_strategy_signal(
+        "Yash V2 Trend Engine: EMA(9,21,50), ADX > 16, MACD, VWAP",
+        pb_base,
+        pullback_bars,
+    )
+    assert pb_sig.action != "SELL"
+
+    # 3. Realistic downtrend with minor bounces -> must generate SELL with SL > Entry > TP1 > TP2 > TP3
+    bear_prices = [
+        49500.0 - i * 3.5 + (8.0 if i % 4 == 2 else (-4.0 if i % 4 == 3 else 0.0))
+        for i in range(60)
+    ]
+    bear_bars = _candles(bear_prices)
+    bear_base = analyze_symbol("BTC/USDT", "BTC-USD", "1m", bear_bars, "synthetic")
+    bear_sig = apply_yash_v2_strategy_signal(
+        "Yash V2 Trend Engine: EMA(9,21,50), ADX > 16, MACD, VWAP",
+        bear_base,
+        bear_bars,
+    )
+    assert bear_sig.action == "SELL"
+    assert bear_sig.stop_loss > bear_sig.entry_price > bear_sig.target_1 > bear_sig.target_2 > bear_sig.target_3
+
+    # 4. Sideways / choppy market -> must WAIT (protect from fakeout losses)
+    chop_prices = [49000.0 + (2.0 if i % 2 == 0 else -2.0) for i in range(60)]
+    chop_bars = _candles(chop_prices)
+    chop_base = analyze_symbol("BTC/USDT", "BTC-USD", "1m", chop_bars, "synthetic")
+    chop_sig = apply_yash_v2_strategy_signal(
+        "Yash V2 Trend Engine: EMA(9,21,50), ADX > 16, MACD, VWAP",
+        chop_base,
+        chop_bars,
+    )
+    assert chop_sig.action == "WAIT"
+
+
 
 
 

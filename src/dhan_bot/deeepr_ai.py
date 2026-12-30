@@ -930,3 +930,275 @@ def apply_custom_strategy_signal(
             "reason": f"YASH Custom Strategy WAIT (ADX {adx:.1f}, RSI {rsi:.1f})",
         }
     ))
+
+
+def _yash_v2_custom_indicator(
+    candles: list[Candle],
+    ema_f: float,
+    ema_s: float,
+    ema_macro: float,
+    vwap: float,
+    mh: float,
+    adx: float,
+    smc: dict[str, Any],
+    flow: dict[str, Any],
+) -> dict[str, Any]:
+    """Custom multi-factor institutional indicator for Yash Strategy V2 (Efficiency Ratio + Volume Pressure + SMC)."""
+    closes = [c.close for c in candles[-20:]]
+    net_move = abs(closes[-1] - closes[0]) if len(closes) >= 2 else 0.0
+    total_path = sum(abs(closes[i] - closes[i - 1]) for i in range(1, len(closes))) or 1e-9
+    efficiency_ratio = net_move / total_path
+
+    vols = [max(0.0, c.volume) for c in candles[-15:-1]]
+    avg_vol = (sum(vols) / len(vols)) if vols else 0.0
+    cur_vol = max(0.0, candles[-1].volume)
+    vol_pressure = (cur_vol / avg_vol) if avg_vol > 0 else 1.0
+
+    bull_pillars = sum([
+        1 if ema_f > ema_s and closes[-1] > ema_macro else 0,
+        1 if closes[-1] > vwap and mh > 0 else 0,
+        1 if adx >= 16.0 and efficiency_ratio >= 0.25 else 0,
+        1 if vol_pressure >= 0.85 or flow.get("cvd_bias") == "BULL" else 0,
+        1 if (smc.get("in_bull_ob") or smc.get("in_bull_fvg") or smc.get("bull_sweep")) else 0,
+    ])
+    bear_pillars = sum([
+        1 if ema_f < ema_s and closes[-1] < ema_macro else 0,
+        1 if closes[-1] < vwap and mh < 0 else 0,
+        1 if adx >= 16.0 and efficiency_ratio >= 0.25 else 0,
+        1 if vol_pressure >= 0.85 or flow.get("cvd_bias") == "BEAR" else 0,
+        1 if (smc.get("in_bear_ob") or smc.get("in_bear_fvg") or smc.get("bear_sweep")) else 0,
+    ])
+    return {
+        "er": round(efficiency_ratio, 2),
+        "vol_pressure": round(vol_pressure, 2),
+        "bull_pillars": bull_pillars,
+        "bear_pillars": bear_pillars,
+    }
+
+
+def apply_yash_v2_strategy_signal(
+    rule_text: str,
+    base_sig: ScanSignal,
+    candles: list[Candle],
+    htf_bias: int | None = None,
+    intel: dict[str, Any] | None = None,
+) -> ScanSignal:
+    """Isolated Yash Strategy V2 subsystem: pinpoint trend projection, auto Entry/SL/TP1-3, pullback immunity."""
+    if len(candles) < 35:
+        return base_sig
+
+    low = (rule_text or "").lower()
+    ema_nums = re.findall(r"ema\s*\(?\s*(\d+)\s*,\s*(\d+)", low)
+    ema_fast_p = int(ema_nums[0][0]) if ema_nums else 9
+    ema_slow_p = int(ema_nums[0][1]) if ema_nums else 21
+    adx_m = re.search(r"adx\s*>\s*(\d+)", low)
+    sl_m = re.search(r"sl\s*([\d.]+)", low)
+    tp_m = re.search(r"tp\s*([\d.]+)", low)
+    adx_min = float(adx_m.group(1)) if adx_m else 16.0
+    sl_mult = max(1.2, float(sl_m.group(1))) if sl_m else 2.15
+    tp_mult = max(2.0, float(tp_m.group(1))) if tp_m else 3.0
+    allow_buy = "only sell" not in low and "sell only" not in low
+    allow_sell = "only buy" not in low and "buy only" not in low
+
+    closes = [c.close for c in candles]
+    ema_f = compute_ema(closes, ema_fast_p)[-1]
+    ema_s_series = compute_ema(closes, ema_slow_p)
+    ema_s = ema_s_series[-1]
+    ema_s_prev = ema_s_series[-4] if len(ema_s_series) >= 4 else ema_s_series[0]
+    ema_macro = compute_ema(closes, min(len(closes), 50))[-1]
+    rsi = compute_rsi(closes, 14)[-1]
+    atr = max(compute_atr(candles, 14), base_sig.price * (0.00035 if base_sig.timeframe == "1m" else 0.0009))
+    adx = compute_adx(candles[-40:], 14)
+    _, _, mh = compute_macd(closes, 12, 26, 9)
+    vwap = compute_vwap(candles[-25:])
+    price = closes[-1]
+    prec = price_precision(base_sig.symbol, base_sig.dhan_segment, price)
+    last_c = candles[-1]
+    prev_c = candles[-2] if len(candles) >= 2 else last_c
+
+    # Structural swing high/low & trend slope
+    swing_high_45 = max(c.high for c in candles[-45:])
+    swing_low_45 = min(c.low for c in candles[-45:])
+    recent_low_5 = min(c.low for c in candles[-5:])
+    recent_high_5 = max(c.high for c in candles[-5:])
+    ema_slope_up = ema_s > ema_s_prev
+    ema_slope_dn = ema_s < ema_s_prev
+    ema_spread_ok = abs(ema_f - ema_s) >= atr * 0.015
+
+    # Custom indicators integration (Market Structure, Order Block, FVG, Liquidity Sweep, Order Flow CVD)
+    intel_data = intel
+    if intel_data is None:
+        try:
+            from .market_intelligence import analyze_market_intelligence
+            intel_data = analyze_market_intelligence(candles, price, atr)
+        except Exception:
+            intel_data = None
+    smc = (intel_data or {}).get("smc") or {}
+    flow = (intel_data or {}).get("order_flow") or {}
+    bull_confluence = bool(smc.get("in_bull_ob") or smc.get("in_bull_fvg") or smc.get("bull_sweep") or flow.get("cvd_bias") == "BULL")
+    bear_confluence = bool(smc.get("in_bear_ob") or smc.get("in_bear_fvg") or smc.get("bear_sweep") or flow.get("cvd_bias") == "BEAR")
+    opposing_bear_wall = bool(smc.get("in_bear_ob") and flow.get("cvd_bias") == "BEAR")
+    opposing_bull_wall = bool(smc.get("in_bull_ob") and flow.get("cvd_bias") == "BULL")
+    v2_ind = _yash_v2_custom_indicator(candles, ema_f, ema_s, ema_macro, vwap, mh, adx, smc, flow)
+    v2_er_ok = v2_ind["er"] >= 0.20
+
+    # Primary trend alignment (prevents flipping on minor pullbacks)
+    primary_bull_trend = ema_f > ema_s and (price > ema_macro or ema_s >= ema_macro) and adx >= 14.0
+    primary_bear_trend = ema_f < ema_s and (price < ema_macro or ema_s <= ema_macro) and adx >= 14.0
+    minor_pullback_in_bull = primary_bull_trend and last_c.close < last_c.open and last_c.close >= (ema_s - atr * 0.45)
+    minor_pullback_in_bear = primary_bear_trend and last_c.close > last_c.open and last_c.close <= (ema_s + atr * 0.45)
+
+    # Pinpoint trend-following entry conditions (direct & responsive)
+    bull_momentum = (
+        (last_c.close > last_c.open and last_c.close > ema_f)
+        or (last_c.close >= prev_c.close and price > ema_s and mh > 0)
+    )
+    bear_momentum = (
+        (last_c.close < last_c.open and last_c.close < ema_f)
+        or (last_c.close <= prev_c.close and price < ema_s and mh < 0)
+    )
+
+    # High-probability TP3 entry filter (avoid exhaustion chasing, require trend room)
+    not_overextended_bull = (price - ema_f) <= atr * 2.2
+    not_overextended_bear = (ema_f - price) <= atr * 2.2
+    rsi_bull_max = 82.0 if adx >= 26.0 else 74.0
+    rsi_bear_min = 18.0 if adx >= 26.0 else 26.0
+    bull_setup = (
+        allow_buy
+        and not minor_pullback_in_bear
+        and not opposing_bear_wall
+        and v2_er_ok
+        and v2_ind["bull_pillars"] >= 3
+        and ema_f > ema_s
+        and ema_spread_ok
+        and (ema_slope_up or price > ema_macro)
+        and price >= vwap - atr * 0.35
+        and 40.0 <= rsi <= rsi_bull_max
+        and not_overextended_bull
+        and (adx >= adx_min or (adx >= 13.0 and mh > 0 and price > vwap))
+        and bull_momentum
+        and (htf_bias is None or htf_bias >= 0 or adx >= 24.0)
+    )
+    bear_setup = (
+        allow_sell
+        and not minor_pullback_in_bull
+        and not opposing_bull_wall
+        and v2_er_ok
+        and v2_ind["bear_pillars"] >= 3
+        and ema_f < ema_s
+        and ema_spread_ok
+        and (ema_slope_dn or price < ema_macro)
+        and price <= vwap + atr * 0.35
+        and rsi_bear_min <= rsi <= 60.0
+        and not_overextended_bear
+        and (adx >= adx_min or (adx >= 13.0 and mh < 0 and price < vwap))
+        and bear_momentum
+        and (htf_bias is None or htf_bias <= 0 or adx >= 24.0)
+    )
+
+    # Trend-strength dynamic scoring & auto Entry / SL / TP1 / TP2 / TP3 projection
+    def _v2_score(side_dir: int) -> int:
+        sc = 74
+        if adx >= 22.0:
+            sc += 7
+        elif adx >= 17.0:
+            sc += 4
+        if (side_dir == 1 and price > vwap and mh > 0) or (side_dir == -1 and price < vwap and mh < 0):
+            sc += 6
+        if (side_dir == 1 and price > ema_macro) or (side_dir == -1 and price < ema_macro):
+            sc += 5
+        if (side_dir == 1 and ema_slope_up) or (side_dir == -1 and ema_slope_dn):
+            sc += 3
+        if (side_dir == 1 and bull_confluence) or (side_dir == -1 and bear_confluence):
+            sc += 4
+        return max(50, min(96, sc))
+
+    def _v2_levels(side_name: str, entry_px: float) -> tuple[float, float, float, float]:
+        sl_px, _, _, _ = calibrate_custom_levels(
+            side_name, entry_px, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
+        )
+        # Anchor SL safely behind local 5-bar structure while capping max risk (no huge losses)
+        if side_name == "BUY":
+            struct_sl = round(recent_low_5 - atr * 0.35, prec)
+            sl_px = min(sl_px, struct_sl)
+            max_loss_floor = round(entry_px - atr * min(max(sl_mult, 1.65), 2.5), prec)
+            if sl_px < max_loss_floor:
+                sl_px = max_loss_floor
+            eff_risk = max(entry_px - sl_px, atr * 1.55, entry_px * 0.0010)
+            sl_px = round(entry_px - eff_risk, prec)
+            room_up = max(0.0, swing_high_45 - entry_px)
+            trend_boost = 1.15 if (adx >= 25.0 and (room_up >= eff_risk * 2.5 or entry_px >= swing_high_45 - atr * 0.5)) else 1.0
+            tp_unit = eff_risk * trend_boost
+            tp1 = round(entry_px + tp_unit * 1.0, prec)
+            tp2 = round(entry_px + tp_unit * 2.0, prec)
+            tp3 = round(entry_px + tp_unit * 3.0, prec)
+            return round(sl_px, prec), tp1, tp2, tp3
+        struct_sl = round(recent_high_5 + atr * 0.35, prec)
+        sl_px = max(sl_px, struct_sl)
+        max_loss_ceil = round(entry_px + atr * min(max(sl_mult, 1.65), 2.5), prec)
+        if sl_px > max_loss_ceil:
+            sl_px = max_loss_ceil
+        eff_risk = max(sl_px - entry_px, atr * 1.55, entry_px * 0.0010)
+        sl_px = round(entry_px + eff_risk, prec)
+        room_dn = max(0.0, entry_px - swing_low_45)
+        trend_boost = 1.15 if (adx >= 25.0 and (room_dn >= eff_risk * 2.5 or entry_px <= swing_low_45 + atr * 0.5)) else 1.0
+        tp_unit = eff_risk * trend_boost
+        tp1 = round(entry_px - tp_unit * 1.0, prec)
+        tp2 = round(entry_px - tp_unit * 2.0, prec)
+        tp3 = round(entry_px - tp_unit * 3.0, prec)
+        return round(sl_px, prec), tp1, tp2, tp3
+
+    micro_buf = 10 ** -prec
+    if bull_setup and not bear_setup:
+        score = _v2_score(1)
+        # Pinpoint entry: slight pullback toward EMA9 if extended, capped within 0.12*ATR of live price
+        raw_entry = price - min(max(0.0, price - ema_f) * 0.2, atr * 0.12) - micro_buf
+        entry = round(raw_entry, prec)
+        sl_px, tp1_px, tp2_px, tp3_px = _v2_levels("BUY", entry)
+        markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.low, prec), "text": "V2 BUY", "side": "BUY"}]
+        return base_sig.model_copy(
+            update={
+                "action": "BUY",
+                "confidence": score,
+                "entry_price": entry,
+                "stop_loss": sl_px,
+                "target_1": tp1_px,
+                "target_2": tp2_px,
+                "target_3": tp3_px,
+                "chart_markers": markers[-8:],
+                "reason": f"Yash Strategy V2 BUY (ADX {adx:.1f}, EMA{ema_fast_p}>{ema_slow_p}, Auto-Trend R:R)",
+            }
+        )
+
+    if bear_setup and not bull_setup:
+        score = _v2_score(-1)
+        raw_entry = price + min(max(0.0, ema_f - price) * 0.2, atr * 0.12) + micro_buf
+        entry = round(raw_entry, prec)
+        sl_px, tp1_px, tp2_px, tp3_px = _v2_levels("SELL", entry)
+        markers = list(base_sig.chart_markers or []) + [{"ts": last_c.ts, "price": round(last_c.high, prec), "text": "V2 SELL", "side": "SELL"}]
+        return base_sig.model_copy(
+            update={
+                "action": "SELL",
+                "confidence": score,
+                "entry_price": entry,
+                "stop_loss": sl_px,
+                "target_1": tp1_px,
+                "target_2": tp2_px,
+                "target_3": tp3_px,
+                "chart_markers": markers[-8:],
+                "reason": f"Yash Strategy V2 SELL (ADX {adx:.1f}, EMA{ema_fast_p}<{ema_slow_p}, Auto-Trend R:R)",
+            }
+        )
+
+    return base_sig.model_copy(
+        update={
+            "action": "WAIT",
+            "confidence": 48,
+            "entry_price": None,
+            "stop_loss": None,
+            "target_1": None,
+            "target_2": None,
+            "target_3": None,
+            "reason": f"Yash Strategy V2 WAIT (Pullback/Trend Filter: ADX {adx:.1f}, RSI {rsi:.1f})",
+        }
+    )

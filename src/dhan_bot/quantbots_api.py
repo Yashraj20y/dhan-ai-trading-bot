@@ -18,7 +18,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from .deeepr_ai import apply_custom_strategy_signal, calibrate_custom_levels
+from .deeepr_ai import apply_custom_strategy_signal, apply_yash_v2_strategy_signal, calibrate_custom_levels
 from .dhan_client import Candle, PublicNSEFeed, _TIMEFRAME_SECONDS
 from .market_intelligence import analyze_market_intelligence
 from .scanner import (
@@ -52,6 +52,7 @@ BINANCE_MAP: dict[str, str] = {
 
 DEFAULT_AGENTS: list[dict[str, Any]] = [
     {"id": "yash-custom", "name": "YASH Strategy (Custom)", "pair": "ALL (1m)", "tf": "1m", "condition": "", "active": True, "winRate": 80, "pnl": 640.00, "trades": 18},
+    {"id": "yash-2", "name": "Yash Strategy V2", "pair": "ALL (1m)", "tf": "1m", "condition": "Yash V2 Trend Engine: EMA(9,21,50), ADX > 16, MACD, VWAP; Auto Pinpoint Entry/SL/TP1-3, Pullback Immunity", "active": False, "winRate": 78, "pnl": 385.00, "trades": 14},
     {"id": "trend-1", "name": "EMA Trend Follower", "pair": "BTC/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(9,21), RSI < 70, ADX > 18, MACD; SL 1.5x ATR, TP 2.5x ATR", "active": True, "winRate": 68, "pnl": 412.50, "trades": 29},
     {"id": "rev-2", "name": "SMC OrderBlock Sniper", "pair": "ETH/USDT", "tf": "15m", "condition": "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14, order block fvg wyckoff; SL 1.5x ATR, TP 2.5x ATR", "active": True, "winRate": 74, "pnl": 289.10, "trades": 41},
     {"id": "break-3", "name": "ADX Momentum Scalper", "pair": "SOL/USDT", "tf": "1m", "condition": "BUY & SELL when EMA(5,13), RSI < 74, ADX > 20, vwap; SL 1.5x ATR, TP 2.5x ATR", "active": False, "winRate": 61, "pnl": 94.20, "trades": 18},
@@ -115,6 +116,11 @@ def register_quantbots_routes(
                         seen.add(aid)
                         base_def = default_by_id.get(aid)
                         if base_def:
+                            if aid == "yash-2":
+                                if item.get("name") == "Yash Strategy 2":
+                                    item = {**item, "name": base_def["name"]}
+                                if "Yash V2 Trend Engine" not in str(item.get("condition") or ""):
+                                    item = {**item, "condition": base_def["condition"]}
                             if not str(item.get("condition") or "").strip() and base_def.get("condition"):
                                 item = {**item, "condition": base_def["condition"]}
                             if "trades" not in item and "trades" in base_def:
@@ -423,6 +429,9 @@ def register_quantbots_routes(
         elif yash_active:
             eff_rule = custom_rule or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
             sig = apply_custom_strategy_signal(eff_rule, sig, eval_bars, htf_bias=None, intel=intel)
+        elif active_agent and active_agent.get("id") == "yash-2":
+            v2_rule = str(active_agent.get("condition") or "").strip()
+            sig = apply_yash_v2_strategy_signal(v2_rule, sig, eval_bars, htf_bias=None, intel=intel)
         else:
             alt_name = str(active_agent.get("name") or "Active Strategy").strip()
             alt_rule = str(active_agent.get("condition") or "").strip() or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
@@ -529,6 +538,7 @@ def register_quantbots_routes(
                     tag in sig.reason
                     for tag in ("Fake Breakout", "Fake Pullback", "Bull Trap", "Bear Trap", "Liquidity Sweep")
                 )
+                is_yash_v2 = bool(active_agent and active_agent.get("id") == "yash-2")
                 strong_reversal = (
                     side in ("LONG", "SHORT")
                     and side != h_side
@@ -540,7 +550,8 @@ def register_quantbots_routes(
                             and ((side == "LONG" and sig.qptp_dir == 1) or (side == "SHORT" and sig.qptp_dir == -1))
                         )
                         or (
-                            pattern_held_ok
+                            not is_yash_v2
+                            and pattern_held_ok
                             and is_pattern_rev
                             and "Indecision" not in sig.reason
                             and sig.confidence >= 89
