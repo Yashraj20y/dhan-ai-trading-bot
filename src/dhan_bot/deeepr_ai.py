@@ -1040,7 +1040,9 @@ def apply_yash_v2_strategy_signal(
     opposing_bear_wall = bool(smc.get("in_bear_ob") and flow.get("cvd_bias") == "BEAR")
     opposing_bull_wall = bool(smc.get("in_bull_ob") and flow.get("cvd_bias") == "BULL")
     v2_ind = _yash_v2_custom_indicator(candles, ema_f, ema_s, ema_macro, vwap, mh, adx, smc, flow)
-    v2_er_ok = v2_ind["er"] >= 0.20
+    v2_er_ok = v2_ind["er"] >= 0.25
+    v2_bull_gate = (v2_ind["bull_pillars"] >= 4) or (v2_ind["bull_pillars"] >= 3 and adx >= 22.0 and v2_ind["er"] >= 0.30)
+    v2_bear_gate = (v2_ind["bear_pillars"] >= 4) or (v2_ind["bear_pillars"] >= 3 and adx >= 22.0 and v2_ind["er"] >= 0.30)
 
     # Primary trend alignment (prevents flipping on minor pullbacks)
     primary_bull_trend = ema_f > ema_s and (price > ema_macro or ema_s >= ema_macro) and adx >= 14.0
@@ -1068,14 +1070,14 @@ def apply_yash_v2_strategy_signal(
         and not minor_pullback_in_bear
         and not opposing_bear_wall
         and v2_er_ok
-        and v2_ind["bull_pillars"] >= 3
+        and v2_bull_gate
         and ema_f > ema_s
         and ema_spread_ok
         and (ema_slope_up or price > ema_macro)
         and price >= vwap - atr * 0.35
         and 40.0 <= rsi <= rsi_bull_max
         and not_overextended_bull
-        and (adx >= adx_min or (adx >= 13.0 and mh > 0 and price > vwap))
+        and (adx >= max(adx_min, 18.0) or (adx >= 15.0 and mh > 0 and price > vwap and v2_ind["er"] >= 0.32))
         and bull_momentum
         and (htf_bias is None or htf_bias >= 0 or adx >= 24.0)
     )
@@ -1084,14 +1086,14 @@ def apply_yash_v2_strategy_signal(
         and not minor_pullback_in_bull
         and not opposing_bull_wall
         and v2_er_ok
-        and v2_ind["bear_pillars"] >= 3
+        and v2_bear_gate
         and ema_f < ema_s
         and ema_spread_ok
         and (ema_slope_dn or price < ema_macro)
         and price <= vwap + atr * 0.35
         and rsi_bear_min <= rsi <= 60.0
         and not_overextended_bear
-        and (adx >= adx_min or (adx >= 13.0 and mh < 0 and price < vwap))
+        and (adx >= max(adx_min, 18.0) or (adx >= 15.0 and mh < 0 and price < vwap and v2_ind["er"] >= 0.32))
         and bear_momentum
         and (htf_bias is None or htf_bias <= 0 or adx >= 24.0)
     )
@@ -1117,6 +1119,10 @@ def apply_yash_v2_strategy_signal(
         sl_px, _, _, _ = calibrate_custom_levels(
             side_name, entry_px, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
         )
+        is_fx = base_sig.dhan_segment == "FOREX" or any(
+            fx in (base_sig.symbol or "").upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD")
+        )
+        min_pct_floor = entry_px * (0.00025 if is_fx else 0.0008)
         # Anchor SL safely behind local 5-bar structure while capping max risk (no huge losses)
         if side_name == "BUY":
             struct_sl = round(recent_low_5 - atr * 0.35, prec)
@@ -1124,7 +1130,7 @@ def apply_yash_v2_strategy_signal(
             max_loss_floor = round(entry_px - atr * min(max(sl_mult, 1.65), 2.5), prec)
             if sl_px < max_loss_floor:
                 sl_px = max_loss_floor
-            eff_risk = max(entry_px - sl_px, atr * 1.55, entry_px * 0.0010)
+            eff_risk = max(entry_px - sl_px, atr * 1.55, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
             room_up = max(0.0, swing_high_45 - entry_px)
             trend_boost = 1.15 if (adx >= 25.0 and (room_up >= eff_risk * 2.5 or entry_px >= swing_high_45 - atr * 0.5)) else 1.0
@@ -1138,7 +1144,7 @@ def apply_yash_v2_strategy_signal(
         max_loss_ceil = round(entry_px + atr * min(max(sl_mult, 1.65), 2.5), prec)
         if sl_px > max_loss_ceil:
             sl_px = max_loss_ceil
-        eff_risk = max(sl_px - entry_px, atr * 1.55, entry_px * 0.0010)
+        eff_risk = max(sl_px - entry_px, atr * 1.55, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
         room_dn = max(0.0, entry_px - swing_low_45)
         trend_boost = 1.15 if (adx >= 25.0 and (room_dn >= eff_risk * 2.5 or entry_px <= swing_low_45 + atr * 0.5)) else 1.0
