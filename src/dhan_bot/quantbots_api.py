@@ -491,14 +491,20 @@ def register_quantbots_routes(
                     f"Price: <code>{cur_px}</code> | Full Target Reached!"
                 )
                 active_signals.pop(act_key, None)
+                sl_cooldown_until.pop(act_key, None)
                 _save_active_signals()
                 held = None
                 side = "WAIT"
                 sig = sig.model_copy(update={
                     "action": "WAIT",
-                    "reason": f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup",
+                    "entry_price": None,
+                    "stop_loss": None,
+                    "target_1": None,
+                    "target_2": None,
+                    "target_3": None,
+                    "reason": f"TP3 Hit ({cur_px}) — All levels refreshed, scanning for fresh setup",
                 })
-                closed_alert = f"TP3 Hit ({cur_px}) — Signal closed, scanning for new setup"
+                closed_alert = f"TP3 Hit ({cur_px}) — All levels refreshed, scanning for fresh setup"
             elif tp2_hit and not held.get("tp2_done"):
                 held["tp2_done"] = True
                 held["tp1_done"] = True
@@ -567,16 +573,20 @@ def register_quantbots_routes(
                         f"Exit: <code>{cur_px}</code> (SL <code>{h_sl}</code>)"
                     )
                     active_signals.pop(act_key, None)
+                    sl_cooldown_until.pop(act_key, None)
                     _save_active_signals()
-                    if not held.get("tp1_done"):
-                        sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step
                     held = None
                     side = "WAIT"
                     sig = sig.model_copy(update={
                         "action": "WAIT",
-                        "reason": f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup",
+                        "entry_price": None,
+                        "stop_loss": None,
+                        "target_1": None,
+                        "target_2": None,
+                        "target_3": None,
+                        "reason": f"{be_tag} ({cur_px}) — All levels refreshed, scanning for fresh setup",
                     })
-                    closed_alert = f"{be_tag} ({cur_px}) — Signal closed, scanning for new setup"
+                    closed_alert = f"{be_tag} ({cur_px}) — All levels refreshed, scanning for fresh setup"
                 elif strong_reversal:
                     rev_switched_from = h_side
                     rev_take = "SELL" if side == "SHORT" else "BUY"

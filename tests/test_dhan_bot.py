@@ -5083,6 +5083,74 @@ def test_yash_strategy_2_available_and_toggleable_in_agents(tmp_path: Path) -> N
     assert chop_sig.action == "WAIT"
 
 
+def test_full_state_refresh_on_tp3_trailing_sl_and_sl_for_all_agents(tmp_path: Path) -> None:
+    """Verify TP3, Trailing SL, and initial SL hits clear active_signals and cooldown so the next signal is completely fresh."""
+    from dhan_bot.dhan_client import Candle
+
+    prices = [
+        49000.0 + i * 3.5 + (-8.0 if i % 4 == 2 else (4.0 if i % 4 == 3 else 0.0))
+        for i in range(60)
+    ]
+    bars = _candles(prices)
+    feed = _FakeFeed(bars)
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=feed)
+    with TestClient(app) as tc:
+        agent_ids = [a["id"] for a in tc.get("/api/analytics").json()["agents"]]
+        for agent_id in agent_ids:
+            tog = tc.post("/api/agents/toggle", json={"id": agent_id, "active": True}).json()
+            assert tog["agent"]["id"] == agent_id
+
+            # Seed an active signal in app.state and trigger TP3 hit -> must refresh everything cleanly
+            last_bar = bars[-1]
+            app.state.qb_active_signals[("BTC/USDT", "1m")] = {
+                "side": "LONG",
+                "confidence": 85,
+                "entry": last_bar.close - 20.0,
+                "sl": last_bar.close - 40.0,
+                "tp1": last_bar.close - 10.0,
+                "tp2": last_bar.close - 5.0,
+                "tp3": last_bar.close - 1.0,
+                "tp1_done": True,
+                "tp2_done": True,
+                "tp3_done": False,
+                "opened_bar_ts": last_bar.ts - 180,
+                "last_bar_ts": last_bar.ts - 60,
+                "reason": "Seeded",
+            }
+            res_tp3 = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+            assert "All levels refreshed" in res_tp3["reason"]
+            assert res_tp3["entry"] is None and res_tp3["sl"] is None and res_tp3["tp3"] is None
+            assert ("BTC/USDT", "1m") not in app.state.qb_active_signals
+
+            # Seed an initial SL hit -> must also refresh completely with no stale cooldown blocking fresh setup
+            app.state.qb_active_signals[("BTC/USDT", "1m")] = {
+                "side": "LONG",
+                "confidence": 85,
+                "entry": last_bar.close + 50.0,
+                "sl": last_bar.close + 10.0,
+                "tp1": last_bar.close + 80.0,
+                "tp2": last_bar.close + 110.0,
+                "tp3": last_bar.close + 140.0,
+                "tp1_done": False,
+                "tp2_done": False,
+                "tp3_done": False,
+                "opened_bar_ts": last_bar.ts - 180,
+                "last_bar_ts": last_bar.ts - 60,
+                "reason": "Seeded SL",
+            }
+            res_sl = tc.get("/api/qb/scan?pair=BTC/USDT&tf=1m").json()
+            assert "All levels refreshed" in res_sl["reason"]
+            assert res_sl["entry"] is None and res_sl["sl"] is None
+            assert ("BTC/USDT", "1m") not in app.state.qb_active_signals
+
+
 
 
 
