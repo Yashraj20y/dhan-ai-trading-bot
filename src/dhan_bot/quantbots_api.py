@@ -555,7 +555,8 @@ def register_quantbots_routes(
                 )
                 is_yash_v2 = bool(active_agent and active_agent.get("id") == "yash-2")
                 strong_reversal = (
-                    side in ("LONG", "SHORT")
+                    not held.get("tp1_done")
+                    and side in ("LONG", "SHORT")
                     and side != h_side
                     and (
                         (

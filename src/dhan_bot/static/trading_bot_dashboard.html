@@ -1877,25 +1877,6 @@
 
         let minP = Math.min(...candles.map(c => c.l));
         let maxP = Math.max(...candles.map(c => c.h));
-        const curScan = state.scanResult;
-        if (curScan && curScan.pair === state.pair && curScan.side !== 'WAIT') {
-          const liveC = candles[candles.length - 1];
-          const liveHi = liveC ? Math.max(m.price || 0, liveC.h || 0) : (m.price || 0);
-          const liveLo = liveC ? Math.min(m.price || Infinity, liveC.l || Infinity) : (m.price || 0);
-          const chartTp3Hit = curScan.tp3 > 0 && (curScan.side === 'LONG' ? liveHi >= curScan.tp3 : liveLo <= curScan.tp3);
-          const chartSlHit = curScan.sl > 0 && (curScan.side === 'LONG' ? liveLo <= curScan.sl : liveHi >= curScan.sl);
-          if (chartTp3Hit || chartSlHit) {
-            const refreshed = {
-              ...curScan,
-              side: 'WAIT', action: 'WAIT',
-              entry: null, sl: null, tp: null, tp1: null, tp2: null, tp3: null,
-              obLow: null, obHigh: null, markers: [], rr: '--',
-              reason: chartTp3Hit ? 'TP3 Hit — Chart refreshed for fresh setup' : 'SL / Trailing SL Hit — Chart refreshed for fresh setup',
-            };
-            state.scanResult = refreshed;
-            state.scansByPair[state.pair] = refreshed;
-          }
-        }
         const hasActiveLevels = state.scanResult && state.scanResult.pair === state.pair && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT';
         if (hasActiveLevels) {
           const lvls = [state.scanResult.sl, state.scanResult.entry, state.scanResult.tp1, state.scanResult.tp2, state.scanResult.tp3, state.scanResult.tp].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
@@ -2295,6 +2276,10 @@
           const r = await fetch(`/api/qb/scan?pair=${encodeURIComponent(state.pair)}&tf=${encodeURIComponent(state.tf)}${qs}`);
           if (r.ok) scanData = await r.json();
         } catch (e) {}
+        if (!scanData) {
+          drawChart();
+          return;
+        }
         const closes = m.candles.map(c => c.c);
         const emaFast = calcEMA(closes, 12);
         const emaSlow = calcEMA(closes, 26);
