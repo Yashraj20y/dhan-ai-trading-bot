@@ -226,9 +226,12 @@ def register_quantbots_routes(
                 active_signals.pop(ak, None)
             for lk in [k for k in last_scan_state if k[0].replace("/", "").upper() == target or k[0].upper() == target]:
                 last_scan_state.pop(lk, None)
+            for ck in [k for k in sl_cooldown_until if k[0].replace("/", "").upper() == target or k[0].upper() == target]:
+                sl_cooldown_until.pop(ck, None)
         else:
             active_signals.clear()
             last_scan_state.clear()
+            sl_cooldown_until.clear()
         _save_active_signals()
 
     app.state.qb_reset_signals = _reset_qb_signals
@@ -669,13 +672,18 @@ def register_quantbots_routes(
                 held["wait_streak"] = 0
                 held["last_bar_ts"] = eval_bars[-1].ts
             else:
-                entry = sig.entry_price or round(closes[-1], prec)
-                sl = sig.stop_loss or round(entry - atr * 1.4 if bull else entry + atr * 1.4, prec)
-                raw_risk = max(abs(entry - sl), entry * 0.001)
+                # Fresh signal (after Reset / TP3 / SL): anchor entry to latest live price so levels are always fresh
+                micro_buf = 10 ** -prec
+                live_entry = round((cur_px - micro_buf) if bull else (cur_px + micro_buf), prec)
+                base_entry = sig.entry_price or live_entry
+                base_sl = sig.stop_loss or round(base_entry - atr * 1.4 if bull else base_entry + atr * 1.4, prec)
+                raw_risk = max(abs(base_entry - base_sl), atr * 1.2, live_entry * 0.00025)
+                entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
+                sl = round(entry - raw_risk if bull else entry + raw_risk, prec)
                 tp_m = (1.0, 2.0, 3.0)
-                tp1 = sig.target_1 or round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
-                tp2 = sig.target_2 or round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
-                tp3 = sig.target_3 or round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
+                tp1 = round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
+                tp2 = round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
+                tp3 = round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
                 ob_l = round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
                 ob_h = round(ob_l + atr * 0.6, prec)
                 active_signals[act_key] = {

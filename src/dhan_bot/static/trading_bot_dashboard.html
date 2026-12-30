@@ -3265,12 +3265,18 @@
           } catch (e) {}
           state.scanResult = null;
           delete state.scansByPair[state.pair];
-          if (allPairs) state.scansByPair = {};
+          if (allPairs) {
+            state.scansByPair = {};
+            state.scanTrades = [];
+          } else {
+            state.scanTrades = (state.scanTrades || []).filter(t => t.pair !== state.pair);
+          }
           state.customLines = state.customLines.filter(l => l.pair !== state.pair);
           state.drawings = allPairs ? [] : state.drawings.filter(d => d.pair !== state.pair);
           savePersistedScanState();
           document.getElementById('analysisResult').classList.add('hidden');
           document.getElementById('analysisIdle').classList.remove('hidden');
+          try { await fetchLiveCandles(state.pair, state.tf); } catch (e) {}
           drawChart();
           toast(allPairs ? 'All signals reset — waiting for manual scan' : `${state.pair} reset — waiting for manual scan`, 'info');
         };
