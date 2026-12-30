@@ -611,21 +611,6 @@ def register_quantbots_routes(
                         sl_cooldown_until[act_key] = eval_bars[-1].ts + tf_step
                     held = None
                 else:
-                    # Sideways / Anomaly Profit Lock: only lock Breakeven after meaningful progress (>=45% toward TP1), never at Entry
-                    tp1_dist = abs(h_tp1 - h_entry)
-                    profit_dist = (cur_px - h_entry) if h_side == "LONG" else (h_entry - cur_px)
-                    in_profit = tp1_dist > 0 and profit_dist >= max(tp1_dist * 0.45, h_entry * 0.0005)
-                    is_sideways_anom = (sig.adx > 0 and sig.adx < 16.0) or ("Sideways" in sig.market_regime) or ("Choppy" in sig.market_regime)
-                    if in_profit and is_sideways_anom and not held.get("anom_locked") and not held.get("tp1_done"):
-                        held["anom_locked"] = True
-                        held["sl"] = h_entry
-                        h_sl = h_entry
-                        _save_active_signals()
-                        _push_alert(f"SIDEWAYS PROFIT LOCK: {pair} ({tf_n})", f"SL moved to Breakeven ({h_entry})", "amber")
-                        _fire_telegram(
-                            f"⚠️ <b>SIDEWAYS / ANOMALY PROFIT LOCK: {pair} ({tf_n})</b>\n"
-                            f"ADX {sig.adx:.1f} / {sig.market_regime} — SL moved to Breakeven (<code>{h_entry}</code>)."
-                        )
                     if sig.volume_ratio >= 2.2 and not held.get("vol_alerted"):
                         held["vol_alerted"] = True
                         _save_active_signals()
