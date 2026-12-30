@@ -678,12 +678,12 @@ def register_quantbots_routes(
                 held["wait_streak"] = 0
                 held["last_bar_ts"] = eval_bars[-1].ts
             else:
-                # Fresh signal (after Reset / TP3 / SL): anchor entry to latest live price so levels are always fresh
+                # Fresh signal (after Reset / TP3 / SL): anchor entry to latest live price and preserve structured 1R/2R/3R levels
                 micro_buf = 10 ** -prec
                 live_entry = round((cur_px - micro_buf) if bull else (cur_px + micro_buf), prec)
                 base_entry = sig.entry_price or live_entry
-                base_sl = sig.stop_loss or round(base_entry - atr * 1.4 if bull else base_entry + atr * 1.4, prec)
-                raw_risk = max(abs(base_entry - base_sl), atr * 1.2, live_entry * 0.00025)
+                base_sl = sig.stop_loss or round(base_entry - atr * 1.55 if bull else base_entry + atr * 1.55, prec)
+                raw_risk = max(abs(base_entry - base_sl), atr * 1.4, live_entry * 0.00025)
                 entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
                 sl = round(entry - raw_risk if bull else entry + raw_risk, prec)
                 tp_m = (1.0, 2.0, 3.0)

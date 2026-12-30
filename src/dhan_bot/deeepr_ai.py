@@ -1130,45 +1130,27 @@ def apply_yash_v2_strategy_signal(
         return max(50, min(96, sc))
 
     def _v2_levels(side_name: str, entry_px: float) -> tuple[float, float, float, float]:
-        sl_px, _, _, _ = calibrate_custom_levels(
-            side_name, entry_px, candles, atr, prec, base_sig.timeframe, sl_mult, tp_mult
-        )
         is_fx = base_sig.dhan_segment == "FOREX" or any(
             fx in (base_sig.symbol or "").upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD")
         )
-        min_pct_floor = entry_px * (0.00025 if is_fx else (0.0014 if is_crypto else 0.0008))
-        sl_atr_floor = atr * (1.95 if is_crypto else 1.55)
-        sl_atr_cap = min(max(sl_mult, 2.0 if is_crypto else 1.65), 2.8 if is_crypto else 2.5)
-        # Anchor SL safely behind local 5-bar structure while capping max risk (no huge losses)
+        min_pct_floor = entry_px * (0.00025 if is_fx else (0.0012 if is_crypto else 0.0007))
+        sl_atr_min = atr * (1.8 if is_crypto else 1.55)
+        sl_atr_max = atr * (2.3 if is_crypto else 2.1)
         if side_name == "BUY":
-            struct_sl = round(recent_low_5 - atr * 0.35, prec)
-            sl_px = min(sl_px, struct_sl)
-            max_loss_floor = round(entry_px - atr * sl_atr_cap, prec)
-            if sl_px < max_loss_floor:
-                sl_px = max_loss_floor
-            eff_risk = max(entry_px - sl_px, sl_atr_floor, min_pct_floor)
+            struct_dist = max(0.0, entry_px - (recent_low_5 - atr * 0.25))
+            eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
-            room_up = max(0.0, swing_high_45 - entry_px)
-            trend_boost = 1.15 if (adx >= 25.0 and (room_up >= eff_risk * 2.5 or entry_px >= swing_high_45 - atr * 0.5)) else 1.0
-            tp_unit = eff_risk * trend_boost
-            tp1 = round(entry_px + tp_unit * 1.0, prec)
-            tp2 = round(entry_px + tp_unit * 2.0, prec)
-            tp3 = round(entry_px + tp_unit * 3.0, prec)
-            return round(sl_px, prec), tp1, tp2, tp3
-        struct_sl = round(recent_high_5 + atr * 0.35, prec)
-        sl_px = max(sl_px, struct_sl)
-        max_loss_ceil = round(entry_px + atr * sl_atr_cap, prec)
-        if sl_px > max_loss_ceil:
-            sl_px = max_loss_ceil
-        eff_risk = max(sl_px - entry_px, sl_atr_floor, min_pct_floor)
+            tp1 = round(entry_px + eff_risk * 1.0, prec)
+            tp2 = round(entry_px + eff_risk * 2.0, prec)
+            tp3 = round(entry_px + eff_risk * 3.0, prec)
+            return sl_px, tp1, tp2, tp3
+        struct_dist = max(0.0, (recent_high_5 + atr * 0.25) - entry_px)
+        eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
-        room_dn = max(0.0, entry_px - swing_low_45)
-        trend_boost = 1.15 if (adx >= 25.0 and (room_dn >= eff_risk * 2.5 or entry_px <= swing_low_45 + atr * 0.5)) else 1.0
-        tp_unit = eff_risk * trend_boost
-        tp1 = round(entry_px - tp_unit * 1.0, prec)
-        tp2 = round(entry_px - tp_unit * 2.0, prec)
-        tp3 = round(entry_px - tp_unit * 3.0, prec)
-        return round(sl_px, prec), tp1, tp2, tp3
+        tp1 = round(entry_px - eff_risk * 1.0, prec)
+        tp2 = round(entry_px - eff_risk * 2.0, prec)
+        tp3 = round(entry_px - eff_risk * 3.0, prec)
+        return sl_px, tp1, tp2, tp3
 
     micro_buf = 10 ** -prec
     if bull_setup and not bear_setup:
