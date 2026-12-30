@@ -6,6 +6,7 @@ data/
 *.egg-info/
 .pytest_cache/
 dist/
+dist_protected/
 build/
 *.pyd
 *.so

@@ -4,7 +4,10 @@ import os
 from pathlib import Path
 
 from dhan_bot.config import Settings
+from dhan_bot.security_engine import ensure_owner_lock_or_raise
 from dhan_bot.server import create_app
+
+ensure_owner_lock_or_raise()
 
 if os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"):
     tmp_dir = Path("/tmp/dhan_bot_data")

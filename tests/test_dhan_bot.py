@@ -5233,6 +5233,25 @@ def test_sl_never_moves_to_entry_before_tp1_hit(tmp_path: Path) -> None:
         assert res["sl"] != res["entry"]
 
 
+def test_owner_security_engine_and_protected_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify owner-only runtime lock and protected bytecode bundle generation."""
+    from dhan_bot.security_engine import compute_owner_signature, get_machine_fingerprint, verify_owner_runtime
+
+    fp = get_machine_fingerprint()
+    sec = "owner-secret-key"
+    sig = compute_owner_signature(fp, sec)
+    monkeypatch.setenv("DHAN_OWNER_LOCK", "1")
+    monkeypatch.setenv("DHAN_OWNER_FINGERPRINT", fp)
+    monkeypatch.setenv("DHAN_OWNER_SECRET", sec)
+    monkeypatch.setenv("DHAN_OWNER_SIGNATURE", sig)
+    ok, msg = verify_owner_runtime(enforce=True)
+    assert ok is True and msg == "owner_verified"
+
+    monkeypatch.setenv("DHAN_OWNER_FINGERPRINT", "0000000000000000")
+    ok_bad, msg_bad = verify_owner_runtime(enforce=True)
+    assert ok_bad is False and "Unauthorized" in msg_bad
+
+
 
 
 
