@@ -82,7 +82,27 @@ def _tf_norm(tf: str) -> str:
 async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tuple[str, str, str, str], list[Candle]]:
     meta = resolve_qb_pair(pair)
     _, _, ysym, _ = meta
-    bars = await feed.fetch_candles(ysym, timeframe=_tf_norm(tf))
+    tf_n = _tf_norm(tf)
+    bars = await feed.fetch_candles(ysym, timeframe=tf_n)
+    if bars:
+        try:
+            tick = await feed.fetch_live_tick(ysym, timeframe=tf_n)
+            if tick is not None and tick.close > 0:
+                bars = list(bars)
+                last = bars[-1]
+                if tick.ts == last.ts:
+                    bars[-1] = Candle(
+                        ts=last.ts,
+                        open=last.open,
+                        high=max(last.high, tick.high, tick.close),
+                        low=min(last.low, tick.low, tick.close),
+                        close=tick.close,
+                        volume=max(last.volume, tick.volume),
+                    )
+                elif tick.ts > last.ts:
+                    bars.append(tick)
+        except Exception:
+            pass
     return meta, bars
 
 

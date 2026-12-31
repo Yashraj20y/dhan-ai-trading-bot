@@ -1713,12 +1713,12 @@
         const step = (now) => {
           const p = Math.min(1, (now - t0) / dur);
           const ease = 1 - Math.pow(1 - p, 3);
-          const curC = startC + (endC - startC) * ease;
+          const curC = Math.max(baseCandle.l, Math.min(baseCandle.h, startC + (endC - startC) * ease));
           m.candles[liveIdx] = {
             ...baseCandle,
             c: curC,
-            h: Math.max(baseCandle.h, curC),
-            l: Math.min(baseCandle.l, curC),
+            h: baseCandle.h,
+            l: baseCandle.l,
           };
           m.price = curC;
           _drawChartNow();
@@ -2010,9 +2010,10 @@
           const up = c.c >= c.o;
           const col = up ? '#c6f432' : '#ff5b62';
           const x = xC(i);
+          const wx = Math.round(x) + 0.5;
           ctx.strokeStyle = col;
-          ctx.lineWidth = 1.15;
-          ctx.beginPath(); ctx.moveTo(x, yP(c.h)); ctx.lineTo(x, yP(c.l)); ctx.stroke();
+          ctx.lineWidth = 1.4;
+          ctx.beginPath(); ctx.moveTo(wx, yP(c.h)); ctx.lineTo(wx, yP(c.l)); ctx.stroke();
           const top = Math.min(yP(c.o), yP(c.c));
           ctx.fillStyle = col;
           ctx.fillRect(x - candleW / 2, top, candleW, Math.max(1.5, Math.abs(yP(c.c) - yP(c.o))));
