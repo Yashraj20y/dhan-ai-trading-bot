@@ -1712,8 +1712,10 @@
           if (d.markets) {
             Object.entries(d.markets).forEach(([sym, info]) => {
               if (state.markets[sym] && info.price > 0) {
-                state.markets[sym].price = info.price;
-                if (info.open > 0) state.markets[sym].open = info.open;
+                if (sym !== state.pair) {
+                  state.markets[sym].price = info.price;
+                  if (info.open > 0) state.markets[sym].open = info.open;
+                }
                 if (typeof info.market_closed === 'boolean') state.markets[sym].marketClosed = info.market_closed;
               }
             });
@@ -2090,7 +2092,8 @@
         const lastC = candles[candles.length - 1];
         const isBull = lastC.c >= lastC.o;
         const tagCol = isBull ? '#c6f432' : '#ff5b62';
-        const curY = yP(m.price);
+        const livePx = (typeof lastC.c === 'number' && Number.isFinite(lastC.c) && lastC.c > 0) ? lastC.c : m.price;
+        const curY = yP(livePx);
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle = tagCol; ctx.lineWidth = 1;
