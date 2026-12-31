@@ -93,21 +93,14 @@ async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tup
                 if tick.ts == last.ts:
                     bars[-1] = Candle(
                         ts=last.ts,
-                        open=last.open,
-                        high=max(last.high, tick.high, tick.close),
-                        low=min(last.low, tick.low, tick.close),
+                        open=tick.open if tick.open > 0 else last.open,
+                        high=max(tick.high, tick.close),
+                        low=min(tick.low, tick.close),
                         close=tick.close,
                         volume=max(last.volume, tick.volume),
                     )
                 elif tick.ts > last.ts:
-                    bars.append(Candle(
-                        ts=tick.ts,
-                        open=last.close,
-                        high=max(last.close, tick.high, tick.close),
-                        low=min(last.close, tick.low, tick.close),
-                        close=tick.close,
-                        volume=tick.volume,
-                    ))
+                    bars.append(tick)
         except Exception:
             pass
     return meta, bars
