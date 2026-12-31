@@ -91,11 +91,12 @@ async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tup
                 bars = list(bars)
                 last = bars[-1]
                 if tick.ts == last.ts:
+                    use_open = tick.open if (tick.open > 0 and abs(tick.open - last.open) <= last.close * 0.008) else last.open
                     bars[-1] = Candle(
                         ts=last.ts,
-                        open=tick.open if tick.open > 0 else last.open,
-                        high=max(tick.high, tick.close),
-                        low=min(tick.low, tick.close),
+                        open=use_open,
+                        high=max(use_open, tick.high, tick.close),
+                        low=min(use_open, tick.low, tick.close),
                         close=tick.close,
                         volume=max(last.volume, tick.volume),
                     )
@@ -637,10 +638,6 @@ def register_quantbots_routes(
                         held["vol_alerted"] = True
                         _save_active_signals()
                         _push_alert(f"MOMENTUM SURGE: {pair} ({tf_n})", f"Volume {sig.volume_ratio:.1f}x avg", "lime")
-                        _fire_telegram(
-                            f"🚀 <b>MOMENTUM / VOLUME SURGE: {pair} ({tf_n})</b>\n"
-                            f"Volume: {sig.volume_ratio:.1f}x avg | Price: <code>{cur_px}</code>"
-                        )
                     # Hold the locked BUY/SELL signal until SL hit or strong confirmed reversal
                     side = h_side
                     trail_note = "TP2 Trail @ TP1" if held.get("tp2_done") else ("TP1 Hit -> SL @ Breakeven" if held.get("tp1_done") else "Locked Until Reversal/SL")
@@ -693,8 +690,8 @@ def register_quantbots_routes(
                 micro_buf = 10 ** -prec
                 live_entry = round((cur_px - micro_buf) if is_long_side else (cur_px + micro_buf), prec)
                 base_entry = sig.entry_price or live_entry
-                min_risk = live_entry * (0.00025 if is_fx_pair else (0.0009 if is_gold_pair else (0.0012 if is_crypto_pair else 0.0007)))
-                max_risk = live_entry * (0.0010 if is_fx_pair else (0.0022 if is_gold_pair else (0.0035 if is_crypto_pair else 0.0025)))
+                min_risk = max(atr * 1.6, live_entry * (0.00025 if is_fx_pair else (0.0010 if is_gold_pair else (0.0012 if is_crypto_pair else 0.0007))))
+                max_risk = live_entry * (0.0010 if is_fx_pair else (0.0024 if is_gold_pair else (0.0035 if is_crypto_pair else 0.0025)))
                 if sig.stop_loss is not None and abs(base_entry - sig.stop_loss) > micro_buf:
                     raw_risk = max(min_risk, min(max_risk, abs(base_entry - sig.stop_loss)))
                 else:
@@ -728,7 +725,7 @@ def register_quantbots_routes(
                 }
                 _save_active_signals()
             risk = max(abs(entry - sl), 10 ** -prec)
-            rr = f"{abs(tp1 - entry) / risk:.1f}R"
+            rr = f"1:{abs(tp3 - entry) / risk:.1f}"
         held_now = active_signals.get(act_key) if side != "WAIT" else None
         ob_low = held_now["ob_low"] if held_now else round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
         ob_high = held_now["ob_high"] if held_now else round(ob_low + atr * 0.6, prec)
