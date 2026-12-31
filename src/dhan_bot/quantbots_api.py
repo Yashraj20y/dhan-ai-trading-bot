@@ -92,9 +92,10 @@ async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tup
                 last = bars[-1]
                 recent = bars[-10:]
                 avg_rng = sum(max(1e-9, b.high - b.low) for b in recent) / len(recent)
-                pct_cap = 0.006 if tf_n in ("1m", "1") else 0.015
-                max_jump = max(avg_rng * 4.5, last.close * pct_cap)
-                max_wick = max(avg_rng * 4.5, last.close * 0.005)
+                pct_cap = 0.0018 if tf_n in ("1m", "1") else 0.006
+                wick_cap = 0.0014 if tf_n in ("1m", "1") else 0.0045
+                max_jump = max(avg_rng * 3.5, last.close * pct_cap)
+                max_wick = max(avg_rng * 3.2, last.close * wick_cap)
                 if abs(tick.close - last.close) <= max_jump:
                     if tick.ts == last.ts:
                         use_open = tick.open if (tick.open > 0 and abs(tick.open - last.open) <= last.close * 0.008) else last.open

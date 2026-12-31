@@ -906,6 +906,15 @@ class PublicNSEFeed:
                         h = round(max(body_hi, max(prev_b.high, next_b.high, body_hi) + med_range * 0.5), prec)
                     if (body_lo - l) > wick_thresh and min(prev_b.low, next_b.low) > (l + med_range * 1.5):
                         l = round(min(body_lo, min(prev_b.low, next_b.low, body_lo) - med_range * 0.5), prec)
+            else:
+                # 3) Clamp an unconfirmed giant spike on the very last bar relative to recent median range
+                if (h - l) > max(med_range * 4.5, ref_price * 0.0022) and abs(o - prev_c) <= seam_thresh:
+                    cap_hi = max(o, c, prev_c) + med_range * 1.8
+                    cap_lo = min(o, c, prev_c) - med_range * 1.8
+                    if abs(c - prev_c) > max(med_range * 4.5, ref_price * 0.0022):
+                        c = round(prev_c, prec)
+                    h = round(max(o, c, min(h, cap_hi)), prec)
+                    l = round(min(o, c, max(l, cap_lo)), prec)
             out.append(Candle(ts=b.ts, open=o, high=h, low=l, close=c, volume=b.volume))
         return out
 

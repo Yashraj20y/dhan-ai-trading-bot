@@ -584,7 +584,8 @@ def apply_custom_strategy_signal(
         and buy_room_ok
         and (not major_downtrend_bounce or yash_eff_dir == 1)
         and last_c.close > last_c.open
-        and not has_upper_rejection(last_c, atr)
+        and (not has_upper_rejection(last_c, atr))
+        and (base_sig.timeframe != "1m" or rsi <= 64.0 or (adx >= 35.0 and yash_eff_dir == 1))
         and (
             (has_lower_rejection(prev_c, atr) and last_c.close > prev_c.close and (yash_eff_dir == 1 or base_sig.volume_ratio >= 0.90))
             or (has_lower_rejection(last_c, atr) and yash_eff_dir == 1 and base_sig.volume_ratio >= 0.85 and (recent_red or (last_c.low - sup_px) <= atr * 1.8))
@@ -598,7 +599,8 @@ def apply_custom_strategy_signal(
         and sell_room_ok
         and (not major_uptrend_pullback or yash_eff_dir == -1)
         and last_c.close < last_c.open
-        and not has_lower_rejection(last_c, atr)
+        and (not has_lower_rejection(last_c, atr))
+        and (base_sig.timeframe != "1m" or rsi >= 36.0 or (adx >= 35.0 and yash_eff_dir == -1))
         and (
             (has_upper_rejection(prev_c, atr) and last_c.close < prev_c.close and (yash_eff_dir == -1 or base_sig.volume_ratio >= 0.90))
             or (has_upper_rejection(last_c, atr) and yash_eff_dir == -1 and base_sig.volume_ratio >= 0.85 and (recent_green or (res_px - last_c.high) <= atr * 1.8))
@@ -643,19 +645,23 @@ def apply_custom_strategy_signal(
     intel_buy_ok = (not intel_avail) or (
         not (cvd_m.get("available") and cvd_m.get("buying_pressure_pct", 50.0) < 42.0)
         and not (fake_prob >= 65.0 and not fast_bull_impulse)
+        and not (zone_m == "PREMIUM" and rsi > 62.0 and not (fast_bull_impulse and base_sig.volume_ratio >= 1.35))
         and not (zone_m == "PREMIUM" and th_i.get("wyckoff_phase") == "DISTRIBUTION" and (traps_m.get("bull_trap") or rsi > 65.0) and not fast_bull_impulse)
     )
     intel_sell_ok = (not intel_avail) or (
         not (cvd_m.get("available") and cvd_m.get("selling_pressure_pct", 50.0) < 42.0)
         and not (fake_prob >= 65.0 and not fast_bear_impulse)
+        and not (zone_m == "DISCOUNT" and rsi < 38.0 and not (fast_bear_impulse and base_sig.volume_ratio >= 1.35))
         and not (zone_m == "DISCOUNT" and th_i.get("wyckoff_phase") == "ACCUMULATION" and (traps_m.get("bear_trap") or rsi < 35.0) and not fast_bear_impulse)
     )
 
+    vol_ok = base_sig.volume_ratio == 0.0 or base_sig.volume_ratio >= 0.85
     bull_ok = (not is_sideways_chop) and (hammer_bull_reversal or (
         allow_buy
         and htf_allow_buy
+        and vol_ok
         and not inv_hammer_top
-        and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
+        and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= max(adx_min, 15.0)))
         and ema_f > ema_s
         and (price > ema_macro or (adx >= 22.0 and yash_eff_dir == 1))
         and price > (ema_f - ema_tol)
@@ -670,8 +676,9 @@ def apply_custom_strategy_signal(
     bear_ok = (not is_sideways_chop) and (hammer_bear_reversal or (
         allow_sell
         and htf_allow_sell
+        and vol_ok
         and not bull_hammer_bottom
-        and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
+        and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= max(adx_min, 15.0)))
         and ema_f < ema_s
         and (price < ema_macro or (yash_eff_dir == -1 and adx >= 22.0))
         and price < (ema_f + ema_tol)
@@ -854,6 +861,7 @@ def apply_custom_strategy_signal(
         intel_avail
         and allow_buy
         and htf_allow_buy
+        and adx >= 16.0
         and last_c.close > last_c.open
         and not inv_hammer_top
         and trend_buy_room_ok
