@@ -2005,18 +2005,17 @@
           ctx.fillRect(xC(i) - candleW / 2, volTop + (volH - bh), candleW, bh);
         });
 
-        // Candlesticks
+        // Candlesticks (wick & body strictly aligned on the exact same center cx)
         candles.forEach((c, i) => {
           const up = c.c >= c.o;
           const col = up ? '#c6f432' : '#ff5b62';
-          const x = xC(i);
-          const wx = Math.round(x) + 0.5;
+          const cx = Math.round(xC(i)) + 0.5;
           ctx.strokeStyle = col;
           ctx.lineWidth = 1.4;
-          ctx.beginPath(); ctx.moveTo(wx, yP(c.h)); ctx.lineTo(wx, yP(c.l)); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(cx, yP(c.h)); ctx.lineTo(cx, yP(c.l)); ctx.stroke();
           const top = Math.min(yP(c.o), yP(c.c));
           ctx.fillStyle = col;
-          ctx.fillRect(x - candleW / 2, top, candleW, Math.max(1.5, Math.abs(yP(c.c) - yP(c.o))));
+          ctx.fillRect(cx - candleW / 2, top, candleW, Math.max(1.5, Math.abs(yP(c.c) - yP(c.o))));
         });
 
         // TradingView Indicators (EMA 12/26, Bollinger Bands, VWAP)
