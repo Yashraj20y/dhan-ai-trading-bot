@@ -90,18 +90,42 @@ async def fetch_qb_candles(feed: PublicNSEFeed, pair: str, tf: str) -> tuple[tup
             if tick is not None and tick.close > 0:
                 bars = list(bars)
                 last = bars[-1]
-                if tick.ts == last.ts:
-                    use_open = tick.open if (tick.open > 0 and abs(tick.open - last.open) <= last.close * 0.008) else last.open
-                    bars[-1] = Candle(
-                        ts=last.ts,
-                        open=use_open,
-                        high=max(use_open, tick.high, tick.close),
-                        low=min(use_open, tick.low, tick.close),
-                        close=tick.close,
-                        volume=max(last.volume, tick.volume),
-                    )
-                elif tick.ts > last.ts:
-                    bars.append(tick)
+                recent = bars[-10:]
+                avg_rng = sum(max(1e-9, b.high - b.low) for b in recent) / len(recent)
+                pct_cap = 0.006 if tf_n in ("1m", "1") else 0.015
+                max_jump = max(avg_rng * 4.5, last.close * pct_cap)
+                max_wick = max(avg_rng * 4.5, last.close * 0.005)
+                if abs(tick.close - last.close) <= max_jump:
+                    if tick.ts == last.ts:
+                        use_open = tick.open if (tick.open > 0 and abs(tick.open - last.open) <= last.close * 0.008) else last.open
+                        body_hi = max(use_open, tick.close)
+                        body_lo = min(use_open, tick.close)
+                        safe_hi = tick.high if (tick.high - body_hi) <= max_wick else body_hi
+                        safe_lo = tick.low if (body_lo - tick.low) <= max_wick else body_lo
+                        bars[-1] = Candle(
+                            ts=last.ts,
+                            open=use_open,
+                            high=max(body_hi, safe_hi, last.high if (last.high - body_hi) <= max_wick else body_hi),
+                            low=min(body_lo, safe_lo, last.low if (body_lo - last.low) <= max_wick else body_lo),
+                            close=tick.close,
+                            volume=max(last.volume, tick.volume),
+                        )
+                    elif tick.ts > last.ts:
+                        use_open = tick.open if (tick.open > 0 and abs(tick.open - last.close) <= max_jump) else last.close
+                        body_hi = max(use_open, tick.close)
+                        body_lo = min(use_open, tick.close)
+                        safe_hi = tick.high if (tick.high - body_hi) <= max_wick else body_hi
+                        safe_lo = tick.low if (body_lo - tick.low) <= max_wick else body_lo
+                        bars.append(
+                            Candle(
+                                ts=tick.ts,
+                                open=use_open,
+                                high=max(body_hi, safe_hi),
+                                low=min(body_lo, safe_lo),
+                                close=tick.close,
+                                volume=tick.volume,
+                            )
+                        )
         except Exception:
             pass
     return meta, bars
@@ -720,7 +744,7 @@ def register_quantbots_routes(
                 else sig.reason
             ),
                     "wait_streak": 0,
-                    "opened_bar_ts": eval_bars[-1].ts,
+                    "opened_bar_ts": bars[-1].ts,
                     "last_bar_ts": eval_bars[-1].ts,
                 }
                 _save_active_signals()

@@ -752,8 +752,8 @@ class PublicNSEFeed:
         existing_spot = self._spot_bars.get(ckey)
         recent_ranges = sorted(max(c.high - c.low, 0.0) for c in aligned[-20:]) if aligned else [0.0]
         med_range = recent_ranges[len(recent_ranges) // 2] if recent_ranges else 0.0
-        pct_cap = 0.0014 if timeframe == "1m" else 0.0028
-        max_dev = max(med_range * 3.0, spot_mid * pct_cap, 0.0015)
+        pct_cap = 0.0006 if timeframe == "1m" else 0.0015
+        max_dev = max(med_range * 2.5, spot_mid * pct_cap, 0.0015)
 
         if aligned and aligned[-1].ts >= cur_bucket:
             last = aligned[-1]
@@ -845,21 +845,24 @@ class PublicNSEFeed:
             return candles
         med_range = non_zero[len(non_zero) // 2]
         ref_price = candles[-1].close or candles[0].close or 1.0
-        spike_thresh = max(med_range * 5.0, ref_price * 0.0035)
-        seam_thresh = max(med_range * 3.0, ref_price * 0.0018)
+        spike_thresh = max(med_range * 4.0, ref_price * 0.0008)
+        seam_thresh = max(med_range * 3.0, ref_price * 0.0010)
+        wick_thresh = max(med_range * 3.5, ref_price * 0.0006)
         out: list[Candle] = [candles[0]]
         for i in range(1, len(candles)):
             b = candles[i]
-            prev_c = out[-1].close
+            prev_b = out[-1]
+            prev_c = prev_b.close
             o, h, l, c = b.open, b.high, b.low, b.close
             # 1) Smooth seam-open gap if open jumped far from prev_close while close stayed near prev_close
             if abs(o - prev_c) > seam_thresh and abs(c - prev_c) <= seam_thresh:
                 o = round(prev_c, prec)
                 h = round(max(o, c, min(h, max(o, c) + med_range * 1.5)), prec)
                 l = round(min(o, c, max(l, min(o, c) - med_range * 1.5)), prec)
-            # 2) Clamp isolated middle-bar flash spike that immediately reverts on the next bar
+            # 2) Clamp isolated middle-bar flash spike or fake hammer wick that neither neighbor touched
             if i < len(candles) - 1:
-                next_c = candles[i + 1].close
+                next_b = candles[i + 1]
+                next_c = next_b.close
                 if (h - l) > spike_thresh and abs(next_c - prev_c) < spike_thresh * 0.45:
                     band_hi = max(prev_c, next_c) + med_range * 1.5
                     band_lo = min(prev_c, next_c) - med_range * 1.5
@@ -869,6 +872,13 @@ class PublicNSEFeed:
                         o = round(prev_c, prec)
                     h = round(max(o, c, min(h, band_hi)), prec)
                     l = round(min(o, c, max(l, band_lo)), prec)
+                else:
+                    body_hi = max(o, c)
+                    body_lo = min(o, c)
+                    if (h - body_hi) > wick_thresh and max(prev_b.high, next_b.high) < (h - med_range * 1.5):
+                        h = round(max(body_hi, max(prev_b.high, next_b.high, body_hi) + med_range * 0.5), prec)
+                    if (body_lo - l) > wick_thresh and min(prev_b.low, next_b.low) > (l + med_range * 1.5):
+                        l = round(min(body_lo, min(prev_b.low, next_b.low, body_lo) - med_range * 0.5), prec)
             out.append(Candle(ts=b.ts, open=o, high=h, low=l, close=c, volume=b.volume))
         return out
 

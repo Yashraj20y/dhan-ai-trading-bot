@@ -5252,6 +5252,46 @@ def test_owner_security_engine_and_protected_build(tmp_path: Path, monkeypatch: 
     assert ok_bad is False and "Unauthorized" in msg_bad
 
 
+def test_no_premature_tp1_from_opening_bar_pre_entry_wick(tmp_path: Path) -> None:
+    """Ensure TP1 HIT never fires from a pre-entry wick on the opening candle bars[-1]."""
+    from dhan_bot.dhan_client import Candle
+
+    bars = _candles([3560.0 + i * 0.1 for i in range(59)])
+    t0 = bars[-1].ts
+    # Opening bar has a pre-entry high wick at 3570.0, while live cur_px is 3565.8 (below TP1 3569.0)
+    bars[-1] = Candle(ts=t0, open=3565.0, high=3570.0, low=3564.8, close=3565.8, volume=100.0)
+    cfg = Settings(
+        data_dir=tmp_path / "data",
+        paper_state_file=tmp_path / "p.json",
+        trades_log_file=tmp_path / "t.csv",
+        on_demand_scan_only=True,
+        enable_background_scanner=False,
+    )
+    app = create_app(cfg, public_feed=_FakeFeed(bars))
+    with TestClient(app) as tc:
+        app.state.qb_active_signals[("XAU/USD", "1m")] = {
+            "side": "LONG",
+            "confidence": 85,
+            "entry": 3565.8,
+            "sl": 3562.0,
+            "tp1": 3569.0,
+            "tp2": 3572.5,
+            "tp3": 3576.0,
+            "tp1_done": False,
+            "tp2_done": False,
+            "tp3_done": False,
+            "ob_low": 3563.0,
+            "ob_high": 3565.0,
+            "opened_bar_ts": t0,
+            "last_bar_ts": bars[-2].ts,
+            "reason": "Yash Strategy V2 BUY",
+        }
+        res = tc.get("/api/qb/scan?pair=XAU/USD&tf=1m").json()
+        assert res["side"] == "LONG"
+        assert res["sl"] == 3562.0
+        assert app.state.qb_active_signals[("XAU/USD", "1m")].get("tp1_done") is False
+
+
 
 
 
