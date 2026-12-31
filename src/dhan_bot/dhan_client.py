@@ -249,6 +249,7 @@ class PublicNSEFeed:
         self._micro_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
         self._daily_cache: dict[str, tuple[float, list[Candle]]] = {}
         self._spot_bars: dict[tuple[str, str], Candle] = {}
+        self._spot_history: dict[tuple[str, str], dict[int, Candle]] = {}
 
     async def _fetch_swissquote_mid(self, yahoo_symbol: str) -> float | None:
         """Fetch live institutional Spot bid/ask mid price for Gold, Silver, and major Forex pairs."""
@@ -603,6 +604,29 @@ class PublicNSEFeed:
         }
         return candles
 
+    async def _fetch_gold_ohlc(self, timeframe: str, limit: int = 300) -> list[Candle]:
+        """Fetch liquid institutional XAUUSDT futures OHLC first, falling back to PAXG-USD only if unavailable."""
+        try:
+            url = f"https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval={timeframe}&limit={limit}"
+            resp = await self._http.get(url)
+            if resp.status_code < 400:
+                rows = resp.json()
+                if isinstance(rows, list) and len(rows) >= 53:
+                    return [
+                        Candle(
+                            ts=int(int(r[0]) / 1000),
+                            open=float(r[1]),
+                            high=float(r[2]),
+                            low=float(r[3]),
+                            close=float(r[4]),
+                            volume=float(r[5]),
+                        )
+                        for r in rows
+                    ]
+        except Exception:
+            pass
+        return await self._fetch_binance_crypto("PAXG-USD", timeframe, limit=limit)
+
     async def _fetch_kraken_ohlc(self, pair: str, timeframe: str) -> list[Candle]:
         """Fetch real 5-decimal intraday OHLC candles for major FX pairs (no flat Yahoo staircase bars)."""
         interval = _KRAKEN_INTERVAL_MAP.get(timeframe, 5)
@@ -750,6 +774,9 @@ class PublicNSEFeed:
         now_ts = int(time.time())
         cur_bucket = now_ts - (now_ts % step)
         existing_spot = self._spot_bars.get(ckey)
+        spot_hist = self._spot_history.get(ckey)
+        if spot_hist:
+            aligned = [spot_hist.get(b.ts, b) if b.ts < cur_bucket else b for b in aligned]
         recent_ranges = sorted(max(c.high - c.low, 0.0) for c in aligned[-20:]) if aligned else [0.0]
         med_range = recent_ranges[len(recent_ranges) // 2] if recent_ranges else 0.0
         pct_cap = 0.0006 if timeframe == "1m" else 0.0015
@@ -955,9 +982,9 @@ class PublicNSEFeed:
                     flat_cnt = sum(1 for c in (candles or [])[-30:] if c.high <= c.low)
                     if not candles or len(candles) < 53 or flat_cnt >= 4:
                         try:
-                            paxg_bars = await self._fetch_binance_crypto("PAXG-USD", timeframe)
-                            if len(paxg_bars) >= 53 and self._has_active_ohlc(paxg_bars, 8):
-                                candles = paxg_bars
+                            gold_bars = await self._fetch_gold_ohlc(timeframe)
+                            if len(gold_bars) >= 53 and self._has_active_ohlc(gold_bars, 8):
+                                candles = gold_bars
                         except Exception:
                             pass
                 if candles is None:
@@ -989,7 +1016,7 @@ class PublicNSEFeed:
                 )
                 if len(candles) < 53 or candles[-1].ts < cur_bucket - step or has_big_gap:
                     try:
-                        paxg = await self._fetch_binance_crypto("PAXG-USD", timeframe)
+                        paxg = await self._fetch_gold_ohlc(timeframe)
                         if paxg and self._has_active_ohlc(paxg, 8):
                             if has_big_gap:
                                 # Keep continuous recent PAXG-USD bars aligned to latest GC=F close to eliminate multi-hour holes & flat lines
@@ -1040,17 +1067,11 @@ class PublicNSEFeed:
                 smoothed = [candles[0]]
                 for b in candles[1:]:
                     prev_b = smoothed[-1]
-                    prev_c = prev_b.close
                     if (b.ts - prev_b.ts) > step * 4 and abs(b.close - b.open) > max(3.0, b.close * 0.0008):
                         c_px = round(b.close, 3)
                         smoothed.append(Candle(ts=b.ts, open=c_px, high=c_px, low=c_px, close=c_px, volume=b.volume))
                         continue
-                    is_adj = (b.ts - prev_b.ts) <= step * 2
-                    if is_adj and 0.01 < abs(b.open - prev_c) <= max(3.5, prev_c * 0.0012):
-                        o = round(prev_c, 3)
-                        smoothed.append(Candle(ts=b.ts, open=o, high=round(max(b.high, o, b.close), 3), low=round(min(b.low, o, b.close), 3), close=b.close, volume=b.volume))
-                    else:
-                        smoothed.append(b)
+                    smoothed.append(b)
                 candles = smoothed
 
             entry = _SWISSQUOTE_PAIR_MAP.get(yahoo_symbol)
@@ -1128,6 +1149,12 @@ class PublicNSEFeed:
                     elif last_scan.ts < cur_bucket:
                         fallback_open = last_scan.close
                 bar = self._merge_spot_tick(prev_spot, fallback_open, spot_mid, timeframe, now_ts=now_ts)
+                if prev_spot is not None and prev_spot.ts < bar.ts:
+                    hist = self._spot_history.setdefault(ckey, {})
+                    hist[prev_spot.ts] = prev_spot
+                    if len(hist) > 320:
+                        for old_ts in sorted(hist)[:-300]:
+                            hist.pop(old_ts, None)
                 self._spot_bars[ckey] = bar
                 self._live_cache[ckey] = (time.time(), bar)
                 return bar
