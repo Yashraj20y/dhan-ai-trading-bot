@@ -390,7 +390,7 @@ def detect_fake_pullback_reversal(
     ema_s: float | None = None,
 ) -> tuple[Literal["BUY", "SELL"], str] | None:
     """Detect fast top/bottom reversals where an extended climax wave makes a weak LH/HL bounce that fails."""
-    if len(candles) < 12 or adx < 16.0 or atr <= 0:
+    if len(candles) < 12 or adx < 18.5 or atr <= 0:
         return None
     cur = candles[-1]
     prev = candles[-2]
@@ -412,11 +412,11 @@ def detect_fake_pullback_reversal(
         bounce_bars = after_hi[pb_rel + 1:] if (pb_rel + 1 < len(after_hi)) else after_hi
         bounce_hi = max(c.high for c in bounce_bars)
         has_rej = any(has_upper_rejection(c, atr) for c in bounce_bars) or has_upper_rejection(win[hi_idx], atr)
-        solid_red = cur.close < cur.open and (cur.open - cur.close) >= atr * 0.30 and cur.close <= cur.low + rng * 0.35
+        solid_red = cur.close < cur.open and (cur.open - cur.close) >= atr * 0.45 and cur.close <= cur.low + rng * 0.35
         broke_fail = cur.close < pb_low or (cur.close < prev.open and cur.close < ema_f and any(has_upper_rejection(c, atr) for c in bounce_bars[-2:]))
         if (
-            (spike_hi - eff_slow) >= atr * 1.15
-            and (spike_hi - pb_low) >= atr * 1.30
+            (spike_hi - eff_slow) >= atr * 1.35
+            and (spike_hi - pb_low) >= atr * 1.65
             and bounce_hi <= spike_hi - atr * 0.12
             and has_rej
             and solid_red
@@ -435,11 +435,11 @@ def detect_fake_pullback_reversal(
         bounce_bars = after_lo[pb_rel + 1:] if (pb_rel + 1 < len(after_lo)) else after_lo
         bounce_lo = min(c.low for c in bounce_bars)
         has_rej = any(has_lower_rejection(c, atr) for c in bounce_bars) or has_lower_rejection(win[lo_idx], atr)
-        solid_grn = cur.close > cur.open and (cur.close - cur.open) >= atr * 0.30 and cur.close >= cur.high - rng * 0.35
+        solid_grn = cur.close > cur.open and (cur.close - cur.open) >= atr * 0.45 and cur.close >= cur.high - rng * 0.35
         broke_up = cur.close > pb_hi or (cur.close > prev.open and cur.close > ema_f and any(has_lower_rejection(c, atr) for c in bounce_bars[-2:]))
         if (
-            (eff_slow - flush_lo) >= atr * 1.15
-            and (pb_hi - flush_lo) >= atr * 1.30
+            (eff_slow - flush_lo) >= atr * 1.35
+            and (pb_hi - flush_lo) >= atr * 1.65
             and bounce_lo >= flush_lo + atr * 0.12
             and has_rej
             and solid_grn

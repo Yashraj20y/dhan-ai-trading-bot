@@ -562,7 +562,7 @@ def apply_custom_strategy_signal(
     yash_eff_dir = base_sig.qptp_dir if base_sig.qptp_dir != 0 else (last_m_dir if stale_m_ok else 0)
     eff_rsi_buy_max = max(rsi_buy_max, 72.0) if (adx >= 24.0 and yash_eff_dir == 1) else rsi_buy_max
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
-    eff_adx_min = min(adx_min, 11.5) if (abs(ema_f - ema_s) >= atr * 0.12) else adx_min
+    eff_adx_min = min(adx_min, 15.5) if (abs(ema_f - ema_s) >= atr * 0.16) else max(adx_min, 15.0)
 
     htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
     htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
@@ -657,7 +657,7 @@ def apply_custom_strategy_signal(
         and not inv_hammer_top
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= adx_min))
         and ema_f > ema_s
-        and (price > ema_macro or (adx >= 14.0 and yash_eff_dir == 1))
+        and (price > ema_macro or (adx >= 22.0 and yash_eff_dir == 1))
         and price > (ema_f - ema_tol)
         and 40.0 <= rsi <= max_trend_rsi_buy
         and (not use_macd or mh > 0)
@@ -673,7 +673,7 @@ def apply_custom_strategy_signal(
         and not bull_hammer_bottom
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= adx_min))
         and ema_f < ema_s
-        and (price < ema_macro or (yash_eff_dir == -1 and adx >= 14.0))
+        and (price < ema_macro or (yash_eff_dir == -1 and adx >= 22.0))
         and price < (ema_f + ema_tol)
         and min_trend_rsi_sell <= rsi <= 60.0
         and (not use_macd or mh < 0)
@@ -685,7 +685,13 @@ def apply_custom_strategy_signal(
     ))
 
     fake_pb = detect_fake_pullback_reversal(candles, atr, ema_f, adx, ema_s=ema_s)
-    if fake_pb is not None and base_sig.volume_ratio >= 0.80 and (base_sig.timeframe != "1m" or abs(price - ema_f) <= atr * 2.1):
+    if (
+        fake_pb is not None
+        and not is_sideways_chop
+        and adx >= 19.0
+        and (base_sig.volume_ratio == 0.0 or base_sig.volume_ratio >= 1.05)
+        and (base_sig.timeframe != "1m" or abs(price - ema_f) <= atr * 2.1)
+    ):
         fp_act, fp_reason = fake_pb
         if (fp_act == "SELL" and allow_sell and not bull_hammer_bottom) or (fp_act == "BUY" and allow_buy and not inv_hammer_top):
             micro_buf = 10 ** -prec
@@ -713,13 +719,15 @@ def apply_custom_strategy_signal(
     is_fakeout_rev = any(tag in base_sig.reason for tag in ("Fake Breakout", "Bull Trap", "Bear Trap", "Shooting Star", "Engulfing"))
     indecision_fakeout = "Indecision" in base_sig.reason
     major_fakeout_ok = (
-        max(last_c.high - last_c.low, prev_c.high - prev_c.low) >= atr * 0.95
-        and adx >= 16.5
-        and (base_sig.volume_ratio == 0.0 or base_sig.volume_ratio >= 1.10)
+        max(last_c.high - last_c.low, prev_c.high - prev_c.low) >= atr * 1.45
+        and abs(last_c.close - last_c.open) >= atr * 0.45
+        and adx >= 19.5
+        and (base_sig.volume_ratio == 0.0 or base_sig.volume_ratio >= 1.25)
     )
     fakeout_buy_ok = (
         base_sig.action == "BUY"
         and allow_buy
+        and htf_allow_buy
         and major_fakeout_ok
         and not inv_hammer_top
         and not (
@@ -734,6 +742,7 @@ def apply_custom_strategy_signal(
     fakeout_sell_ok = (
         base_sig.action == "SELL"
         and allow_sell
+        and htf_allow_sell
         and major_fakeout_ok
         and not bull_hammer_bottom
         and not (
