@@ -4527,10 +4527,10 @@ def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
 
     candles = _candles([3599.2 + (i % 3) * 0.3 for i in range(20)])
     sl, tp1, tp2, tp3 = calibrate_custom_levels("BUY", 3600.0, candles, atr=0.9, prec=2, timeframe="1m")
-    assert 3592.0 <= sl < 3600.0
-    assert 3.0 <= (tp1 - 3600.0) <= 8.0
+    assert 3591.0 <= sl < 3600.0
+    assert 3.0 <= (tp1 - 3600.0) <= 9.0
     assert (tp2 - 3600.0) > (tp1 - 3600.0)
-    assert 9.0 <= (tp3 - 3600.0) <= 24.0
+    assert 9.0 <= (tp3 - 3600.0) <= 27.0
     assert (tp3 - tp2) >= (tp2 - tp1) * 0.90
 
 

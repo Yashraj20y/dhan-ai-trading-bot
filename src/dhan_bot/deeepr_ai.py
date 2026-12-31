@@ -400,21 +400,21 @@ def calibrate_custom_levels(
     tp_mult: float = 2.5,
 ) -> tuple[float, float, float, float]:
     """Compute wick-safe structural SL and volatility-realistic TP1/TP2/TP3 targets."""
-    sw_win = candles[-12:] if len(candles) >= 12 else candles
+    sw_win = candles[-20:] if len(candles) >= 20 else candles
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * (0.0018 if entry >= 10000 else (0.0014 if 2000 <= entry < 10000 else 0.00090))
-        base_floor = max(atr * max(2.80, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.65
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.20, min_px_floor * 1.40)), min_px_floor)
+        min_px_floor = entry * (0.0020 if entry >= 10000 else (0.0016 if 2000 <= entry < 10000 else 0.0010))
+        base_floor = max(atr * max(3.00, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.85
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.60, min_px_floor * 1.45)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     else:
-        min_px_floor = entry * (0.0018 if entry >= 10000 else 0.0014)
-        base_floor = max(atr * max(2.50, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.65
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.00, min_px_floor * 1.40)), min_px_floor)
+        min_px_floor = entry * (0.0020 if entry >= 10000 else 0.0016)
+        base_floor = max(atr * max(2.80, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.85
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.40, min_px_floor * 1.45)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     sign = 1 if action == "BUY" else -1
@@ -1028,8 +1028,8 @@ def apply_yash_v2_strategy_signal(
     # Structural swing high/low & trend slope
     swing_high_45 = max(c.high for c in candles[-45:])
     swing_low_45 = min(c.low for c in candles[-45:])
-    recent_low_12 = min(c.low for c in candles[-12:])
-    recent_high_12 = max(c.high for c in candles[-12:])
+    recent_low_12 = min(c.low for c in candles[-20:])
+    recent_high_12 = max(c.high for c in candles[-20:])
     ema_slope_up = ema_s > ema_s_prev
     ema_slope_dn = ema_s < ema_s_prev
     ema_spread_ok = abs(ema_f - ema_s) >= atr * 0.015
@@ -1142,18 +1142,18 @@ def apply_yash_v2_strategy_signal(
         is_fx = base_sig.dhan_segment == "FOREX" or any(
             fx in (base_sig.symbol or "").upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD")
         )
-        min_pct_floor = entry_px * (0.00085 if is_fx else (0.0018 if is_crypto else 0.0014))
-        sl_atr_min = atr * (2.8 if is_crypto else 2.6)
-        sl_atr_max = atr * (4.2 if is_crypto else 3.8)
+        min_pct_floor = entry_px * (0.0010 if is_fx else (0.0020 if is_crypto else 0.0016))
+        sl_atr_min = atr * (3.0 if is_crypto else 2.8)
+        sl_atr_max = atr * (4.6 if is_crypto else 4.4)
         if side_name == "BUY":
-            struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.60))
+            struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.85))
             eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
             tp1 = round(entry_px + eff_risk * 1.0, prec)
             tp2 = round(entry_px + eff_risk * 2.0, prec)
             tp3 = round(entry_px + eff_risk * 3.0, prec)
             return sl_px, tp1, tp2, tp3
-        struct_dist = max(0.0, (recent_high_12 + atr * 0.60) - entry_px)
+        struct_dist = max(0.0, (recent_high_12 + atr * 0.85) - entry_px)
         eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
         tp1 = round(entry_px - eff_risk * 1.0, prec)
