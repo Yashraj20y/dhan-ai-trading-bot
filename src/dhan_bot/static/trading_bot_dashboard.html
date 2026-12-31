@@ -3063,8 +3063,10 @@
         document.getElementById('newsTimer').textContent = `${state.newsCountdown}s`;
         const npb = document.getElementById('newsProgressBar'); if (npb) npb.style.width = `${(state.newsCountdown / 90) * 100}%`;
 
+        await fetchLiveCandles(state.pair, state.tf);
+        if (state.topMode === 'chart') requestAnimationFrame(drawChart);
         if (state.tick % 2 === 1) {
-          await Promise.all([fetchLiveCandles(state.pair, state.tf), fetchLiveMarkets()]);
+          await fetchLiveMarkets();
         }
         if (state.tick % 6 === 0) {
           await fetchLivePortfolio();
@@ -3705,7 +3707,7 @@
           try { renderAll(); } catch (e) {}
         });
         if (timer) clearInterval(timer);
-        timer = setInterval(stepSim, 3000);
+        timer = setInterval(stepSim, 1500);
         fetch('/api/qb/watch').then(r => r.ok ? r.json() : null).then(w => {
           if (w && w.active) {
             state.autoScanActive = true;
@@ -3725,7 +3727,7 @@
             if (state.autoScanActive) finalizeChartScan(true, false);
             else if (state.scanResult && state.scanResult.action !== 'WAIT' && state.scanResult.side !== 'WAIT') finalizeChartScan(true, true);
           }
-        }, 4000);
+        }, 2000);
         // Run Pro Max cinematic boot splash with rising candlestick & particle canvas
         (function runBootSplash() {
           const splash = document.getElementById('bootSplash');
@@ -3935,7 +3937,7 @@
             }
           }, 68);
         })();
-        setInterval(() => { if (state.live && state.topMode === 'chart') drawChart(); }, 95);
+        setInterval(() => { if (state.live && state.topMode === 'chart') drawChart(); }, 250);
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAppSafe);
       else initAppSafe();

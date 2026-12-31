@@ -448,7 +448,9 @@ def register_quantbots_routes(
         ema26 = compute_ema(closes, 26)[-1]
         rsi = compute_rsi(closes, 14)[-1]
         adx = compute_adx(eval_bars[-40:], 14)
-        atr = max(compute_atr(eval_bars, 14), closes[-1] * 0.002)
+        is_fx_pair = seg == "FOREX" or any(fx in sym.upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD"))
+        atr_pct_floor = 0.00025 if is_fx_pair else (0.0004 if tf_n == "1m" else 0.0008)
+        atr = max(compute_atr(eval_bars, 14), closes[-1] * atr_pct_floor)
         prec = price_precision(sym, seg, closes[-1])
         bull = sig.action == "BUY" or (sig.action == "WAIT" and ema12 >= ema26)
         side = "LONG" if sig.action == "BUY" else ("SHORT" if sig.action == "SELL" else "WAIT")
@@ -468,6 +470,7 @@ def register_quantbots_routes(
             opened_ts_strict = int(held.get("opened_bar_ts") or since_ts or 0)
             closed_checks = [b for b in eval_bars if b.ts > since_ts]
             post_open_closed = [b for b in eval_bars if b.ts > opened_ts_strict]
+            live_bar_after_open = bars[-1] if bars[-1].ts > opened_ts_strict else None
             trail_buf = round(atr * 0.15, prec) if held.get("tp1_done") else 0.0
             tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
             post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
@@ -478,18 +481,42 @@ def register_quantbots_routes(
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
             tp1_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp1 or any(b.high >= h_tp1 and b.close >= h_tp1 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.low <= h_tp1 and b.close <= h_tp1 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp1 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp1) or any(b.high >= h_tp1 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp1 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp1) or any(b.low <= h_tp1 for b in post_open_closed)))
             )
             tp2_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp2 or any(b.high >= h_tp2 and b.close >= h_tp2 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp2 or any(b.low <= h_tp2 and b.close <= h_tp2 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp2 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp2) or any(b.high >= h_tp2 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp2 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp2) or any(b.low <= h_tp2 for b in post_open_closed)))
             )
             tp3_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp3 or any(b.high >= h_tp3 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp3 or any(b.low <= h_tp3 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp3 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp3) or any(b.high >= h_tp3 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp3 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp3) or any(b.low <= h_tp3 for b in post_open_closed)))
             )
 
+            if tp1_hit and not held.get("tp1_done"):
+                be_sl = h_entry
+                held["tp1_done"] = True
+                held["tp1_bar_ts"] = eval_bars[-1].ts
+                held["sl"] = be_sl
+                h_sl = be_sl
+                _save_active_signals()
+                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Entry ({be_sl})", "lime")
+                _fire_telegram(
+                    f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
+                    f"Adjust the Trail — SL moved to <b>Entry ({be_sl})</b>!"
+                )
+            if tp2_hit and not held.get("tp2_done"):
+                held["tp2_done"] = True
+                held["tp1_done"] = True
+                held["tp1_bar_ts"] = eval_bars[-1].ts
+                held["sl"] = h_tp1
+                h_sl = h_tp1
+                _save_active_signals()
+                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
+                _fire_telegram(
+                    f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
+                    f"Adjust the Trail — SL moved to <b>TP1 ({h_tp1})</b>!"
+                )
             if tp3_hit and not held.get("tp3_done"):
                 held["tp3_done"] = True
                 _push_alert(f"TP3 HIT: {pair} ({tf_n})", f"Price {cur_px} — Full Target Reached!", "lime")
@@ -512,30 +539,6 @@ def register_quantbots_routes(
                     "reason": f"TP3 Hit ({cur_px}) — All levels refreshed, scanning for fresh setup",
                 })
                 closed_alert = f"TP3 Hit ({cur_px}) — All levels refreshed, scanning for fresh setup"
-            elif tp2_hit and not held.get("tp2_done"):
-                held["tp2_done"] = True
-                held["tp1_done"] = True
-                held["tp1_bar_ts"] = eval_bars[-1].ts
-                held["sl"] = h_tp1
-                h_sl = h_tp1
-                _save_active_signals()
-                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
-                _fire_telegram(
-                    f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>TP1 ({h_tp1})</b>!"
-                )
-            elif tp1_hit and not held.get("tp1_done"):
-                be_sl = h_entry
-                held["tp1_done"] = True
-                held["tp1_bar_ts"] = eval_bars[-1].ts
-                held["sl"] = be_sl
-                h_sl = be_sl
-                _save_active_signals()
-                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Entry ({be_sl})", "lime")
-                _fire_telegram(
-                    f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>Entry ({be_sl})</b>!"
-                )
 
             if held is not None:
                 # Never flip BUY<->SELL near Entry on noise; allow immediate switch on verified Fake Breakout/Pattern Reversal
@@ -664,12 +667,14 @@ def register_quantbots_routes(
                 held["wait_streak"] = 0
                 held["last_bar_ts"] = eval_bars[-1].ts
             else:
-                # Fresh signal (after Reset / TP3 / SL): anchor entry to latest live price and preserve structured 1R/2R/3R levels
+                # Fresh signal (after Reset / TP3 / SL): preserve strategy's exact SL/TP risk when present
                 micro_buf = 10 ** -prec
                 live_entry = round((cur_px - micro_buf) if bull else (cur_px + micro_buf), prec)
                 base_entry = sig.entry_price or live_entry
-                base_sl = sig.stop_loss or round(base_entry - atr * 1.55 if bull else base_entry + atr * 1.55, prec)
-                raw_risk = max(abs(base_entry - base_sl), atr * 1.4, live_entry * 0.00025)
+                if sig.stop_loss is not None and abs(base_entry - sig.stop_loss) > micro_buf:
+                    raw_risk = abs(base_entry - sig.stop_loss)
+                else:
+                    raw_risk = max(atr * 1.4, live_entry * (0.00025 if is_fx_pair else 0.0006))
                 entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
                 sl = round(entry - raw_risk if bull else entry + raw_risk, prec)
                 tp_m = (1.0, 2.0, 3.0)
