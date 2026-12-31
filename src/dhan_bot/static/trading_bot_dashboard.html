@@ -1845,18 +1845,30 @@
       }
 
       // Draw TradingView-style Lime/Coral Candlestick Chart + Optional Heatmap + SMC Scan Overlays
+      let _chartRaf = 0;
       function drawChart() {
+        if (_chartRaf) return;
+        _chartRaf = requestAnimationFrame(() => {
+          _chartRaf = 0;
+          _drawChartNow();
+        });
+      }
+      function _drawChartNow() {
         const canvas = document.getElementById('candleCanvas');
         const wrap = document.getElementById('candleWrap');
         if (!canvas || !wrap) return;
         const rect = wrap.getBoundingClientRect();
         if (rect.width === 0 || rect.height === 0) return;
 
-        const dpr = window.devicePixelRatio || 1;
-        canvas.width = Math.round(rect.width * dpr);
-        canvas.height = Math.round(rect.height * dpr);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.round(rect.width * dpr);
+        const targetH = Math.round(rect.height * dpr);
+        if (canvas.width !== targetW || canvas.height !== targetH) {
+          canvas.width = targetW;
+          canvas.height = targetH;
+        }
         const ctx = canvas.getContext('2d');
-        ctx.scale(dpr, dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
         const W = rect.width;
         const H = rect.height;
@@ -3080,7 +3092,6 @@
 
         renderHeaderAndWatchlist();
         if (state.tick % 4 === 0) renderMarquee();
-        if (state.topMode === 'chart') drawChart();
         if (state.topMode === 'footprint' && state.tick % 2 === 0) renderFootprint();
         if (state.dock === 'trade') renderTradePanel();
         if (state.dock === 'derivs' && state.tick % 3 === 0) fetchLiveDerivs(state.pair);
@@ -3940,7 +3951,7 @@
             }
           }, 68);
         })();
-        setInterval(() => { if (state.live && state.topMode === 'chart') drawChart(); }, 250);
+        setInterval(() => { if (state.live && state.topMode === 'chart') drawChart(); }, 1000);
       }
       if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initAppSafe);
       else initAppSafe();
