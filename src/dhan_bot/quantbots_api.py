@@ -491,12 +491,11 @@ def register_quantbots_routes(
             closed_checks = [b for b in eval_bars if b.ts > since_ts]
             post_open_closed = [b for b in eval_bars if b.ts > opened_ts_strict]
             live_bar_after_open = bars[-1] if bars[-1].ts > opened_ts_strict else None
-            trail_buf = round(atr * 0.15, prec) if held.get("tp1_done") else 0.0
             tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
             post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
             sl_hit = (
-                (h_side == "LONG" and (cur_px <= h_sl - trail_buf or any(b.close <= h_sl - trail_buf for b in post_tp1_closed)))
-                or (h_side == "SHORT" and (cur_px >= h_sl + trail_buf or any(b.close >= h_sl + trail_buf for b in post_tp1_closed)))
+                (h_side == "LONG" and (cur_px <= h_sl or any(b.close <= h_sl for b in post_tp1_closed)))
+                or (h_side == "SHORT" and (cur_px >= h_sl or any(b.close >= h_sl for b in post_tp1_closed)))
             ) if held.get("tp1_done") else (
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
@@ -687,15 +686,19 @@ def register_quantbots_routes(
                 held["wait_streak"] = 0
                 held["last_bar_ts"] = eval_bars[-1].ts
             else:
-                # Fresh signal (after Reset / TP3 / SL): preserve strategy's exact SL/TP risk and strict side direction
+                # Fresh signal: balanced SL (neither too close nor too far) with strict side direction
                 is_long_side = (side == "LONG")
+                is_gold_pair = ("XAU" in sym.upper() or "GOLD" in sym.upper())
+                is_crypto_pair = (seg == "CRYPTO" or "USDT" in sym.upper() or "-USD" in sym.upper())
                 micro_buf = 10 ** -prec
                 live_entry = round((cur_px - micro_buf) if is_long_side else (cur_px + micro_buf), prec)
                 base_entry = sig.entry_price or live_entry
+                min_risk = live_entry * (0.00025 if is_fx_pair else (0.0009 if is_gold_pair else (0.0012 if is_crypto_pair else 0.0007)))
+                max_risk = live_entry * (0.0010 if is_fx_pair else (0.0022 if is_gold_pair else (0.0035 if is_crypto_pair else 0.0025)))
                 if sig.stop_loss is not None and abs(base_entry - sig.stop_loss) > micro_buf:
-                    raw_risk = abs(base_entry - sig.stop_loss)
+                    raw_risk = max(min_risk, min(max_risk, abs(base_entry - sig.stop_loss)))
                 else:
-                    raw_risk = max(atr * 1.4, live_entry * (0.00025 if is_fx_pair else 0.0006))
+                    raw_risk = max(min_risk, min(max_risk, atr * 1.6))
                 entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
                 sl = round(entry - raw_risk if is_long_side else entry + raw_risk, prec)
                 tp_m = (1.0, 2.0, 3.0)

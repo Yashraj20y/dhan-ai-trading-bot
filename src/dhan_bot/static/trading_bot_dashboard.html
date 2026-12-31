@@ -1596,7 +1596,7 @@
 
       function decFor(sym) {
         if (sym === 'EUR/USD' || sym === 'GBP/USD') return 5;
-        if (sym === 'USD/JPY') return 3;
+        if (sym === 'USD/JPY' || sym === 'XAU/USD') return 3;
         return 2;
       }
       function fmtP(sym, v) { return Number(v).toLocaleString('en-US', { minimumFractionDigits: decFor(sym), maximumFractionDigits: decFor(sym) }); }
