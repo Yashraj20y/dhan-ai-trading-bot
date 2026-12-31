@@ -667,20 +667,21 @@ def register_quantbots_routes(
                 held["wait_streak"] = 0
                 held["last_bar_ts"] = eval_bars[-1].ts
             else:
-                # Fresh signal (after Reset / TP3 / SL): preserve strategy's exact SL/TP risk when present
+                # Fresh signal (after Reset / TP3 / SL): preserve strategy's exact SL/TP risk and strict side direction
+                is_long_side = (side == "LONG")
                 micro_buf = 10 ** -prec
-                live_entry = round((cur_px - micro_buf) if bull else (cur_px + micro_buf), prec)
+                live_entry = round((cur_px - micro_buf) if is_long_side else (cur_px + micro_buf), prec)
                 base_entry = sig.entry_price or live_entry
                 if sig.stop_loss is not None and abs(base_entry - sig.stop_loss) > micro_buf:
                     raw_risk = abs(base_entry - sig.stop_loss)
                 else:
                     raw_risk = max(atr * 1.4, live_entry * (0.00025 if is_fx_pair else 0.0006))
                 entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
-                sl = round(entry - raw_risk if bull else entry + raw_risk, prec)
+                sl = round(entry - raw_risk if is_long_side else entry + raw_risk, prec)
                 tp_m = (1.0, 2.0, 3.0)
-                tp1 = round(entry + raw_risk * tp_m[0] if bull else entry - raw_risk * tp_m[0], prec)
-                tp2 = round(entry + raw_risk * tp_m[1] if bull else entry - raw_risk * tp_m[1], prec)
-                tp3 = round(entry + raw_risk * tp_m[2] if bull else entry - raw_risk * tp_m[2], prec)
+                tp1 = round(entry + raw_risk * tp_m[0] if is_long_side else entry - raw_risk * tp_m[0], prec)
+                tp2 = round(entry + raw_risk * tp_m[1] if is_long_side else entry - raw_risk * tp_m[1], prec)
+                tp3 = round(entry + raw_risk * tp_m[2] if is_long_side else entry - raw_risk * tp_m[2], prec)
                 ob_l = round(min(b.low for b in eval_bars[-10:-2]) if bull else max(b.high for b in eval_bars[-10:-2]) - atr * 0.6, prec)
                 ob_h = round(ob_l + atr * 0.6, prec)
                 active_signals[act_key] = {

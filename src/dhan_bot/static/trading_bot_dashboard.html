@@ -1688,9 +1688,11 @@
         setTimeout(() => el.remove(), 2900);
       }
 
+      let _candlesInFlight = false;
       async function fetchLiveCandles(sym, tf = state.tf) {
         const m = state.markets[sym];
-        if (!m) return;
+        if (!m || _candlesInFlight) return;
+        _candlesInFlight = true;
         try {
           const r = await fetch(`/api/qb/candles?pair=${encodeURIComponent(sym)}&tf=${encodeURIComponent(tf)}`);
           if (!r.ok) return;
@@ -1701,7 +1703,9 @@
             m.open = Number(d.open) || d.ohlcv[0].o;
             m.marketClosed = Boolean(d.market_closed);
           }
-        } catch (e) {}
+        } catch (e) {} finally {
+          _candlesInFlight = false;
+        }
       }
 
       async function fetchLiveMarkets() {
@@ -3721,7 +3725,7 @@
           try { renderAll(); } catch (e) {}
         });
         if (timer) clearInterval(timer);
-        timer = setInterval(stepSim, 1500);
+        timer = setInterval(stepSim, 2000);
         fetch('/api/qb/watch').then(r => r.ok ? r.json() : null).then(w => {
           if (w && w.active) {
             state.autoScanActive = true;

@@ -1041,20 +1041,20 @@ def apply_yash_v2_strategy_signal(
     opposing_bull_wall = bool(smc.get("in_bull_ob") and flow.get("cvd_bias") == "BULL")
     v2_ind = _yash_v2_custom_indicator(candles, ema_f, ema_s, ema_macro, vwap, mh, adx, smc, flow)
     is_crypto = base_sig.dhan_segment == "CRYPTO" or "USDT" in (base_sig.symbol or "").upper() or "-USD" in (base_sig.symbol or "").upper()
-    v2_er_ok = v2_ind["er"] >= (0.22 if is_crypto else 0.20)
+    v2_er_ok = v2_ind["er"] >= (0.28 if is_crypto else 0.26)
     bar_rng = max(1e-9, last_c.high - last_c.low)
     crypto_bull_body = (not is_crypto) or (
-        ((last_c.close - last_c.open) >= atr * 0.12 or last_c.close > prev_c.close)
+        ((last_c.close - last_c.open) >= atr * 0.15 or last_c.close > prev_c.close)
         and (last_c.close - last_c.low) / bar_rng >= 0.50
-        and v2_ind["vol_pressure"] >= 0.75
+        and v2_ind["vol_pressure"] >= 0.85
     )
     crypto_bear_body = (not is_crypto) or (
-        ((last_c.open - last_c.close) >= atr * 0.12 or last_c.close < prev_c.close)
+        ((last_c.open - last_c.close) >= atr * 0.15 or last_c.close < prev_c.close)
         and (last_c.high - last_c.close) / bar_rng >= 0.50
-        and v2_ind["vol_pressure"] >= 0.75
+        and v2_ind["vol_pressure"] >= 0.85
     )
-    v2_bull_gate = v2_ind["bull_pillars"] >= 3
-    v2_bear_gate = v2_ind["bear_pillars"] >= 3
+    v2_bull_gate = (v2_ind["bull_pillars"] >= 4) or (v2_ind["bull_pillars"] >= 3 and adx >= 22.0 and v2_ind["er"] >= 0.30)
+    v2_bear_gate = (v2_ind["bear_pillars"] >= 4) or (v2_ind["bear_pillars"] >= 3 and adx >= 22.0 and v2_ind["er"] >= 0.30)
 
     # Primary trend alignment (prevents flipping on minor pullbacks)
     primary_bull_trend = ema_f > ema_s and (price > ema_macro or ema_s >= ema_macro) and adx >= 14.0
@@ -1086,11 +1086,11 @@ def apply_yash_v2_strategy_signal(
         and crypto_bull_body
         and ema_f > ema_s
         and ema_spread_ok
-        and (ema_slope_up or price > ema_macro)
-        and price >= vwap - atr * 0.35
-        and 40.0 <= rsi <= rsi_bull_max
+        and (ema_slope_up and price > ema_macro)
+        and price >= vwap - atr * 0.25
+        and 42.0 <= rsi <= rsi_bull_max
         and not_overextended_bull
-        and (adx >= 15.0 or (adx >= 13.0 and mh > 0 and price > vwap))
+        and adx >= 19.0
         and bull_momentum
         and (htf_bias is None or htf_bias >= 0 or adx >= 24.0)
     )
@@ -1103,11 +1103,11 @@ def apply_yash_v2_strategy_signal(
         and crypto_bear_body
         and ema_f < ema_s
         and ema_spread_ok
-        and (ema_slope_dn or price < ema_macro)
-        and price <= vwap + atr * 0.35
-        and rsi_bear_min <= rsi <= 60.0
+        and (ema_slope_dn and price < ema_macro)
+        and price <= vwap + atr * 0.25
+        and rsi_bear_min <= rsi <= 58.0
         and not_overextended_bear
-        and (adx >= 15.0 or (adx >= 13.0 and mh < 0 and price < vwap))
+        and adx >= 19.0
         and bear_momentum
         and (htf_bias is None or htf_bias <= 0 or adx >= 24.0)
     )
