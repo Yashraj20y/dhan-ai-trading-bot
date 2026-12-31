@@ -404,17 +404,17 @@ def calibrate_custom_levels(
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * (0.0012 if entry >= 10000 else (0.00080 if 2000 <= entry < 10000 else 0.00070))
-        base_floor = max(atr * max(2.35, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.48
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 3.10, min_px_floor * 1.20)), min_px_floor)
+        min_px_floor = entry * (0.0018 if entry >= 10000 else (0.0014 if 2000 <= entry < 10000 else 0.00090))
+        base_floor = max(atr * max(2.80, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.65
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.20, min_px_floor * 1.40)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     else:
-        min_px_floor = entry * (0.0012 if entry >= 10000 else 0.00085)
-        base_floor = max(atr * max(2.10, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.48
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 3.10, min_px_floor * 1.25)), min_px_floor)
+        min_px_floor = entry * (0.0018 if entry >= 10000 else 0.0014)
+        base_floor = max(atr * max(2.50, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.65
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.00, min_px_floor * 1.40)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     sign = 1 if action == "BUY" else -1
@@ -1142,18 +1142,18 @@ def apply_yash_v2_strategy_signal(
         is_fx = base_sig.dhan_segment == "FOREX" or any(
             fx in (base_sig.symbol or "").upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD")
         )
-        min_pct_floor = entry_px * (0.00055 if is_fx else (0.0014 if is_crypto else 0.00095))
-        sl_atr_min = atr * (2.2 if is_crypto else 2.0)
-        sl_atr_max = atr * (3.2 if is_crypto else 2.9)
+        min_pct_floor = entry_px * (0.00085 if is_fx else (0.0018 if is_crypto else 0.0014))
+        sl_atr_min = atr * (2.8 if is_crypto else 2.6)
+        sl_atr_max = atr * (4.2 if is_crypto else 3.8)
         if side_name == "BUY":
-            struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.40))
+            struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.60))
             eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
             tp1 = round(entry_px + eff_risk * 1.0, prec)
             tp2 = round(entry_px + eff_risk * 2.0, prec)
             tp3 = round(entry_px + eff_risk * 3.0, prec)
             return sl_px, tp1, tp2, tp3
-        struct_dist = max(0.0, (recent_high_12 + atr * 0.40) - entry_px)
+        struct_dist = max(0.0, (recent_high_12 + atr * 0.60) - entry_px)
         eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
         tp1 = round(entry_px - eff_risk * 1.0, prec)
