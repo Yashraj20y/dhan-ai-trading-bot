@@ -1709,10 +1709,10 @@
         const liveIdx = m.candles.length - 1;
         const baseCandle = { ...nextLast };
         const t0 = performance.now();
-        const dur = 380;
+        const dur = 920;
         const step = (now) => {
           const p = Math.min(1, (now - t0) / dur);
-          const ease = 1 - Math.pow(1 - p, 3);
+          const ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
           const curC = Math.max(baseCandle.l, Math.min(baseCandle.h, startC + (endC - startC) * ease));
           m.candles[liveIdx] = {
             ...baseCandle,
@@ -3128,7 +3128,7 @@
 
         await fetchLiveCandles(state.pair, state.tf);
         if (state.topMode === 'chart') requestAnimationFrame(drawChart);
-        if (state.tick % 2 === 1) {
+        if (state.tick % 4 === 1) {
           await fetchLiveMarkets();
         }
         if (state.tick % 6 === 0) {
@@ -3769,7 +3769,7 @@
           try { renderAll(); } catch (e) {}
         });
         if (timer) clearInterval(timer);
-        timer = setInterval(stepSim, 2000);
+        timer = setInterval(stepSim, 1000);
         fetch('/api/qb/watch').then(r => r.ok ? r.json() : null).then(w => {
           if (w && w.active) {
             state.autoScanActive = true;
