@@ -1689,6 +1689,51 @@
       }
 
       let _candlesInFlight = false;
+      let _liveAnimRaf = 0;
+      function _animateLiveCandle(sym, targetCandles, targetPrice, targetOpen, marketClosed) {
+        const m = state.markets[sym];
+        if (!m || !Array.isArray(targetCandles) || !targetCandles.length) return;
+        const prevLast = (m.candles && m.candles.length) ? m.candles[m.candles.length - 1] : null;
+        const nextLast = targetCandles[targetCandles.length - 1];
+        const startC = (prevLast && prevLast.t === nextLast.t && typeof prevLast.c === 'number') ? prevLast.c : nextLast.c;
+        const endC = nextLast.c;
+        m.candles = targetCandles.slice();
+        m.open = targetOpen;
+        m.marketClosed = marketClosed;
+        if (_liveAnimRaf) cancelAnimationFrame(_liveAnimRaf);
+        if (Math.abs(endC - startC) < 1e-9 || sym !== state.pair || state.topMode !== 'chart') {
+          m.price = targetPrice;
+          drawChart();
+          return;
+        }
+        const liveIdx = m.candles.length - 1;
+        const baseCandle = { ...nextLast };
+        const t0 = performance.now();
+        const dur = 380;
+        const step = (now) => {
+          const p = Math.min(1, (now - t0) / dur);
+          const ease = 1 - Math.pow(1 - p, 3);
+          const curC = startC + (endC - startC) * ease;
+          m.candles[liveIdx] = {
+            ...baseCandle,
+            c: curC,
+            h: Math.max(baseCandle.h, curC),
+            l: Math.min(baseCandle.l, curC),
+          };
+          m.price = curC;
+          _drawChartNow();
+          if (p < 1) {
+            _liveAnimRaf = requestAnimationFrame(step);
+          } else {
+            _liveAnimRaf = 0;
+            m.candles[liveIdx] = baseCandle;
+            m.price = targetPrice;
+            _drawChartNow();
+          }
+        };
+        _liveAnimRaf = requestAnimationFrame(step);
+      }
+
       async function fetchLiveCandles(sym, tf = state.tf) {
         const m = state.markets[sym];
         if (!m || _candlesInFlight) return;
@@ -1698,10 +1743,9 @@
           if (!r.ok) return;
           const d = await r.json();
           if (Array.isArray(d.ohlcv) && d.ohlcv.length) {
-            m.candles = d.ohlcv;
-            m.price = Number(d.price) || d.ohlcv[d.ohlcv.length - 1].c;
-            m.open = Number(d.open) || d.ohlcv[0].o;
-            m.marketClosed = Boolean(d.market_closed);
+            const tp = Number(d.price) || d.ohlcv[d.ohlcv.length - 1].c;
+            const to = Number(d.open) || d.ohlcv[0].o;
+            _animateLiveCandle(sym, d.ohlcv, tp, to, Boolean(d.market_closed));
           }
         } catch (e) {} finally {
           _candlesInFlight = false;
