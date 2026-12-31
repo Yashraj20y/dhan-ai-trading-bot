@@ -4058,8 +4058,8 @@ def test_custom_strategy_atr_scalp_targets_room_filter_and_memory_tp_preservatio
     sl_px, tp1_px, tp2_px, tp3_px = calibrate_custom_levels("SELL", 49387.0, calm_bars, atr=24.0, prec=2, timeframe="1m")
     assert 35.0 <= (sl_px - 49387.0) <= 65.0
     assert tp3_px < tp2_px < tp1_px < 49387.0 < sl_px
-    assert (49387.0 - tp1_px) <= 55.0
-    assert (49387.0 - tp3_px) <= 165.0
+    assert (49387.0 - tp1_px) <= 65.0
+    assert (49387.0 - tp3_px) <= 195.0
 
     # 2. Resistance ceiling anti-chase guard must block BUY right under 30-bar resistance high
     wall_bars = [
@@ -4528,9 +4528,9 @@ def test_low_atr_xauusd_1m_calibrate_custom_levels_realistic_tp() -> None:
     candles = _candles([3599.2 + (i % 3) * 0.3 for i in range(20)])
     sl, tp1, tp2, tp3 = calibrate_custom_levels("BUY", 3600.0, candles, atr=0.9, prec=2, timeframe="1m")
     assert 3596.5 <= sl < 3600.0
-    assert 0.8 <= (tp1 - 3600.0) <= 3.2
+    assert 0.8 <= (tp1 - 3600.0) <= 3.8
     assert (tp2 - 3600.0) > (tp1 - 3600.0)
-    assert 2.5 <= (tp3 - 3600.0) <= 9.5
+    assert 2.5 <= (tp3 - 3600.0) <= 11.5
     assert (tp3 - tp2) >= (tp2 - tp1) * 0.90
 
 

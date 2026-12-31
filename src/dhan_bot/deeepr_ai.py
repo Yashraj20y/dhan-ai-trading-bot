@@ -400,21 +400,21 @@ def calibrate_custom_levels(
     tp_mult: float = 2.5,
 ) -> tuple[float, float, float, float]:
     """Compute wick-safe structural SL and volatility-realistic TP1/TP2/TP3 targets."""
-    sw_win = candles[-8:] if len(candles) >= 8 else candles
+    sw_win = candles[-12:] if len(candles) >= 12 else candles
     sw_lo = min(c.low for c in sw_win)
     sw_hi = max(c.high for c in sw_win)
     if timeframe == "1m":
-        min_px_floor = entry * (0.0010 if entry >= 10000 else (0.00060 if 2000 <= entry < 10000 else 0.00050))
-        base_floor = max(atr * max(2.15, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.50, min_px_floor * 1.35)), min_px_floor)
+        min_px_floor = entry * (0.0012 if entry >= 10000 else (0.00080 if 2000 <= entry < 10000 else 0.00070))
+        base_floor = max(atr * max(2.35, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.48
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 3.10, min_px_floor * 1.20)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     else:
-        min_px_floor = entry * (0.0010 if entry >= 10000 else 0.0007)
-        base_floor = max(atr * max(1.80, sl_mult), min_px_floor)
-        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.45
-        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 2.40, min_px_floor * 1.35)), min_px_floor)
+        min_px_floor = entry * (0.0012 if entry >= 10000 else 0.00085)
+        base_floor = max(atr * max(2.10, sl_mult), min_px_floor)
+        struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.48
+        eff_risk = max(min(max(struct_dist, base_floor), max(atr * 3.10, min_px_floor * 1.25)), min_px_floor)
         tp_unit = eff_risk
         tp_ratios = (1.0, 2.0, 3.0)
     sign = 1 if action == "BUY" else -1
@@ -1019,8 +1019,8 @@ def apply_yash_v2_strategy_signal(
     # Structural swing high/low & trend slope
     swing_high_45 = max(c.high for c in candles[-45:])
     swing_low_45 = min(c.low for c in candles[-45:])
-    recent_low_5 = min(c.low for c in candles[-5:])
-    recent_high_5 = max(c.high for c in candles[-5:])
+    recent_low_12 = min(c.low for c in candles[-12:])
+    recent_high_12 = max(c.high for c in candles[-12:])
     ema_slope_up = ema_s > ema_s_prev
     ema_slope_dn = ema_s < ema_s_prev
     ema_spread_ok = abs(ema_f - ema_s) >= atr * 0.015
@@ -1041,7 +1041,7 @@ def apply_yash_v2_strategy_signal(
     opposing_bull_wall = bool(smc.get("in_bull_ob") and flow.get("cvd_bias") == "BULL")
     v2_ind = _yash_v2_custom_indicator(candles, ema_f, ema_s, ema_macro, vwap, mh, adx, smc, flow)
     is_crypto = base_sig.dhan_segment == "CRYPTO" or "USDT" in (base_sig.symbol or "").upper() or "-USD" in (base_sig.symbol or "").upper()
-    v2_er_ok = v2_ind["er"] >= (0.25 if is_crypto else 0.23)
+    v2_er_ok = v2_ind["er"] >= (0.28 if is_crypto else 0.25)
     bar_rng = max(1e-9, last_c.high - last_c.low)
     crypto_bull_body = (not is_crypto) or (
         ((last_c.close - last_c.open) >= atr * 0.14 or last_c.close > prev_c.close)
@@ -1053,8 +1053,8 @@ def apply_yash_v2_strategy_signal(
         and (last_c.high - last_c.close) / bar_rng >= 0.50
         and v2_ind["vol_pressure"] >= 0.80
     )
-    v2_bull_gate = (v2_ind["bull_pillars"] >= 4) or (v2_ind["bull_pillars"] >= 3 and adx >= 17.0 and v2_ind["er"] >= 0.24)
-    v2_bear_gate = (v2_ind["bear_pillars"] >= 4) or (v2_ind["bear_pillars"] >= 3 and adx >= 17.0 and v2_ind["er"] >= 0.24)
+    v2_bull_gate = (v2_ind["bull_pillars"] >= 4) or (v2_ind["bull_pillars"] >= 3 and adx >= 19.0 and v2_ind["er"] >= 0.27)
+    v2_bear_gate = (v2_ind["bear_pillars"] >= 4) or (v2_ind["bear_pillars"] >= 3 and adx >= 19.0 and v2_ind["er"] >= 0.27)
 
     # Primary trend alignment (prevents flipping on minor pullbacks)
     primary_bull_trend = ema_f > ema_s and (price > ema_macro or ema_s >= ema_macro) and adx >= 14.0
@@ -1090,7 +1090,7 @@ def apply_yash_v2_strategy_signal(
         and price >= vwap - atr * 0.25
         and 40.0 <= rsi <= rsi_bull_max
         and not_overextended_bull
-        and (adx >= 17.0 or (adx >= 15.5 and mh > 0 and v2_ind["er"] >= 0.28))
+        and (adx >= 18.5 or (adx >= 16.5 and mh > 0 and v2_ind["er"] >= 0.30))
         and bull_momentum
         and (htf_bias is None or htf_bias >= 0 or adx >= 24.0)
     )
@@ -1107,7 +1107,7 @@ def apply_yash_v2_strategy_signal(
         and price <= vwap + atr * 0.25
         and rsi_bear_min <= rsi <= 60.0
         and not_overextended_bear
-        and (adx >= 17.0 or (adx >= 15.5 and mh < 0 and v2_ind["er"] >= 0.28))
+        and (adx >= 18.5 or (adx >= 16.5 and mh < 0 and v2_ind["er"] >= 0.30))
         and bear_momentum
         and (htf_bias is None or htf_bias <= 0 or adx >= 24.0)
     )
@@ -1133,18 +1133,18 @@ def apply_yash_v2_strategy_signal(
         is_fx = base_sig.dhan_segment == "FOREX" or any(
             fx in (base_sig.symbol or "").upper() for fx in ("EUR", "GBP", "JPY", "CHF", "AUD", "CAD")
         )
-        min_pct_floor = entry_px * (0.00025 if is_fx else (0.0012 if is_crypto else 0.0007))
-        sl_atr_min = atr * (1.8 if is_crypto else 1.55)
-        sl_atr_max = atr * (2.3 if is_crypto else 2.1)
+        min_pct_floor = entry_px * (0.00055 if is_fx else (0.0014 if is_crypto else 0.00095))
+        sl_atr_min = atr * (2.2 if is_crypto else 2.0)
+        sl_atr_max = atr * (3.2 if is_crypto else 2.9)
         if side_name == "BUY":
-            struct_dist = max(0.0, entry_px - (recent_low_5 - atr * 0.25))
+            struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.40))
             eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
             tp1 = round(entry_px + eff_risk * 1.0, prec)
             tp2 = round(entry_px + eff_risk * 2.0, prec)
             tp3 = round(entry_px + eff_risk * 3.0, prec)
             return sl_px, tp1, tp2, tp3
-        struct_dist = max(0.0, (recent_high_5 + atr * 0.25) - entry_px)
+        struct_dist = max(0.0, (recent_high_12 + atr * 0.40) - entry_px)
         eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
         tp1 = round(entry_px - eff_risk * 1.0, prec)
