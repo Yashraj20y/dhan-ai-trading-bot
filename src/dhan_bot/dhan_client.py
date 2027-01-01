@@ -607,12 +607,13 @@ class PublicNSEFeed:
     async def _fetch_gold_ohlc(self, timeframe: str, limit: int = 300) -> list[Candle]:
         """Fetch liquid institutional XAUUSDT futures OHLC first, falling back to PAXG-USD only if unavailable."""
         try:
-            url = f"https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval={timeframe}&limit={limit}"
+            fetch_lim = max(limit, 600) if timeframe == "1m" else limit
+            url = f"https://fapi.binance.com/fapi/v1/klines?symbol=XAUUSDT&interval={timeframe}&limit={fetch_lim}"
             resp = await self._http.get(url)
             if resp.status_code < 400:
                 rows = resp.json()
                 if isinstance(rows, list) and len(rows) >= 53:
-                    return [
+                    bars = [
                         Candle(
                             ts=int(int(r[0]) / 1000),
                             open=float(r[1]),
@@ -623,6 +624,11 @@ class PublicNSEFeed:
                         )
                         for r in rows
                     ]
+                    if timeframe == "1m" and sum(1 for c in bars[-60:] if (c.high - c.low) <= 0.04) >= 20:
+                        active = [c for c in bars if (c.high - c.low) > 0.04]
+                        if len(active) >= 53:
+                            return active[-limit:]
+                    return bars[-limit:]
         except Exception:
             pass
         return await self._fetch_binance_crypto("PAXG-USD", timeframe, limit=limit)
