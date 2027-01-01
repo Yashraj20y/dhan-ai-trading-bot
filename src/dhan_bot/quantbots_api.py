@@ -741,7 +741,7 @@ def register_quantbots_routes(
                     raw_risk = max(min_risk, min(max_risk, atr * 1.6))
                 entry = live_entry if abs(live_entry - base_entry) > micro_buf else base_entry
                 sl = round(entry - raw_risk if is_long_side else entry + raw_risk, prec)
-                tp_m = (1.0, 2.0, 3.0)
+                tp_m = (0.65, 1.25, 2.0)
                 tp1 = round(entry + raw_risk * tp_m[0] if is_long_side else entry - raw_risk * tp_m[0], prec)
                 tp2 = round(entry + raw_risk * tp_m[1] if is_long_side else entry - raw_risk * tp_m[1], prec)
                 tp3 = round(entry + raw_risk * tp_m[2] if is_long_side else entry - raw_risk * tp_m[2], prec)

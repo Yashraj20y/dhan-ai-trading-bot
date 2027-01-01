@@ -409,14 +409,14 @@ def calibrate_custom_levels(
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.85
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.60, min_px_floor * 1.45)), min_px_floor)
         tp_unit = eff_risk
-        tp_ratios = (1.0, 2.0, 3.0)
+        tp_ratios = (0.65, 1.25, 2.0)
     else:
         min_px_floor = entry * (0.0020 if entry >= 10000 else 0.0016)
         base_floor = max(atr * max(2.80, sl_mult), min_px_floor)
         struct_dist = ((entry - sw_lo) if action == "BUY" else (sw_hi - entry)) + atr * 0.85
         eff_risk = max(min(max(struct_dist, base_floor), max(atr * 4.40, min_px_floor * 1.45)), min_px_floor)
         tp_unit = eff_risk
-        tp_ratios = (1.0, 2.0, 3.0)
+        tp_ratios = (0.65, 1.25, 2.0)
     sign = 1 if action == "BUY" else -1
     sl_px = round(entry - sign * eff_risk, prec)
     tp1_px = round(entry + sign * tp_unit * tp_ratios[0], prec)
@@ -1161,16 +1161,16 @@ def apply_yash_v2_strategy_signal(
             struct_dist = max(0.0, entry_px - (recent_low_12 - atr * 0.85))
             eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
             sl_px = round(entry_px - eff_risk, prec)
-            tp1 = round(entry_px + eff_risk * 1.0, prec)
-            tp2 = round(entry_px + eff_risk * 2.0, prec)
-            tp3 = round(entry_px + eff_risk * 3.0, prec)
+            tp1 = round(entry_px + eff_risk * 0.65, prec)
+            tp2 = round(entry_px + eff_risk * 1.25, prec)
+            tp3 = round(entry_px + eff_risk * 2.0, prec)
             return sl_px, tp1, tp2, tp3
         struct_dist = max(0.0, (recent_high_12 + atr * 0.85) - entry_px)
         eff_risk = max(min(struct_dist, sl_atr_max), sl_atr_min, min_pct_floor)
         sl_px = round(entry_px + eff_risk, prec)
-        tp1 = round(entry_px - eff_risk * 1.0, prec)
-        tp2 = round(entry_px - eff_risk * 2.0, prec)
-        tp3 = round(entry_px - eff_risk * 3.0, prec)
+        tp1 = round(entry_px - eff_risk * 0.65, prec)
+        tp2 = round(entry_px - eff_risk * 1.25, prec)
+        tp3 = round(entry_px - eff_risk * 2.0, prec)
         return sl_px, tp1, tp2, tp3
 
     micro_buf = 10 ** -prec
