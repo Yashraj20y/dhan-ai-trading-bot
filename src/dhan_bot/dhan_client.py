@@ -852,9 +852,22 @@ class PublicNSEFeed:
 
     @classmethod
     def _is_market_closed(cls, yahoo_symbol: str, candles: list[Candle], step: int) -> bool:
-        """Return True when a non-24x7 asset (Gold, FX, NSE) has no recent session bars."""
+        """Return True when a non-24x7 asset (Gold, FX, NSE) is on holiday/weekend or has no recent session bars."""
         if cls._coinbase_pair(yahoo_symbol) or cls._binance_pair(yahoo_symbol):
             return False
+        is_global_fx_gold = (
+            yahoo_symbol in ("GC=F", "SI=F")
+            or yahoo_symbol in _SWISSQUOTE_PAIR_MAP
+            or yahoo_symbol in _KRAKEN_FX_MAP
+            or yahoo_symbol.endswith("=X")
+        )
+        if is_global_fx_gold:
+            now_utc = datetime.utcnow()
+            if (now_utc.month == 1 and now_utc.day == 1) or (now_utc.month == 12 and now_utc.day == 25):
+                return True
+            wd = now_utc.weekday()
+            if wd == 5 or (wd == 4 and now_utc.hour >= 22) or (wd == 6 and now_utc.hour < 22):
+                return True
         if not candles:
             return False
         return (int(time.time()) - candles[-1].ts) > max(step * 4, 900)

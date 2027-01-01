@@ -699,6 +699,20 @@ def register_quantbots_routes(
             active_signals.pop(act_key, None)
             sig = sig.model_copy(update={"action": "WAIT"})
 
+        is_closed_session = PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
+        if held is None and is_closed_session:
+            side = "WAIT"
+            sig = sig.model_copy(update={
+                "action": "WAIT",
+                "confidence": 0,
+                "entry_price": None,
+                "stop_loss": None,
+                "target_1": None,
+                "target_2": None,
+                "target_3": None,
+                "reason": f"Today Market is Closed ({pair}) — No New Signals",
+            })
+
         if side == "WAIT":
             entry = sl = tp1 = tp2 = tp3 = None
             rr = "--"
@@ -743,9 +757,10 @@ def register_quantbots_routes(
                     "tp3": tp3,
                     "ob_low": ob_l,
                     "ob_high": ob_h,
-                    "reason": (
-                f"Market Closed ({pair}) — waiting for session open"
-                if PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
+                    "market_closed": is_closed_session,
+            "reason": (
+                f"Today Market is Closed ({pair}) — No New Signals"
+                if is_closed_session
                 else sig.reason
             ),
                     "wait_streak": 0,
@@ -832,9 +847,10 @@ def register_quantbots_routes(
                     else f"{'Bullish BOS' if bull else 'Bearish CHoCH'} ({sig.market_regime})")
                 )
             ),
+            "market_closed": is_closed_session,
             "reason": (
-                f"Market Closed ({pair}) — waiting for session open"
-                if PublicNSEFeed._is_market_closed(meta[2], eval_bars, _TIMEFRAME_SECONDS.get(tf_n, 300))
+                f"Today Market is Closed ({pair}) — No New Signals"
+                if is_closed_session
                 else sig.reason
             ),
         }
