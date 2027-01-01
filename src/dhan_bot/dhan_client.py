@@ -992,7 +992,7 @@ class PublicNSEFeed:
                     if not candles or len(candles) < 53 or flat_cnt >= 4:
                         try:
                             gold_bars = await self._fetch_gold_ohlc(timeframe)
-                            if len(gold_bars) >= 53 and self._has_active_ohlc(gold_bars, 8):
+                            if len(gold_bars) >= 53 and (self._has_active_ohlc(gold_bars, 8) or not candles or len(candles) < 53):
                                 candles = gold_bars
                         except Exception:
                             pass
