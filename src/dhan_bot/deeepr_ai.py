@@ -531,7 +531,9 @@ def apply_custom_strategy_signal(
         and (res_px - last_c.high) <= atr * 1.5
     )
     move_ok = abs(last_c.close - last_c.open) >= atr * (0.12 if base_sig.timeframe == "1m" else 0.15) or abs(last_c.close - prev_c.close) >= atr * 0.22
-    ema_gap_ok = abs(ema_f - ema_s) >= atr * (0.06 if base_sig.timeframe == "1m" else 0.08)
+    ema_gap_ok = abs(ema_f - ema_s) >= atr * (0.14 if base_sig.timeframe == "1m" else 0.12)
+    ema_f_slope_up = len(ema_f_series) < 2 or ema_f > ema_f_series[-2]
+    ema_f_slope_dn = len(ema_f_series) < 2 or ema_f < ema_f_series[-2]
     bull_confirmed = (
         fast_bull_impulse
         or (
@@ -564,8 +566,8 @@ def apply_custom_strategy_signal(
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
     eff_adx_min = min(adx_min, 15.5) if (abs(ema_f - ema_s) >= atr * 0.16) else max(adx_min, 15.0)
 
-    htf_allow_buy = htf_bias != "BEARISH" or (adx >= 25.0 and yash_eff_dir == 1)
-    htf_allow_sell = htf_bias != "BULLISH" or (adx >= 25.0 and yash_eff_dir == -1)
+    htf_allow_buy = htf_bias != "BEARISH" or (adx >= 28.0 and yash_eff_dir == 1 and price > ema_macro)
+    htf_allow_sell = htf_bias != "BULLISH" or (adx >= 28.0 and yash_eff_dir == -1 and price < ema_macro)
 
     inv_hammer_top = has_upper_rejection(last_c, atr) or (has_upper_rejection(prev_c, atr) and last_c.close < prev_c.high and not fast_bull_impulse)
     bull_hammer_bottom = has_lower_rejection(last_c, atr) or (has_lower_rejection(prev_c, atr) and last_c.close > prev_c.low and not fast_bear_impulse)
@@ -663,6 +665,7 @@ def apply_custom_strategy_signal(
         and not inv_hammer_top
         and (adx >= eff_adx_min or (yash_eff_dir == 1 and adx >= max(adx_min, 15.0)))
         and ema_f > ema_s
+        and ema_f_slope_up
         and (price > ema_macro or (adx >= 22.0 and yash_eff_dir == 1))
         and price > (ema_f - ema_tol)
         and 40.0 <= rsi <= max_trend_rsi_buy
@@ -680,6 +683,7 @@ def apply_custom_strategy_signal(
         and not bull_hammer_bottom
         and (adx >= eff_adx_min or (yash_eff_dir == -1 and adx >= max(adx_min, 15.0)))
         and ema_f < ema_s
+        and ema_f_slope_dn
         and (price < ema_macro or (yash_eff_dir == -1 and adx >= 22.0))
         and price < (ema_f + ema_tol)
         and min_trend_rsi_sell <= rsi <= 60.0
@@ -930,10 +934,10 @@ def apply_custom_strategy_signal(
                     "reason": f"YASH Custom Strategy SELL ({rule_text.strip()[:48]}{pro_tag})",
                 }
             ))
-    if not is_sideways_chop and "Sideways" not in (base_sig.reason or "") and base_sig.confidence >= 84:
-        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and not inv_hammer_top and (not major_downtrend_bounce or yash_eff_dir == 1) and trend_buy_room_ok and not_chasing_bull and intel_buy_ok and extra_bull_ok:
+    if not is_sideways_chop and "Sideways" not in (base_sig.reason or "") and base_sig.confidence >= 84 and vol_ok and adx >= eff_adx_min:
+        if base_sig.action == "BUY" and allow_buy and htf_allow_buy and ema_f > ema_s and ema_f_slope_up and not inv_hammer_top and (not major_downtrend_bounce or yash_eff_dir == 1) and trend_buy_room_ok and not_chasing_bull and intel_buy_ok and extra_bull_ok:
             return _enrich(base_sig)
-        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and not bull_hammer_bottom and (not major_uptrend_pullback or yash_eff_dir == -1) and trend_sell_room_ok and not_chasing_bear and intel_sell_ok and extra_bear_ok:
+        if base_sig.action == "SELL" and allow_sell and htf_allow_sell and ema_f < ema_s and ema_f_slope_dn and not bull_hammer_bottom and (not major_uptrend_pullback or yash_eff_dir == -1) and trend_sell_room_ok and not_chasing_bear and intel_sell_ok and extra_bear_ok:
             return _enrich(base_sig)
     return _enrich(base_sig.model_copy(
         update={
