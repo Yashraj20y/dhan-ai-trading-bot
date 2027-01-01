@@ -517,11 +517,14 @@ def register_quantbots_routes(
             closed_checks = [b for b in eval_bars if b.ts > since_ts]
             post_open_closed = [b for b in eval_bars if b.ts > opened_ts_strict]
             live_bar_after_open = bars[-1] if bars[-1].ts > opened_ts_strict else None
+            px_prec = price_precision(sym, seg, h_entry)
+            risk_1r = abs(h_tp1 - h_entry)
+            retest_buf = round(risk_1r * 0.30, px_prec)
             tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
             post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
             sl_hit = (
-                (h_side == "LONG" and (cur_px <= h_sl or any(b.close <= h_sl for b in post_tp1_closed)))
-                or (h_side == "SHORT" and (cur_px >= h_sl or any(b.close >= h_sl for b in post_tp1_closed)))
+                (h_side == "LONG" and (cur_px <= (h_sl - retest_buf) or any(b.close <= h_sl for b in post_tp1_closed)))
+                or (h_side == "SHORT" and (cur_px >= (h_sl + retest_buf) or any(b.close >= h_sl for b in post_tp1_closed)))
             ) if held.get("tp1_done") else (
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
@@ -539,28 +542,29 @@ def register_quantbots_routes(
             )
 
             if tp1_hit and not held.get("tp1_done"):
-                be_sl = h_entry
+                be_sl = round(h_entry - retest_buf, px_prec) if h_side == "LONG" else round(h_entry + retest_buf, px_prec)
                 held["tp1_done"] = True
                 held["tp1_bar_ts"] = eval_bars[-1].ts
                 held["sl"] = be_sl
                 h_sl = be_sl
                 _save_active_signals()
-                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to Entry ({be_sl})", "lime")
+                _push_alert(f"TP1 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to {be_sl} (Retest Cushion)", "lime")
                 _fire_telegram(
                     f"🎯 <b>TARGET 1 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>Entry ({be_sl})</b>!"
+                    f"Adjust the Trail — SL moved to <b>{be_sl}</b> (Entry + Retest Cushion)!"
                 )
             if tp2_hit and not held.get("tp2_done"):
+                tp2_trail = round(h_tp1 - risk_1r * 0.15, px_prec) if h_side == "LONG" else round(h_tp1 + risk_1r * 0.15, px_prec)
                 held["tp2_done"] = True
                 held["tp1_done"] = True
                 held["tp1_bar_ts"] = eval_bars[-1].ts
-                held["sl"] = h_tp1
-                h_sl = h_tp1
+                held["sl"] = tp2_trail
+                h_sl = tp2_trail
                 _save_active_signals()
-                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to TP1 ({h_tp1})", "lime")
+                _push_alert(f"TP2 HIT: {pair} ({tf_n})", f"Adjust the Trail — SL moved to {tp2_trail} (Profit Locked)", "lime")
                 _fire_telegram(
                     f"🎯🎯 <b>TARGET 2 HIT: {pair} ({tf_n})</b>\n"
-                    f"Adjust the Trail — SL moved to <b>TP1 ({h_tp1})</b>!"
+                    f"Adjust the Trail — SL moved to <b>{tp2_trail}</b> (Profit Locked)!"
                 )
             if tp3_hit and not held.get("tp3_done"):
                 held["tp3_done"] = True
