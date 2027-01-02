@@ -539,12 +539,24 @@ def register_quantbots_routes(
             retest_buf = round(risk_1r * 0.30, px_prec)
             tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
             post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
-            sl_hit = (
+            sl_margin = round(risk_1r * 0.15, px_prec)
+            raw_sl_breach = (
                 (h_side == "LONG" and (cur_px < h_sl or any(b.close <= h_sl for b in post_tp1_closed)))
                 or (h_side == "SHORT" and (cur_px > h_sl or any(b.close >= h_sl for b in post_tp1_closed)))
             ) if held.get("tp1_done") else (
-                (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
+                (h_side == "LONG" and (cur_px <= h_sl or any(b.close <= h_sl for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px >= h_sl or any(b.close >= h_sl for b in post_open_closed)))
             )
+            deep_or_closed_sl = (
+                (h_side == "LONG" and (cur_px <= (h_sl - sl_margin) or any(b.close <= h_sl for b in (post_tp1_closed if held.get("tp1_done") else post_open_closed))))
+                or (h_side == "SHORT" and (cur_px >= (h_sl + sl_margin) or any(b.close >= h_sl for b in (post_tp1_closed if held.get("tp1_done") else post_open_closed))))
+            )
+            if raw_sl_breach:
+                held["sl_breach_streak"] = int(held.get("sl_breach_streak") or 0) + 1
+            else:
+                if held.get("sl_breach_streak"):
+                    held["sl_breach_streak"] = 0
+            sl_hit = bool(raw_sl_breach and (deep_or_closed_sl or int(held.get("sl_breach_streak") or 0) >= 2))
             tp1_hit = (
                 (h_side == "LONG" and (cur_px >= h_tp1 or any(b.close >= h_tp1 for b in post_open_closed)))
                 or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.close <= h_tp1 for b in post_open_closed)))
