@@ -540,8 +540,8 @@ def register_quantbots_routes(
             tp1_ts = int(held.get("tp1_bar_ts") or held.get("opened_bar_ts") or 0)
             post_tp1_closed = [b for b in closed_checks if b.ts > tp1_ts]
             sl_hit = (
-                (h_side == "LONG" and (cur_px <= (h_sl - retest_buf) or any(b.close <= h_sl for b in post_tp1_closed)))
-                or (h_side == "SHORT" and (cur_px >= (h_sl + retest_buf) or any(b.close >= h_sl for b in post_tp1_closed)))
+                (h_side == "LONG" and (cur_px < h_sl or any(b.close <= h_sl for b in post_tp1_closed)))
+                or (h_side == "SHORT" and (cur_px > h_sl or any(b.close >= h_sl for b in post_tp1_closed)))
             ) if held.get("tp1_done") else (
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
