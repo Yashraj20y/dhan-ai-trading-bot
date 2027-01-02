@@ -566,8 +566,8 @@ def apply_custom_strategy_signal(
     ema_tol = atr * 0.15 if adx >= 18.0 else 0.0
     eff_adx_min = min(adx_min, 15.5) if (abs(ema_f - ema_s) >= atr * 0.16) else max(adx_min, 15.0)
 
-    htf_allow_buy = htf_bias != "BEARISH"
-    htf_allow_sell = htf_bias != "BULLISH"
+    htf_allow_buy = htf_bias != "BEARISH" or (adx >= 28.0 and yash_eff_dir == 1 and price > ema_macro)
+    htf_allow_sell = htf_bias != "BULLISH" or (adx >= 28.0 and yash_eff_dir == -1 and price < ema_macro)
 
     inv_hammer_top = has_upper_rejection(last_c, atr) or (has_upper_rejection(prev_c, atr) and last_c.close < prev_c.high and not fast_bull_impulse)
     bull_hammer_bottom = has_lower_rejection(last_c, atr) or (has_lower_rejection(prev_c, atr) and last_c.close > prev_c.low and not fast_bear_impulse)
@@ -704,7 +704,7 @@ def apply_custom_strategy_signal(
         and (base_sig.timeframe != "1m" or abs(price - ema_f) <= atr * 2.1)
     ):
         fp_act, fp_reason = fake_pb
-        if (fp_act == "SELL" and allow_sell and htf_allow_sell and not bull_hammer_bottom) or (fp_act == "BUY" and allow_buy and htf_allow_buy and not inv_hammer_top):
+        if (fp_act == "SELL" and allow_sell and not bull_hammer_bottom) or (fp_act == "BUY" and allow_buy and not inv_hammer_top):
             micro_buf = 10 ** -prec
             fp_entry = round(price + (micro_buf if fp_act == "SELL" else -micro_buf), prec)
             fp_sl, fp_tp1, fp_tp2, fp_tp3 = calibrate_custom_levels(
@@ -1113,7 +1113,7 @@ def apply_yash_v2_strategy_signal(
         and not_overextended_bull
         and (adx >= 18.5 or (adx >= 16.5 and mh > 0 and v2_ind["er"] >= 0.30))
         and bull_momentum
-        and (htf_bias is None or htf_bias >= 0)
+        and (htf_bias is None or htf_bias >= 0 or adx >= 24.0)
     )
     bear_setup = (
         allow_sell
@@ -1130,7 +1130,7 @@ def apply_yash_v2_strategy_signal(
         and not_overextended_bear
         and (adx >= 18.5 or (adx >= 16.5 and mh < 0 and v2_ind["er"] >= 0.30))
         and bear_momentum
-        and (htf_bias is None or htf_bias <= 0)
+        and (htf_bias is None or htf_bias <= 0 or adx >= 24.0)
     )
 
     # Trend-strength dynamic scoring & auto Entry / SL / TP1 / TP2 / TP3 projection
