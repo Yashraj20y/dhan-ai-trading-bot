@@ -529,16 +529,16 @@ def register_quantbots_routes(
                 (h_side == "LONG" and cur_px <= h_sl) or (h_side == "SHORT" and cur_px >= h_sl)
             )
             tp1_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp1 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp1) or any(b.high >= h_tp1 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp1 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp1) or any(b.low <= h_tp1 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp1 or any(b.close >= h_tp1 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp1 or any(b.close <= h_tp1 for b in post_open_closed)))
             )
             tp2_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp2 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp2) or any(b.high >= h_tp2 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp2 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp2) or any(b.low <= h_tp2 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp2 or any(b.close >= h_tp2 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp2 or any(b.close <= h_tp2 for b in post_open_closed)))
             )
             tp3_hit = (
-                (h_side == "LONG" and (cur_px >= h_tp3 or (live_bar_after_open is not None and live_bar_after_open.high >= h_tp3) or any(b.high >= h_tp3 for b in post_open_closed)))
-                or (h_side == "SHORT" and (cur_px <= h_tp3 or (live_bar_after_open is not None and live_bar_after_open.low <= h_tp3) or any(b.low <= h_tp3 for b in post_open_closed)))
+                (h_side == "LONG" and (cur_px >= h_tp3 or any(b.close >= h_tp3 for b in post_open_closed)))
+                or (h_side == "SHORT" and (cur_px <= h_tp3 or any(b.close <= h_tp3 for b in post_open_closed)))
             )
 
             if tp1_hit and not held.get("tp1_done"):

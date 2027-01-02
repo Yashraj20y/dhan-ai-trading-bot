@@ -44,6 +44,7 @@ class TelegramNotifier:
             "text": text,
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
+            "disable_notification": False,
         }
         for attempt in range(3):
             try:
