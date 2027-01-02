@@ -402,11 +402,35 @@ def create_app(
                 (active.action == "BUY" and active.stop_loss >= active.entry_price)
                 or (active.action == "SELL" and active.stop_loss <= active.entry_price)
             )
-            sl_check_lo = fresh.price if is_trailed_lock else lo
-            sl_check_hi = fresh.price if is_trailed_lock else hi
-            sl_hit = (active.action == "BUY" and active.stop_loss is not None and sl_check_lo <= active.stop_loss) or (
-                active.action == "SELL" and active.stop_loss is not None and sl_check_hi >= active.stop_loss
+            closed_post_bars = [
+                c for c in (candles or [])
+                if live_candle is not None and c.ts > lock_bar_ts.get(key, live_candle.ts) and c.ts < live_candle.ts
+            ]
+            closed_sl = (
+                active.stop_loss is not None
+                and (
+                    (active.action == "BUY" and any(c.close <= active.stop_loss for c in closed_post_bars))
+                    or (active.action == "SELL" and any(c.close >= active.stop_loss for c in closed_post_bars))
+                )
             )
+            live_sl = (
+                active.stop_loss is not None
+                and (
+                    (active.action == "BUY" and fresh.price <= active.stop_loss)
+                    or (active.action == "SELL" and fresh.price >= active.stop_loss)
+                )
+            )
+            sl_streak_map = getattr(app.state, "_sl_breach_streak", None)
+            if sl_streak_map is None:
+                sl_streak_map = {}
+                app.state._sl_breach_streak = sl_streak_map
+            if live_sl:
+                sl_streak_map[key] = int(sl_streak_map.get(key, 0)) + 1
+            else:
+                sl_streak_map[key] = 0
+            sl_hit = bool(closed_sl or (live_sl and sl_streak_map.get(key, 0) >= 2))
+            if sl_hit:
+                sl_streak_map[key] = 0
             t3_hit = (active.action == "BUY" and active.target_3 is not None and hi >= active.target_3) or (
                 active.action == "SELL" and active.target_3 is not None and lo <= active.target_3
             )
