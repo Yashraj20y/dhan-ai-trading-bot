@@ -462,6 +462,23 @@ def register_quantbots_routes(
         agents_list = list(getattr(app.state, "qb_agents", []) or [])
         active_agent = next((a for a in agents_list if bool(a.get("active", False))), None)
         yash_active = active_agent is not None and str(active_agent.get("id")) == "yash-custom"
+        htf_str: str | None = None
+        htf_int: int | None = None
+        if tf_n in ("1m", "5m"):
+            htf_tf = "5m" if tf_n == "1m" else "15m"
+            try:
+                _, htf_raw = await fetch_qb_candles(feed, pair, htf_tf)
+                htf_eval = htf_raw[:-1] if len(htf_raw) >= 55 else htf_raw
+                if len(htf_eval) >= 52 and (htf_eval[-1].ts - htf_eval[-2].ts) > _TIMEFRAME_SECONDS.get(tf_n, 60):
+                    hc = [b.close for b in htf_eval]
+                    he9 = compute_ema(hc, 9)[-1]
+                    he21 = compute_ema(hc, 21)[-1]
+                    if he9 > he21:
+                        htf_str, htf_int = "BULLISH", 1
+                    elif he9 < he21:
+                        htf_str, htf_int = "BEARISH", -1
+            except Exception:
+                pass
         if active_agent is None:
             sig = sig.model_copy(
                 update={
@@ -477,18 +494,18 @@ def register_quantbots_routes(
             )
         elif yash_active:
             eff_rule = custom_rule or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
-            sig = apply_custom_strategy_signal(eff_rule, sig, eval_bars, htf_bias=None, intel=intel)
+            sig = apply_custom_strategy_signal(eff_rule, sig, eval_bars, htf_bias=htf_str, intel=intel)
         elif active_agent and active_agent.get("id") == "yash-2":
             v2_rule = str(active_agent.get("condition") or "").strip()
-            sig = apply_yash_v2_strategy_signal(v2_rule, sig, eval_bars, htf_bias=None, intel=intel)
+            sig = apply_yash_v2_strategy_signal(v2_rule, sig, eval_bars, htf_bias=htf_int, intel=intel)
         else:
             alt_name = str(active_agent.get("name") or "Active Strategy").strip()
             alt_rule = str(active_agent.get("condition") or "").strip() or "BUY & SELL when EMA(9,21), RSI < 72, ADX > 14; SL 1.5x ATR, TP 2.5x ATR"
-            sig = apply_custom_strategy_signal(alt_rule, sig, eval_bars, htf_bias=None, intel=intel)
+            sig = apply_custom_strategy_signal(alt_rule, sig, eval_bars, htf_bias=htf_str, intel=intel)
             updated_reason = (sig.reason or "").replace("YASH Custom Strategy", alt_name).replace("YASH ", "")
             sig = sig.model_copy(update={"reason": updated_reason})
         if memory is not None:
-            sig, _ = memory.apply_rules(sig, htf_bias=None)
+            sig, _ = memory.apply_rules(sig, htf_bias=htf_str)
         closes = [c.close for c in eval_bars]
         ema12 = compute_ema(closes, 12)[-1]
         ema26 = compute_ema(closes, 26)[-1]
